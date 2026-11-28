@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import {
-	EMPTY_CONTRACT_HASH, classifyEditTrackingPath, extractObservedCommandOutcomes, extractPlanVerificationContract,
+	EMPTY_CONTRACT_HASH, MAX_EXECUTION_CONTINUATIONS, classifyEditTrackingPath, extractObservedCommandOutcomes, extractPlanVerificationContract,
 	matchVerificationCommand, normalizeRelativeCwd,
 	type AllowlistedRunnerId, type CompiledVerificationCheck, type ExecutionPauseState, type ExecutionReplanTrigger,
 	type ExecutionSettleGateInput, type ExecutionSignal, type PendingCompletion, type PendingNonUiStatusNotice,
@@ -174,7 +174,7 @@ export class ExecutionEvidenceController {
 			passedRequiredCheckCount: requiredCheckCount - missingRequiredCheckIndices.length, missingRequiredCheckIndices,
 			needsSubstantiveVerification: this.needsSubstantiveVerification,
 			...(evidence?.lastCheck && { lastCheck: structuredClone(evidence.lastCheck) }),
-			continuationCount: this.runContinuationCount, maxContinuations: 3,
+			continuationCount: this.runContinuationCount, maxContinuations: MAX_EXECUTION_CONTINUATIONS,
 			...(this.pauseState && { pauseState: this.pauseState }), ...(this.replanTrigger && { replanTrigger: this.replanTrigger }),
 		};
 	}

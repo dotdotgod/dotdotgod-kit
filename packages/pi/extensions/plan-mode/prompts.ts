@@ -1,5 +1,5 @@
 import { mcpTool } from "../shared/mcp.ts";
-import type { SafeExecutionUxSummary } from "./execution-evidence.ts";
+import { MAX_CONSECUTIVE_CHECK_FAILURES, type SafeExecutionUxSummary } from "./execution-evidence.ts";
 import { formatRemainingItemsSummary, formatSafeCheckRef } from "./presentation.ts";
 import type { TodoItem } from "./todos.ts";
 
@@ -47,7 +47,12 @@ export function resolvePlanModeTools(extraTools: unknown, availableTools?: reado
 }
 
 
+const PLAN_INVESTIGATION_GUIDANCE = "Complete all verifiable codebase, docs, caller, and impact investigation before presenting the saved plan for review. Reserve the ## Discussion Queue for user-owned product, UX, or policy decisions, not facts you can verify in the repository.";
+
 const PLAN_DECISION_GUIDANCE = `For saved plans, put user-owned open decisions under a ## Discussion Queue heading. Use rows like - [ ] Q1 scope blocks-execute-review: <question>, with indented - Why:, - Affects:, - Options: (nested - A: <choice> rows), - Recommended: A, - Verification impact:, and - Status: open fields. IDs must be unique. Required decisions use blocks-execute-review; deferring them does not authorize execution. The decision wizard collects options or custom answers and confirms them together before a single follow-up. Record confirmed answers with Status: answered and revise affected plan steps; preserve new or unresolved questions. Answer confirmation is not execution approval. Without interactive UI, surface unresolved questions in the final response and remain in planning.`;
+
+const PLAN_EVIDENCE_GUIDANCE = `Use ## Evidence only if a saved-plan claim, if wrong, changes scope, safety, compatibility, or checks (no N/A stub). One row per unique ID: - E1 [Confirmed] <claim> | source: <rev:repo-relative-path:symbol-or-lines> | affects: <step/check>. Verdicts: Confirmed, Ruled out, Unverified. For Unverified verdicts, use gap: <missing fact, consequence, next check> instead of source. Evidence is advisory and never blocks approval. Ruling out B does not prove A; Discussion Queue answers are not technical proof. No invented citations, raw logs, literal secrets, or machine-local paths.
+If splitting helps, note writable ownership, shared API dependencies in order, and per-step checks. For pivotal independent re-checks, reopen original sources from the original question and record conflicts or access failures; solo rereads are not independent, and no agents launch implicitly.`;
 
 function buildPlanModeFullContextPrompt(allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
 	return `[PLAN MODE ACTIVE]
@@ -69,17 +74,19 @@ Workflow:
 6. Resolve blocking decisions and stop until the user approves execution.
 
 Saved plan structure:
-- ## Plan: concrete executable numbered steps only.
+- ## Plan: concrete executable numbered steps only; do not include template headings or placeholders here.
 - ## Verification: runnable commands in shell code fences or backticked single-command bullets, with expected observable outcomes. Use environment references like $API_TOKEN, no literal secrets.
 - ## Re-plan If: concrete conditions that invalidate plan assumptions and require revising the plan rather than guessing.
 
+${PLAN_INVESTIGATION_GUIDANCE}
 ${PLAN_DECISION_GUIDANCE}
+${PLAN_EVIDENCE_GUIDANCE}
 Use questionnaire for clarification before a saved plan exists and web tools only for required external evidence.`;
 }
 
 function buildPlanModeCompactContextPrompt(documentationRoot: string): string {
 	return `[PLAN MODE ACTIVE]
-Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and the documentation map, route focused requests through query and README indexes, verify selected docs, and run impact review after likely targets are known. Save durable work and small tasks requiring mandatory verification in ${documentationRoot}/plan/<task-slug>/README.md; otherwise use a file-free checklist. Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.`;
+Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work and small tasks requiring mandatory verification in ${documentationRoot}/plan/<task-slug>/README.md; otherwise use a file-free checklist. Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
 }
 
 export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
@@ -106,13 +113,13 @@ Active plan: ${planPath ?? "unknown"}
 Remaining plan steps:
 ${todoList}
 
-Execute each step in order. Include its [DONE:n] tag in the same response; final responses must include a tag for every step completed in that turn (e.g., [DONE:1] [DONE:2]). [DONE:n] tracks step progress only and does not prove verification passed.
+Work through all steps autonomously in order. Diagnose and repair verification failures within the approved scope and re-run checks without pausing for intermediate check-ins unless genuinely [BLOCKED] or a ## Re-plan If condition holds. Include its [DONE:n] tag in the same response; final responses must include a tag for every step completed in that turn (e.g., [DONE:1] [DONE:2]). [DONE:n] tracks step progress only and does not prove verification passed.
 ${verification}
 After modification or coding work, run dotdotgod validate for docs/project memory; it is not a substitute for code or feature tests. Prefer the local source CLI when available: node packages/cli/bin/dotdotgod.mjs validate . --include-local-memory --check-index. If pre-existing docs errors prevent a pass, report the failure and emit [BLOCKED: <reason>] or [REPLAN: <reason>] rather than claiming a pass or editing out-of-scope files.
-On the first verification failure, diagnose and repair within the approved scope, then re-verify. Report the failing check in your visible response.
-On the second consecutive failure of the same check, or if a ## Re-plan If condition holds, explain the observation and emit [REPLAN: <reason>] instead of guessing.
+On ${MAX_CONSECUTIVE_CHECK_FAILURES} consecutive failures of the same check, or if a ## Re-plan If condition holds, explain the observation and emit [REPLAN: <reason>] instead of guessing.
 When user input, credentials, or out-of-scope approval is needed, explain what is needed and emit [BLOCKED: <reason>].
-When implementation and verification are complete, move the task directory from ${options.planDirectory}/<task-slug>/ to ${options.archiveDirectory}/plan/<task-slug>/ as the final housekeeping step and include its [DONE:n] tag.${options.impactReminder ? `\n\n${options.impactReminder}` : ""}`;
+When implementation and verification are complete, move the task directory from ${options.planDirectory}/<task-slug>/ to ${options.archiveDirectory}/plan/<task-slug>/ as the final housekeeping step and include its [DONE:n] tag.
+When all steps and verification checks pass, conclude with one concise final result report covering changed files, verification commands run and passed, and any remaining caveats or manual checks.${options.impactReminder ? `\n\n${options.impactReminder}` : ""}`;
 }
 
 export function buildExecutionContinueMessage(summary: SafeExecutionUxSummary, nextAttempt: number): string {
@@ -131,7 +138,7 @@ export function buildExecutionContinueMessage(summary: SafeExecutionUxSummary, n
 	if (lastCheck && lastCheck.outcome !== "passed") {
 		const ref = formatSafeCheckRef(lastCheck.ref);
 		if (lastCheck.ref.kind !== "unconfirmed" && lastCheck.outcome !== "aborted" && lastCheck.consecutiveFailures > 0) {
-			lines.push(`Last verification failed: ${ref} (attempt ${lastCheck.consecutiveFailures}/2, outcome: ${lastCheck.outcome}). Diagnose and fix within the approved scope, then re-run ${ref}. If the same check fails again or cannot pass, report the failing check and remaining work in your visible response and emit [REPLAN: <reason>].`);
+			lines.push(`Last verification failed: ${ref} (attempt ${lastCheck.consecutiveFailures}/${MAX_CONSECUTIVE_CHECK_FAILURES}, outcome: ${lastCheck.outcome}). Diagnose and fix within the approved scope, then re-run ${ref}. If the same check reaches ${MAX_CONSECUTIVE_CHECK_FAILURES} consecutive failures or cannot pass, report the failing check and remaining work in your visible response and emit [REPLAN: <reason>].`);
 		} else {
 			lines.push(`Last verification did not confirm pass: ${ref} (outcome: ${lastCheck.outcome}). Re-run a concrete verification check within the approved scope.`);
 		}
@@ -152,7 +159,7 @@ export function buildPlanReplanHandoffBlock(summary: SafeExecutionUxSummary): st
 	if (planPath) lines.push(`Active plan: ${planPath}`);
 	if (replanTrigger === "consecutive_failures") {
 		const ref = lastCheck ? formatSafeCheckRef(lastCheck.ref) : "A verification check";
-		lines.push(`${ref} failed twice consecutively${editRevision > 0 ? ` (edit r${editRevision})` : ""}.`);
+		lines.push(`${ref} failed ${lastCheck?.consecutiveFailures || MAX_CONSECUTIVE_CHECK_FAILURES} times consecutively${editRevision > 0 ? ` (edit r${editRevision})` : ""}.`);
 	} else if (replanTrigger === "signal") {
 		lines.push("Execution requested re-planning ([REPLAN]).");
 	} else {

@@ -9,29 +9,45 @@ import { resolveValidatedPlanPath } from "./plan-artifact.ts";
 const unreadablePlan = "Plan Mode remains active. Cannot read the saved plan; restore it before review.";
 const changedPlan = "Plan or review changed. Draft answers discarded; review the current plan again.";
 
+type WizardFallbackAction = (
+	{ kind: "edit" | "option"; index: number } |
+	{ kind: "confirm" | "back" | "cancel" | "custom" | "next" }
+) & { label: string };
+
+const actionLabel = (action: WizardFallbackAction) => action.label;
+
 async function fallbackScreen(ctx: ExtensionContext, state: DecisionWizardState, isCurrent: () => boolean): Promise<WizardScreenResult | undefined> {
 	if (state.summary) {
 		const summary = state.items.map((item, index) => `${item.id}: ${item.question}\nAnswer: ${state.answer(index)?.value ?? "Not answered"}`).join("\n\n");
-		const edits = state.items.map((item) => `Edit ${item.id}`);
-		const choice = await selectWizardPage(ctx, `Review answers — not execution approval\n\n${summary}`, [...edits, "Confirm answers", "Back", "Cancel"], isCurrent);
-		if (!choice || choice === "Cancel") return { action: "cancel" };
-		if (choice === "Confirm answers") return state.confirm();
-		if (choice === "Back") state.back();
-		else if (edits.includes(choice)) state.edit(edits.indexOf(choice));
+		const edits = state.items.map((item, index) => ({ kind: "edit" as const, index, label: `Edit ${item.id}` }));
+		const choice = await selectWizardPage<WizardFallbackAction>(ctx, `Review answers — not execution approval\n\n${summary}`, [
+			...edits, { kind: "confirm", label: "Confirm answers" }, { kind: "back", label: "Back" }, { kind: "cancel", label: "Cancel" },
+		], isCurrent, actionLabel);
+		switch (choice?.kind) {
+			case undefined:
+			case "cancel": return { action: "cancel" };
+			case "confirm": return state.confirm();
+			case "back": state.back(); break;
+			case "edit": state.edit(choice.index); break;
+		}
 		return undefined;
 	}
 	const item = state.current!;
-	const options = item.options.map((option, index) => `${index + 1}. ${option.label}: ${option.text}`);
-	const title = [`Question ${state.index + 1}/${state.items.length}: ${item.question}`, item.why && `Why: ${item.why}`, item.affects && `Affects: ${item.affects}`, item.verificationImpact && `Verification: ${item.verificationImpact}`, `Answer: ${state.answer()?.value ?? "Not answered"}`].filter(Boolean).join("\n");
-	const choice = await selectWizardPage(ctx, `${title}\n${options.join("\n")}`, [...options, "Other / custom answer", "Back", "Next", "Cancel"], isCurrent);
-	if (!choice || choice === "Cancel") return { action: "cancel" };
-	if (choice === "Other / custom answer") return { action: "custom" };
-	if (choice === "Back") state.back();
-	else if (choice === "Next") {
-		if (!state.next()) ctx.ui.notify("Choose an answer before Next.", "warning");
-	} else if (options.includes(choice)) {
-		state.choose(options.indexOf(choice));
-		state.next();
+	const options = item.options.map((option, index) => ({ kind: "option" as const, index, label: `${index + 1}. ${option.label}: ${option.text}` }));
+	const title = [`Question ${state.index + 1}/${state.items.length}: ${item.question}`, item.why && `Why: ${item.why}`, item.affects && `Affects: ${item.affects}`, item.verificationImpact && `Verification: ${item.verificationImpact}`, `Answer: ${state.answer()?.value ?? "Not answered"}`, ...options.map(actionLabel)].filter(Boolean).join("\n");
+	const choice = await selectWizardPage<WizardFallbackAction>(ctx, title, [
+		...options, { kind: "custom", label: "Other / custom answer" }, { kind: "back", label: "Back" },
+		{ kind: "next", label: "Next" }, { kind: "cancel", label: "Cancel" },
+	], isCurrent, actionLabel);
+	switch (choice?.kind) {
+		case undefined:
+		case "cancel": return { action: "cancel" };
+		case "custom": return { action: "custom" };
+		case "back": state.back(); break;
+		case "next":
+			if (!state.next()) ctx.ui.notify("Choose an answer before Next.", "warning");
+			break;
+		case "option": state.choose(choice.index); state.next(); break;
 	}
 	return undefined;
 }
@@ -40,7 +56,8 @@ export function describePendingPlanDecisions(cwd: string, planPath: string): str
 	const file = resolveValidatedPlanPath(cwd, planPath);
 	if (!file) return unreadablePlan;
 	try {
-		const queue = summarizeDiscussionQueue(readFileSync(file.target, "utf8"));
+		const markdown = readFileSync(file.target, "utf8");
+		const queue = summarizeDiscussionQueue(markdown);
 		const questions = queue.unresolved.map((item) => `${item.id}: ${item.question}`).join("\n");
 		return `Plan Mode remains active. Interactive execution approval is required for ${file.planPath}.${questions ? `\nUnanswered decisions:\n${questions}` : ""}`;
 	} catch {

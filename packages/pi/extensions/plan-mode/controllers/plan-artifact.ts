@@ -1,10 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { PlanExecutionTargetHint } from "../execution-intent.ts";
 import { canonicalPath } from "../policy/markdown.ts";
 import { PLAN_DIRECTORY, isActivePlanPath, isActivePlanMarkdownPath } from "../runtime/paths.ts";
 import {
+	bindPlanExecutionTarget,
 	getCurrentPlanReadmePath,
-	resolvePlanExecutionTarget,
 	type PlanExecutionTargetResolution,
 } from "../plans.ts";
 
@@ -125,15 +126,12 @@ export class PlanArtifactController {
 		return planPath;
 	}
 
-	resolveExecutionTarget(cwd: string, request: string): PlanExecutionTargetResolution {
-		return resolvePlanExecutionTarget({
-			request,
+	bindExecutionTarget(cwd: string, intentTarget: PlanExecutionTargetHint): PlanExecutionTargetResolution {
+		return bindPlanExecutionTarget({
+			intentTarget,
 			currentPlanPath: this.currentPlanPath,
 			pendingPlanChoicePath: this.pendingReviewPath,
-			touchedPaths: this.touchedPlanPaths,
 			activePlanPaths: this.listActivePlanReadmes(cwd),
-			allowActivePlanFallback: true,
-			pathExists: (path) => existingPlanPath(cwd, path) !== undefined,
 		});
 	}
 

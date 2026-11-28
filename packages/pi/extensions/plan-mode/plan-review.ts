@@ -1,3 +1,4 @@
+import { formatPlanEvidenceCount, formatPlanEvidenceSummary, type PlanEvidenceSummary } from "./plan-evidence.ts";
 import type { TodoItem } from "./todos.ts";
 
 export type PlanReviewChoice = "execute" | "stay" | "refine" | "cancel";
@@ -32,6 +33,7 @@ export interface PlanReviewDisplayMarkdownOptions {
 	planPath: string | undefined;
 	todoCount: number;
 	verificationCount?: number;
+	evidence?: PlanEvidenceSummary;
 	review: PlanReviewMarkdown;
 }
 
@@ -64,19 +66,22 @@ export function planModeFollowUpDeliveryOptions(): PlanModeUserMessageDeliveryOp
 	return { deliverAs: "followUp" };
 }
 
-export function formatPlanReviewCounts(todoCount: number, verificationCount = 0, separator: " · " | ", " = " · "): string {
-	const steps = todoCount === 1 ? "1 step" : `${todoCount} steps`;
-	if (verificationCount <= 0) return steps;
-	return steps + separator + (verificationCount === 1 ? "1 check" : `${verificationCount} checks`);
+export function formatPlanReviewCounts(todoCount: number, verificationCount = 0, separator: " · " | ", " = " · ", evidence?: PlanEvidenceSummary): string {
+	const counts = [todoCount === 1 ? "1 step" : `${todoCount} steps`];
+	if (verificationCount > 0) counts.push(verificationCount === 1 ? "1 check" : `${verificationCount} checks`);
+	if (evidence?.rows.length) counts.push(formatPlanEvidenceCount(evidence));
+	return counts.join(separator);
 }
 
-export function buildPlanReviewTitle(planPath: string | undefined, todoCount: number, verificationCount?: number): string {
-	const counts = formatPlanReviewCounts(todoCount, verificationCount);
+export function buildPlanReviewTitle(planPath: string | undefined, todoCount: number, verificationCount?: number, evidence?: PlanEvidenceSummary): string {
+	const counts = formatPlanReviewCounts(todoCount, verificationCount, " · ", evidence);
 	return planPath ? `Review plan before execution: ${planPath} (${counts})` : `Review plan before execution (${counts})`;
 }
 
-export function buildPlanReviewFallbackPrompt(planPath: string, todoCount: number, verificationCount?: number): string {
-	return `Plan mode - choose next action after reviewing ${planPath} (${formatPlanReviewCounts(todoCount, verificationCount, ", ")})`;
+export function buildPlanReviewFallbackPrompt(planPath: string, todoCount: number, verificationCount?: number, evidence?: PlanEvidenceSummary): string {
+	const title = `Plan mode - choose next action after reviewing ${planPath} (${formatPlanReviewCounts(todoCount, verificationCount, ", ", evidence)})`;
+	const summary = evidence && formatPlanEvidenceSummary(evidence, "fallback");
+	return summary ? `${title}\n\n${summary}` : title;
 }
 
 export function buildPlanReviewMarkdown(planPath: string | undefined, todos: readonly TodoItem[], readFile: PlanReviewFileReader): PlanReviewMarkdown {
@@ -93,18 +98,34 @@ export function buildPlanReviewMarkdown(planPath: string | undefined, todos: rea
 }
 
 export function buildPlanReviewDisplayMarkdown(options: PlanReviewDisplayMarkdownOptions): string {
-	const title = buildPlanReviewTitle(options.planPath, options.todoCount, options.verificationCount);
+	const title = buildPlanReviewTitle(options.planPath, options.todoCount, options.verificationCount, options.evidence);
 	const note = options.review.source === "fallback"
 		? "Plan file preview fallback: review the extracted steps carefully before executing."
 		: "Full saved plan preview. Choose an action only after reviewing the plan.";
-	return `# ${title}\n\n> ${note}\n\n${options.review.markdown}`;
+	const summary = options.evidence && formatPlanEvidenceSummary(options.evidence, "tui");
+	return `# ${title}\n\n> ${note}\n\n${summary ? `${summary}\n\n` : ""}${options.review.markdown}`;
+}
+
+export interface PlanReviewFallbackOption {
+	id: PlanReviewChoice;
+	label: string;
+}
+
+export function buildPlanReviewFallbackOptions(todoCount: number): PlanReviewFallbackOption[] {
+	return [
+		{ id: "execute", label: todoCount > 0 ? "Execute the plan (track progress)" : "Execute the plan" },
+		{ id: "stay", label: "Stay in plan mode" },
+		{ id: "refine", label: "Refine the plan" },
+		{ id: "cancel", label: "Cancel" },
+	];
+}
+
+export function resolvePlanReviewFallbackChoice(selected: string | undefined, offered: readonly PlanReviewFallbackOption[]): PlanReviewChoice {
+	return offered.find(option => option.label === selected)?.id ?? "cancel";
 }
 
 export function mapPlanReviewFallbackChoice(choice: string | undefined): PlanReviewChoice {
-	if (choice?.startsWith("Execute the plan")) return "execute";
-	if (choice === "Refine the plan") return "refine";
-	if (choice === "Stay in plan mode") return "stay";
-	return "cancel";
+	return resolvePlanReviewFallbackChoice(choice, [...buildPlanReviewFallbackOptions(0), ...buildPlanReviewFallbackOptions(1)]);
 }
 
 export function getPlanReviewVisibleBodyLines(terminalRows: number | undefined): number {

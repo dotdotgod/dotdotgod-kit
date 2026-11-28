@@ -22,8 +22,11 @@ import { ChildManager } from "./children/manager.ts";
 import { parseHcCommand, type HcCommand } from "./children/hc-command.ts";
 import { tokenizeShellCommand } from "./tools.ts";
 import { ImpactState, impactReminder } from "@dotdotgod/cli/impact";
+// @ts-expect-error The CLI memory/config subpath exports JavaScript without declarations.
+import { readMemoryConfig } from "@dotdotgod/cli/memory/config";
 import { isMcpTool, mcpTool } from "../shared/mcp.ts";
 import { buildDecisionWizardFollowUp } from "./decision-wizard.ts";
+import { classifyPlanExecutionIntent } from "./execution-intent.ts";
 import { describePendingPlanDecisions } from "./controllers/decision-wizard.ts";
 import { recordContextMetric } from "../context-metrics/utils.js";
 import { composeActiveTools } from "../shared/active-tools.js";
@@ -33,15 +36,12 @@ import { ExecutionEvidenceController } from "./controllers/execution-evidence.ts
 import { canSendNonUiStatus, ExecutionFlowController } from "./controllers/execution-flow.js";
 import { ExecutionProgressController, type ExecutionProgressSnapshot } from "./controllers/execution-progress.js";
 import { ModeLifecycleController, type ModeLifecycleSnapshot } from "./controllers/mode-lifecycle.js";
-import { PlanArtifactController, isValidTouchedPlanPath, validatePlanPath, type PlanArtifactSnapshot } from "./controllers/plan-artifact.js";
+import { PlanArtifactController, isValidTouchedPlanPath, validatePlanPath, type PlanArtifactSnapshot } from "./controllers/plan-artifact.ts";
 import { extractExecutionSignals, type ExecutionNoticeKind, type ExecutionReplanTrigger } from "./execution-evidence.ts";
 import { formatExecutionNotice, formatPlanModeStatus, formatPlanReviewFailureNotice } from "./presentation.ts";
 import { loadReviewSnapshot, ReviewGateController } from "./controllers/review-gates.js";
 import { NORMAL_MODE_TOOLS } from "./runtime/constants.js";
-import {
-  collectGitChangedPaths,
-  runDotdotgodCli,
-} from "./runtime/dotdotgod-cli.js";
+import { collectGitChangedPaths } from "./runtime/dotdotgod-cli.js";
 import {
   getMessageText,
   isAssistantMessage,
@@ -55,10 +55,11 @@ import {
   isActivePlanMarkdownPath,
   normalizeToolPath,
   PLAN_DIRECTORY,
-} from "./runtime/paths.js";
+} from "./runtime/paths.ts";
 import {
   buildPlanModeRequestFraming,
   selectLatestPlanningRequest,
+  type PlanningInputSource,
 } from "./context.js";
 import {
   normalizeImpactPath,
@@ -81,7 +82,9 @@ import {
   normalizePlanCommandRequest,
 } from "./tools.js";
 
-export default function planModeExtension(pi: ExtensionAPI): void {
+export default function planModeExtension(pi: ExtensionAPI, options: { classifyExecutionIntent?: typeof classifyPlanExecutionIntent } = {}): void {
+  let inputGeneration = 0;
+  let turnInput: { source: PlanningInputSource; text: string; executionFraming: boolean } | undefined;
   const modeLifecycle = new ModeLifecycleController();
   const planArtifact = new PlanArtifactController();
   const contextShaping = new ContextShapingController();
@@ -140,10 +143,7 @@ export default function planModeExtension(pi: ExtensionAPI): void {
   }
 
   function refreshPlanModePolicy(cwd: string): void {
-    const result = runDotdotgodCli(cwd, ["config", cwd, "--json"]);
-    const data = result.data as { config?: { documentation?: { root?: unknown } } } | undefined;
-    const documentationRoot = data?.config?.documentation?.root;
-    configureDocumentationPaths(typeof documentationRoot === "string" ? documentationRoot : "docs");
+    configureDocumentationPaths(readMemoryConfig(cwd).documentation.root);
   }
   const contextOrchestration = new ContextOrchestrationController(
     modeLifecycle,
@@ -506,11 +506,75 @@ export default function planModeExtension(pi: ExtensionAPI): void {
     }) };
   });
 
+  pi.on("input", async (event, ctx) => {
+    const input = { source: event.source, text: event.text, executionFraming: false };
+    turnInput = input;
+    const id = ++inputGeneration;
+    const proceed = { action: "continue" } as const;
+    const handled = { action: "handled" } as const;
+    if (modeLifecycle.mode !== "planning" || event.source === "extension" || event.streamingBehavior !== undefined
+      || !ctx.isIdle() || !event.text.trim() || event.text.trimStart().startsWith("/")) return proceed;
+    const plans = planArtifact.listActivePlanReadmes(ctx.cwd);
+    if (!plans.length) return proceed;
+    const slug = (path: string) => path.split("/").at(-2)!;
+    const generation = modeLifecycle.currentGeneration;
+    const leaf = ctx.sessionManager.getLeafId?.();
+    const freshInput = () => inputGeneration === id && !ctx.signal?.aborted && ctx.sessionManager.getLeafId?.() === leaf;
+    const current = () => freshInput() && modeLifecycle.mode === "planning" && modeLifecycle.currentGeneration === generation;
+    const lastAssistant = ctx.sessionManager.getBranch().slice().reverse().find(entry => entry.type === "message" && isAssistantMessage(entry.message));
+    const verdict = await (options.classifyExecutionIntent ?? classifyPlanExecutionIntent)(ctx, {
+      userMessage: event.text,
+      lastAssistantTurn: lastAssistant?.type === "message" ? getMessageText(lastAssistant.message) : undefined,
+      currentPlanSlug: planArtifact.currentPlanPath && plans.includes(planArtifact.currentPlanPath) ? slug(planArtifact.currentPlanPath) : undefined,
+      activePlanSlugs: plans.map(slug),
+    });
+    if (!current()) return proceed;
+    if (verdict.errorCode) pi.appendEntry("plan-mode-intent-error", { errorCode: verdict.errorCode, source: verdict.source });
+    if (verdict.intent !== "request_review") return proceed;
+
+    const resolution = planArtifact.bindExecutionTarget(ctx.cwd, verdict);
+    if (resolution.status === "missing") {
+      if (ctx.hasUI && resolution.missingNamedTarget) ctx.ui.notify("The named active plan could not be found. No other plan was selected.", "warning");
+      return proceed;
+    }
+    let planPath = resolution.planPath;
+    if (!ctx.hasUI) {
+      if (!planPath) {
+        input.executionFraming = true;
+        return proceed;
+      }
+      if (canSendNonUiStatus(ctx)) pi.sendMessage({
+        customType: "plan-decisions-pending", content: describePendingPlanDecisions(ctx.cwd, planPath), display: true,
+      }, { triggerTurn: false });
+      turnInput = undefined;
+      return handled;
+    }
+    if (!planPath) {
+      const offered = resolution.candidates;
+      const selected = await ctx.ui.select("Which active plan should be reviewed?", [...offered, "Cancel"]);
+      if (!current()) return handled;
+      planPath = offered.find(path => path === selected);
+    }
+    turnInput = undefined;
+    if (planPath && validatePlanPath(ctx.cwd, planPath) === planPath) {
+      planArtifact.suppressChoiceForInlineRequest = false;
+      planArtifact.pendingReviewPath = planPath;
+      persistState();
+      await runPlanReviewFlow(ctx, planPath, () => inputGeneration === id && !ctx.signal?.aborted);
+    }
+    return handled;
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
+    const input = turnInput && (turnInput.text === event.prompt || turnInput.text.startsWith("/")) ? turnInput : undefined;
+    if (input) turnInput = undefined;
+    // Starting a turn invalidates any other input still waiting on a verdict.
+    inputGeneration += 1;
     if (modeLifecycle.planningEnabled && !modeLifecycle.executing) {
       const selection = selectLatestPlanningRequest({
         currentRequest: planArtifact.lastPlanningRequest,
-        latestUserText: truncateText(typeof event.prompt === "string" ? event.prompt : ""),
+        latestUserText: truncateText(input?.text ?? (!turnInput && typeof event.prompt === "string" ? event.prompt : "")),
+        source: input?.source,
         pendingInlineRequest: planArtifact.pendingInlinePlanningRequest,
       });
       if (selection.changed) {
@@ -549,7 +613,8 @@ export default function planModeExtension(pi: ExtensionAPI): void {
         modeLifecycle.activeTools,
         DOCUMENTATION_ROOT,
       );
-      const requestFraming = buildPlanModeRequestFraming(planArtifact.lastPlanningRequest);
+      const requestFraming = buildPlanModeRequestFraming(planArtifact.lastPlanningRequest,
+        input?.executionFraming || (!input && !turnInput && planArtifact.pendingReviewPath) ? "explicit_execution" : "advisory");
       const content = [
         baseContent,
         requestFraming,
@@ -699,7 +764,10 @@ export default function planModeExtension(pi: ExtensionAPI): void {
     });
     if (!shouldShowChoice) return;
 
-    const inferredPlanPath = planArtifact.inferPlanPath();
+    await runPlanReviewFlow(ctx, planArtifact.inferPlanPath());
+  });
+
+  async function runPlanReviewFlow(ctx: ExtensionContext, inferredPlanPath: string | undefined, isCurrentInput = () => true): Promise<void> {
     const snapshot = loadReviewSnapshot(ctx.cwd, inferredPlanPath);
     if (!snapshot.ok) {
       const notice = formatPlanReviewFailureNotice(snapshot.reason);
@@ -712,12 +780,18 @@ export default function planModeExtension(pi: ExtensionAPI): void {
     const reviewGeneration = modeLifecycle.beginReview();
     if (reviewGeneration === undefined) return;
     updateStatus(ctx);
-
-    try {
-      const queueResult = await reviewGates.promptForDiscussionQueue(ctx, snapshot, () =>
-        modeLifecycle.isCurrentReview(reviewGeneration) && planArtifact.inferPlanPath() === inferredPlanPath,
-      );
+    const isCurrentReview = () => isCurrentInput() && modeLifecycle.isCurrentReview(reviewGeneration)
+      && planArtifact.inferPlanPath() === inferredPlanPath;
+    const abandonStaleReview = () => {
       if (!modeLifecycle.isCurrentReview(reviewGeneration)) return;
+      modeLifecycle.returnToPlanning();
+      if (planArtifact.pendingReviewPath === inferredPlanPath) planArtifact.pendingReviewPath = undefined;
+      updateStatus(ctx);
+      persistState();
+    };
+    try {
+      const queueResult = await reviewGates.promptForDiscussionQueue(ctx, snapshot, isCurrentReview);
+      if (!isCurrentReview()) return abandonStaleReview();
       if (queueResult) {
         modeLifecycle.returnToPlanning();
         updateStatus(ctx);
@@ -733,13 +807,7 @@ export default function planModeExtension(pi: ExtensionAPI): void {
       }
 
       const choice = await reviewGates.promptForPlanReviewChoice(ctx, snapshot);
-      if (!modeLifecycle.isCurrentReview(reviewGeneration)) return;
-      if (planArtifact.inferPlanPath() !== inferredPlanPath) {
-        modeLifecycle.returnToPlanning();
-        updateStatus(ctx);
-        persistState();
-        return;
-      }
+      if (!isCurrentReview()) return abandonStaleReview();
       planArtifact.pendingReviewPath = undefined;
 
       await executionFlow.handleReviewChoice(ctx, choice, snapshot, reviewGeneration);
@@ -752,9 +820,11 @@ export default function planModeExtension(pi: ExtensionAPI): void {
       }
       ctx.ui.notify("Plan review failed safely; execution was not started.", "warning");
     }
-  });
+  }
 
   async function restoreBranchState(ctx: ExtensionContext, source: "start" | "tree"): Promise<void> {
+    turnInput = undefined;
+    inputGeneration += 1;
     modeLifecycle.enablePlanning(getPlanModeTools());
     modeLifecycle.activeTools = setOwnedActiveTools(modeLifecycle.activeTools);
     clearExecutionAuthority();

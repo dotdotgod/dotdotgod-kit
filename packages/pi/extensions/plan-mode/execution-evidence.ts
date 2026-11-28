@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { mcpTool } from "../shared/mcp.ts";
 import type { PlanModeRuntimeMode } from "./controllers/mode-lifecycle.ts";
+import type { PlanEvidenceSummary } from "./plan-evidence.ts";
 import type { DiscussionQueueSummary } from "./plans.ts";
 import { canonicalPath } from "./policy/markdown.ts";
 import { getTextContent } from "./runtime/messages.ts";
@@ -16,6 +17,9 @@ export type ExecutionReplanTrigger = "signal" | "consecutive_failures";
 export type ExecutionNoticeKind = "replan_consecutive_failures" | "replan_signal" | "blocked" | "no_progress" | "budget_exhausted"
 	| "legacy_executing_recovery" | "corrupted_evidence_recovery" | "branch_switch_executing";
 export type PlanReviewFailureReason = "invalid_path" | "unreadable" | "malformed_verification" | "changed_during_review" | "unexpected_error";
+
+export const MAX_EXECUTION_CONTINUATIONS = 10;
+export const MAX_CONSECUTIVE_CHECK_FAILURES = 4;
 
 export interface PersistedLastCheckState {
 	ref: SafeCheckRef;
@@ -36,7 +40,7 @@ export interface SafeExecutionUxSummary {
 	readonly needsSubstantiveVerification: boolean;
 	readonly lastCheck?: Readonly<PersistedLastCheckState>;
 	readonly continuationCount: number;
-	readonly maxContinuations: 3;
+	readonly maxContinuations: number;
 	readonly pauseState?: ExecutionPauseState;
 	readonly replanTrigger?: ExecutionReplanTrigger;
 }
@@ -69,6 +73,7 @@ export type ReviewSnapshotResult =
 		verificationContract: Extract<PlanVerificationContract, { ok: true }>;
 		verificationCount: number;
 		discussionQueue: DiscussionQueueSummary;
+		evidence: PlanEvidenceSummary;
 	}
 	| { ok: false; reason: PlanReviewFailureReason; planPath?: never };
 
@@ -530,7 +535,7 @@ export function evaluateExecutionSettleGate(input: ExecutionSettleGateInput): Se
 		? { action: "stop", reason: outcome } : { action: "noop" };
 	if (!hasObservedExecutionTurn) return { action: "noop" };
 	if (latestSignal?.kind === "replan") return { action: "replan", trigger: "signal" };
-	if (lastCheck && lastCheck.ref.kind !== "unconfirmed" && lastCheck.consecutiveFailures >= 2
+	if (lastCheck && lastCheck.ref.kind !== "unconfirmed" && lastCheck.consecutiveFailures >= MAX_CONSECUTIVE_CHECK_FAILURES
 		&& (lastCheck.outcome === "failed" || lastCheck.outcome === "timed_out" || lastCheck.outcome === "capture_limit_exceeded")) {
 		return { action: "replan", trigger: "consecutive_failures" };
 	}
@@ -543,7 +548,7 @@ export function evaluateExecutionSettleGate(input: ExecutionSettleGateInput): Se
 	if (!reasons.length) return { action: "complete" };
 	if ((input.eventContinue || input.pendingMessagesCount > 0) && input.canContinue) return { action: "defer_to_other_extension" };
 	if (runContinuationCount > 0 && input.lastProgressFingerprint === currentFingerprint) return { action: "stop", reason: "no_progress" };
-	if (runContinuationCount >= 3) return { action: "stop", reason: "budget_exhausted" };
+	if (runContinuationCount >= MAX_EXECUTION_CONTINUATIONS) return { action: "stop", reason: "budget_exhausted" };
 	return { action: "continue", reasons, nextAttempt: runContinuationCount + 1, progressFingerprint: currentFingerprint };
 }
 

@@ -14,7 +14,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
   - `fetch_content`
   - `get_search_content`
 - The planning prompt stays generic across project types.
-- Each Plan Mode turn adds concise latest-request framing: advisory requests stay lightweight, implementation-looking requests become durable plans first, memory-load requests use the curated load flow, and explicit execution requests use the execution path.
+- Plan Mode keeps advisory turns lightweight and saves durable implementation plans before execution. Request framing may ask to clarify a review target; it never grants execution authority.
 - A separate mode-neutral project-memory extension assesses baseline coverage and, when needed, activates `project_memory_load` before substantive work in ordinary or Plan Mode. It calls MCP `project_load` while retaining compact UI and exactly-once completion. Plan Mode itself owns only planning-specific context shaping. Its first planning request refreshes bounded advisory impact/reference context without automatic project-wide validation. Compaction remains owned by Pi and its settings.
 - Active plan tasks are managed as kebab-case directories under `docs/plan/<task-slug>/` for projects initialized with `project-initializer`.
 - Under `docs/`, all directories use kebab-case and all markdown file names use UPPER_SNAKE_CASE, including `README.md`.
@@ -22,7 +22,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 - The Plan Decision Wizard shows one question at a time with options and Other / custom answer. Back/Next preserves local drafts; an editable summary confirms all answers in one batch, without agent turns between questions. Cancel discards drafts. Required deferred decisions still block review. The agent records confirmed answers and updates the plan before separate execution approval; new questions reopen the wizard. Custom-UI fallback follows the same sequential/batch flow.
 - After the discussion queue is clear, interactive Plan Mode opens a full-page custom saved-plan review UI before accepting execute/stay/refine/cancel actions, so review and action selection stay in one synchronous flow. The review UI includes a cursor-selectable action bar (`←`/`→`, `Tab`, `Enter`) in addition to `e`/`s`/`r`/`c` shortcuts, and truncates rendered lines to the active terminal width.
 - Extension-generated planning, refinement, discussion-queue and execution-handoff user messages are sent with explicit `deliverAs: "followUp"` delivery so hook-time messages queue safely while the agent is active.
-- Explicit in-Plan-Mode execution requests such as “run this plan” or “실행하자” open the same review UI immediately when a current or mentioned active plan can be resolved; ambiguous requests ask which active plan to execute. Planning, advisory, or non-plan commands such as “run tests” do not fall back to all active plans.
+- Idle Plan Mode chat uses the configured `decision` model in `model` mode, or Pi’s active model in `advisory`/`always`, to recognize requests such as “run this plan,” “실행하자,” or a contextual “응.” `manual` disables automatic classification. A failed provider is not retried on another model.
 - When the latest planning request contains explicit `[[...]]` refs, Plan Mode adds bounded `dotdotgod expand` results to planning context before broad search.
 - When the request contains high-signal natural refs such as `PLAN_MODE`, path-like mentions, or quoted doc names, Plan Mode may add bounded `dotdotgod expand --fuzzy` results before broad search; fuzzy low-signal suppression follows the resolved dotdotgod CLI config.
 - Completed task directories should be moved to `docs/archive/plan/<task-slug>/` after execution and verification.
@@ -47,8 +47,8 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 5. Plan Mode refreshes focused advisory context; run explicit documentation validation when the work requires it.
 6. If the plan contains unresolved `Discussion Queue` items, answer them in the decision wizard: `↑`/`↓` or Tab selects a control, Enter applies it, `←`/`→` goes Back/Next, and PgUp/PgDn scrolls long text. Other opens the native multiline editor. Review/edit all answers and choose Confirm answers, or Esc/Cancel to return to planning without submission.
 7. After the queue is clear, or when no queue exists, Pi opens a full-page saved-plan review UI and asks whether to execute, stay in plan mode, refine the plan, or cancel; choose with the action bar or shortcut keys. Follow-up prompts generated from those choices are queued explicitly and should not raise already-processing runtime errors.
-8. The agent should write concrete executable steps in the final `Plan:` section. Generic section labels such as `Target files and rationale`, `Implementation steps`, and `Verification method` are ignored for todo extraction.
-9. Choose execute in the review UI to switch into implementation mode; if you later ask to execute a resolvable active plan, the same queue-first review flow opens immediately. If no plan is selected or mentioned, ordinary planning/advisory requests remain in Plan Mode instead of opening the active-plan execution chooser.
+8. Write concrete numbered steps in `Plan:`. Extraction preserves verbs and concise multilingual steps, including inline-code wording; it ignores fenced examples and structural placeholders.
+9. A recognized chat request immediately opens queue-first review, or asks which active plan to review. A missing named plan does not fall back to another. Classification and queue answers never approve execution: choose Execute explicitly in the review UI.
 10. During execution, the agent must mark every completed step in the same response with `[DONE:n]` tags.
 11. Before source changes for implementation tasks, run the plan's `dotdotgod graph impact` refinement step and update target files, risks, or verification if needed.
 12. After source/config edits, run `/impact-check` or MCP `project_impact` and review related docs/tests/files before broad verification or commit. Pending reminders are advisory, not command gates.
@@ -57,7 +57,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 
 ## Verified Settlement
 
-Review shows the saved check count; Execute rechecks path and bytes. `[DONE:n]` is progress, not proof. After an execution turn, `agent_before_settle` can continue at most three times per run. `[BLOCKED]` pauses; `[REPLAN]` or two same-check failures return to planning. Non-aborted `agent_settled` persists completion before clearing state. See the [execution contract](../../../../docs/spec/plan-mode/EXECUTION_VERIFICATION.md).
+Review shows the saved check count; Execute rechecks path and bytes. `[DONE:n]` is progress, not proof. After an execution turn, `agent_before_settle` can continue at most 10 times per run. `[BLOCKED]` pauses; `[REPLAN]` or four consecutive failures of the same confirmed check return to planning. Non-aborted `agent_settled` persists completion before clearing state. See the [execution contract](../../../../docs/spec/plan-mode/EXECUTION_VERIFICATION.md).
 
 ## Plan Mode Restrictions
 

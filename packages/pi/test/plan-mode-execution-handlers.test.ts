@@ -4,13 +4,17 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { setTimeout as tick } from "node:timers/promises";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ImpactState } from "@dotdotgod/cli/impact";
 
-const jiti = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("jiti").createJiti(import.meta.url);
+const jiti = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("jiti").createJiti(import.meta.url, { interopDefault: false });
 const modulePath = (file: string) => new URL(`../extensions/plan-mode/${file}`, import.meta.url).pathname;
-const install = await jiti.import(modulePath("index.ts"), { default: true }) as (api: ExtensionAPI) => void;
+import { classifyPlanExecutionIntent, type PlanExecutionIntentVerdict } from "../extensions/plan-mode/execution-intent.ts";
+
+type Install = typeof import("../extensions/plan-mode/index.ts").default;
+const install = await jiti.import(modulePath("index.ts"), { default: true }) as Install;
 const { loadReviewSnapshot } = await jiti.import(modulePath("controllers/review-gates.ts")) as typeof import("../extensions/plan-mode/controllers/review-gates.ts");
 const { describePendingPlanDecisions } = await jiti.import(modulePath("controllers/decision-wizard.ts")) as typeof import("../extensions/plan-mode/controllers/decision-wizard.ts");
 const { ChildManager } = await jiti.import(modulePath("children/manager.ts")) as typeof import("../extensions/plan-mode/children/manager.ts");
@@ -20,6 +24,8 @@ const other = "docs/plan/other/README.md";
 const markdown = "# Task\n## Plan:\n1. Implement it\n2. Verify behavior\n";
 const checks = "## Verification\n```sh\npnpm test\ngit status --short\n```\n";
 const queue = "## Discussion Queue\n- [ ] Q1 scope blocks-execute-review: Pick storage?\n  - Options:\n    - A: Markdown\n  - Status: open\n";
+const ordinaryEvidence = "## Evidence\n- E1 [Unverified] Caller scope | gap: inspect callers | affects: step 1\n";
+const legacyEvidence = ordinaryEvidence.replace("[Unverified]", "[Unverified blocking]");
 const mcp = "mcp__dotdotgod_context__execute";
 const canary = "SECRET_CANARY_TOKEN_XYZ";
 const assistant = (text: string, stopReason = "stop") => ({ role: "assistant", stopReason, content: [{ type: "text", text }] });
@@ -53,6 +59,7 @@ function fixture(root: string) {
 	write(markdown);
 	write("# Other\n## Plan:\n1. New work\n", other);
 	const hooks = {
+		classify: (async () => ({ intent: "advisory", target: "unspecified", source: "skipped" })) as typeof classifyPlanExecutionIntent,
 		append: (_type: string, _value: any) => {},
 		select: async (_title: string, choices: string[]) => choices[0],
 		custom: async (_factory: Function) => undefined as string | undefined,
@@ -76,7 +83,7 @@ function fixture(root: string) {
 		},
 		sendUserMessage: (content: string, options: unknown) => log("follow-up", { content, options }),
 		sendMessage: (message: unknown, options: unknown) => log("send", { message, options }),
-	} as unknown as ExtensionAPI);
+	} as unknown as ExtensionAPI, { classifyExecutionIntent: (...args) => hooks.classify(...args) });
 	const ctx = {
 		cwd, hasUI: true, mode: "rpc" as string | undefined, getContextUsage: () => undefined,
 		isIdle: () => true, isProjectTrusted: () => false,
@@ -130,6 +137,146 @@ function scenario(name: string, run: (h: ReturnType<typeof fixture>, root: strin
 		finally { rmSync(root, { recursive: true, force: true }); }
 	});
 }
+
+const reviewIntent = { intent: "request_review", target: "unspecified", source: "host_fallback" } as const;
+const input = (text: string, source = "interactive") => ({ text, source });
+
+scenario("idle intent opens queue-first review for multilingual and contextual replies", async h => {
+	await h.command(plan);
+	h.active().push({ type: "message", message: assistant("Saved the plan. Shall we execute it?") });
+	h.hooks.classify = async (_ctx, payload) => {
+		assert.match(payload.lastAssistantTurn ?? "", /Shall we execute/);
+		assert.deepEqual(new Set(payload.activePlanSlugs), new Set(["task", "other"]));
+		return reviewIntent;
+	};
+	h.choose("Stay");
+	for (const text of ["실행하자", "run this plan", "응", "dmd"]) {
+		assert.deepEqual(await h.emit("input", input(text)), { action: "handled" });
+		assert.equal(h.phase().mode.mode, "planning");
+	}
+	assert.equal(h.read("select").length, 4);
+	h.write(markdown + queue);
+	h.choose("Cancel");
+	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
+	assert.match(h.read("select").at(-1).title, /Question 1\/1/);
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.read("follow-up").length, 0);
+});
+
+scenario("current intent opens review immediately for hyphenated prose", async h => {
+	await h.command(plan);
+	h.hooks.classify = async () => ({ ...reviewIntent, target: "current" });
+	h.choose("Stay");
+	assert.deepEqual(await h.emit("input", input("plan-mode로 실행하자")), { action: "handled" });
+	assert.equal(h.read("select").length, 1);
+	assert.match(h.read("select")[0].title, /docs\/plan\/task\/README\.md/);
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.read("follow-up").length, 0);
+});
+
+scenario("negative verdicts preserve pending review and extension inputs preserve latest planning request", async h => {
+	await h.command(plan);
+	let calls = 0;
+	h.hooks.classify = async () => { calls++; return { ...reviewIntent, intent: "advisory" }; };
+	for (const text of ["run tests", "테스트 돌려봐", "Execute the plan in docs/plan/task/README.md — 이렇게 치면 돼?", "실행하지 마", "응"]) {
+		assert.deepEqual(await h.emit("input", input(text)), { action: "continue" });
+		assert.equal(h.phase().artifact.pendingReviewPath, plan);
+	}
+	assert.deepEqual(await h.emit("input", input("extension payload", "extension")), { action: "continue" });
+	await h.start({ prompt: "extension payload" });
+	assert.equal(h.phase().artifact.lastPlanningRequest, `Use existing plan ${plan}`);
+	assert.equal(calls, 5);
+	assert.equal(h.read("select").length, 0);
+});
+
+scenario("intent picker binds exact offered targets and does not substitute for a missing named plan", async h => {
+	await h.command();
+	h.hooks.classify = async (_ctx, { userMessage }) => ({
+		...reviewIntent, target: userMessage === "missing-plan 실행해줘" ? "missing_named" : "ambiguous",
+	});
+	h.choose("Cancel");
+	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
+	assert.equal(h.read("select").length, 1);
+	assert.deepEqual(await h.emit("input", input("missing-plan 실행해줘")), { action: "continue" });
+	assert.match(h.read("notify").at(-1).message, /No other plan/);
+	assert.equal(h.read("select").length, 1);
+	h.hooks.select = async (_title, labels) => labels.includes(other) ? other : "Execute the plan";
+	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
+	assert.match(h.read("select").at(-1).title, /other/);
+	assert.equal(h.phase().mode.mode, "planning"); // Unoffered zero-todo Execute label rejected.
+	h.hooks.select = async (_title, labels) => labels.includes(other) ? other : labels.find(label => label.startsWith("Execute"));
+	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "executing");
+	assert.equal(h.phase().artifact.currentPlanPath, other);
+});
+
+scenario("intent uses the configured documentation root independently of loaded project memory", async h => {
+	writeFileSync(join(h.cwd, "dotdotgod.config.json"), JSON.stringify({ documentation: { root: "handbook" } }));
+	const alternate = "handbook/plan/custom/README.md";
+	h.write(markdown, alternate);
+	await h.command();
+	const memory = new ImpactState(h.cwd, h.ctx.sessionManager.getSessionId()) as ImpactState & {
+		markLoaded(): Promise<void>;
+		getLoadState(): Promise<unknown>;
+	};
+	await memory.markLoaded();
+	const loaded = await memory.getLoadState();
+	h.hooks.classify = async (_ctx, payload) => {
+		assert.deepEqual(payload.activePlanSlugs, ["custom"]);
+		return reviewIntent;
+	};
+	h.choose("Stay");
+	assert.deepEqual(await h.emit("input", input(`Review ${alternate}`)), { action: "handled" });
+	assert.match(h.read("select").at(-1).title, /handbook\/plan\/custom\/README\.md/);
+	assert.deepEqual(await memory.getLoadState(), loaded);
+});
+
+scenario("plan intent and execution approval both reject stale input or branch results", async h => {
+	await h.command(plan);
+	let resolve!: (verdict: PlanExecutionIntentVerdict) => void;
+	h.hooks.classify = () => new Promise(settle => { resolve = settle; });
+	const older = h.emit("input", input("run this plan"));
+	const first = resolve;
+	const newer = h.emit("input", input("run tests"));
+	const second = resolve;
+	first(reviewIntent);
+	assert.deepEqual(await older, { action: "continue" });
+	second({ ...reviewIntent, intent: "advisory" });
+	assert.deepEqual(await newer, { action: "continue" });
+	assert.equal(h.read("select").length, 0);
+	const pending = h.emit("input", input("실행하자"));
+	await h.fork("new", [journal("plan-mode", h.phase())]);
+	resolve(reviewIntent);
+	assert.deepEqual(await pending, { action: "continue" });
+	assert.equal(h.read("select").length, 0);
+	h.hooks.classify = async () => reviewIntent;
+	h.hooks.select = async (_title, labels) => {
+		await h.emit("input", input("stop"));
+		return labels[0];
+	};
+	assert.deepEqual(await h.emit("input", input("run this plan")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.phase().artifact.pendingReviewPath, undefined);
+});
+
+scenario("intent does not authorize changed bytes or headless execution and logs canonical errors only", async h => {
+	await h.command(plan);
+	h.hooks.classify = (ctx, request) => classifyPlanExecutionIntent(ctx, request, {
+		resolveProfile: () => ({ profile: { mode: "always", timeoutMs: 2000 } }),
+		completePrompt: async () => JSON.stringify({ intent: "execute", target: "named", planSlug: "../AGENTS.md", reason: canary }),
+	});
+	assert.deepEqual(await h.emit("input", input("run this plan")), { action: "continue" });
+	assert.deepEqual(h.read("entry").at(-1).data, { errorCode: "response_invalid", source: "host_fallback" });
+	h.hooks.classify = async () => reviewIntent;
+	h.hooks.select = async (_title, labels) => { h.write(markdown + "\nChanged after review."); return labels[0]; };
+	assert.deepEqual(await h.emit("input", input("run this plan")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "planning");
+	h.ctx.hasUI = false;
+	h.ctx.mode = "print";
+	assert.deepEqual(await h.emit("input", input("run this plan")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.read("send").length, 0);
+});
 
 const bash = (id: string, command = "pnpm test", code = 0) => ({ toolName: "bash", toolCallId: id, isError: code !== 0, input: { command }, structuredContent: { exit_code: code } });
 const batch = (id: string, commands: unknown[], results: unknown[], isError = false) => ({
@@ -242,6 +389,88 @@ scenario("H2 TUI preview uses the original saved markdown and contract counts", 
 	assert.ok(!h.read("notify").some(n => n.message.includes("changed during review")));
 });
 
+for (const surface of ["rpc", "tui", "custom error"] as const) {
+	for (const [kind, evidence] of [
+		["unverified", ordinaryEvidence],
+		["mixed", legacyEvidence + "- malformed row\n"],
+		["malformed only", "## Evidence\n- malformed row\n"],
+	] as const) {
+		scenario(`H2 evidence review on ${surface} (${kind})`, async h => {
+			initTheme("dark");
+			h.ctx.mode = surface === "rpc" ? "rpc" : "tui";
+			h.write(markdown + checks + evidence);
+			await h.command(plan);
+			const assertSummary = (preview: string) => {
+				if (kind === "malformed only") assert.doesNotMatch(preview, /Evidence Summary|1 evidence/);
+				else assert.match(preview, /gap: inspect callers \(affects: step 1\)/);
+				assert.doesNotMatch(preview, /Blocking Evidence Review|Execute disabled/);
+			};
+			h.hooks.custom = async factory => {
+				if (surface === "custom error") throw new Error("test: unavailable overlay");
+				let choice: string | undefined;
+				const component = factory(undefined, h.ctx.ui.theme, undefined, (value: string) => { choice = value; });
+				const lines = stripVTControlCharacters(component.render(116).join(" ")).replace(/\s+/g, " ");
+				if (kind !== "malformed only") assert.match(lines, /Unverified assumptions present/);
+				assertSummary(lines);
+				component.handleInput("e");
+				assert.equal(choice, "execute");
+				return choice;
+			};
+			h.hooks.select = async () => "Execute the plan (track progress)";
+			await h.emit("agent_end", { messages: [] });
+			assert.equal(h.read("custom").length, surface === "rpc" ? 0 : 1);
+			const selection = h.read("select").at(-1);
+			if (surface !== "tui") {
+				if (kind !== "malformed only") assert.match(selection.title, /1 evidence \(1 unverified\)/);
+				assertSummary(selection.title);
+				assert.deepEqual(selection.choices, ["Execute the plan (track progress)", "Stay in plan mode", "Refine the plan", "Cancel"]);
+			} else assert.equal(selection, undefined);
+			assert.ok(h.read("notify").every(n => !/Execute is disabled|malformed Evidence/i.test(n.message)));
+			assert.equal(h.read("notify").some(n => /using fallback selector/.test(n.message)), surface === "custom error");
+			assert.equal(h.phase().mode.mode, "executing");
+			assert.equal(h.read("entry").some(e => e.customType === "plan-mode-execute"), true);
+		});
+	}
+}
+
+scenario("H2 Discussion Queue takes precedence over advisory evidence, even if malformed", async h => {
+	for (const evidence of [legacyEvidence, "## Evidence\n- malformed"]) {
+		h.write(markdown + queue + evidence);
+		await h.command(plan);
+		await h.review("Cancel");
+		assert.match(h.read("select").at(-1).title, /Question 1\/1: Pick storage/);
+		assert.equal(h.phase().mode.mode, "planning");
+	}
+	assert.equal(h.read("select").length, 2);
+	assert.ok(h.read("notify").every(n => !/Execute is disabled|malformed Evidence/i.test(n.message)));
+});
+
+scenario("H2 advisory evidence allows Refine, Stay, and Cancel in RPC", async h => {
+	h.write(markdown + ordinaryEvidence);
+	for (const choice of ["Refine", "Stay", "Cancel"]) {
+		await h.command(plan);
+		h.hooks.editor = async () => "Resolve the caller scope";
+		await h.review(choice);
+		assert.equal(h.phase().mode.mode, "planning");
+		assert.equal(h.read("entry").some(e => e.customType === "plan-mode-execute"), false);
+	}
+	assert.equal(h.read("editor").length, 1);
+	assert.match(h.read("follow-up").at(-1).content, /Resolve the caller scope/);
+});
+
+scenario("H2 headless review does not execute or nag about evidence", async h => {
+	h.ctx.hasUI = false;
+	h.ctx.mode = "json";
+	h.write(markdown + legacyEvidence + "- malformed row\n");
+	await h.command(plan);
+	await h.review();
+	assert.equal(h.read("select").length, 0);
+	assert.equal(h.phase().mode.mode, "planning");
+	const notice = h.read("send").at(-1).message.content;
+	assert.match(notice, /Interactive execution approval is required/);
+	assert.doesNotMatch(notice, /evidence/i);
+});
+
 for (const broken of ["malformed", "101", "unreadable"]) {
 	scenario(`H2 saved-plan load fails closed (${broken})`, async h => {
 		await h.command(plan);
@@ -299,6 +528,7 @@ scenario("H2/H6 candidate cancel preserves approved progress and same-plan debt,
 for (const kind of ["clean", "late Esc", "direct Esc", "missing aborted", "write failure", "first host error", "same-turn error→Esc"]) {
 	scenario(`H3 settlement ${kind}`, async h => {
 		h.flags.set("dd-context-debug", true);
+		h.write(markdown + ordinaryEvidence);
 		await h.approve();
 		await tick(0);
 		if (!kind.includes("error")) await h.turn("[DONE:1] [DONE:2]");
@@ -338,15 +568,17 @@ scenario("H3 continuation keeps prior drafts, stops on no progress, refreshes on
 	assert.match(h.read("notify").at(-1).message, /no progress/);
 	assert.match(h.status(), /paused/);
 	await h.start();
-	for (let attempt = 1; attempt <= 3; attempt++) {
+	for (let attempt = 1; attempt <= 10; attempt++) {
 		await h.edit();
 		await h.turn();
-		assert.match((await h.before()).entries[0].content, new RegExp(`${attempt}/3`));
+		const continuation = await h.before();
+		assert.equal(continuation.continue, true);
+		assert.match(continuation.entries[0].content, new RegExp(`CONTINUATION ${attempt}/10\\]`));
 	}
 	await h.edit();
 	assert.equal(await h.before(), undefined);
 	assert.match(h.status(), /paused/);
-	assert.match(h.read("notify").at(-1).message, /limit 3\/3 reached/);
+	assert.match(h.read("notify").at(-1).message, /limit 10\/10 reached/);
 });
 
 const modes = [[false, "print"], [false, "json"], [false, undefined], [true, "tui"], [true, "rpc"]] as const;
@@ -380,26 +612,36 @@ for (const [hasUI, mode] of modes) {
 				assert.equal(h.read("send").length, sent + Number(shouldSend));
 			}
 		}
-		for (const reason of ["no progress", "limit 3/3 reached", "failed twice consecutively"]) {
+		for (const reason of ["no progress", "limit 10/10 reached", "failed 4 times consecutively"]) {
 			await h.fork("execution", structuredClone(executing), "session_start");
 			await h.start();
 			await h.turn();
-			if (reason === "failed twice consecutively") {
-				await h.tool(bash("fail-1", "pnpm test", 1));
-				await h.tool(bash("fail-2", "pnpm test", 1));
+			if (reason === "failed 4 times consecutively") {
+				for (let strike = 1; strike <= 4; strike++) {
+					await h.tool(bash(`fail-${strike}`, "pnpm test", 1));
+					await h.turn();
+					assert.equal(h.phase().executionEvidence.lastCheck.consecutiveFailures, strike);
+					if (strike === 4) break;
+					const continuation = await h.before();
+					assert.equal(continuation.continue, true);
+					assert.match(continuation.entries[0].content, new RegExp(`attempt ${strike}/4`));
+					assert.equal(h.phase().mode.mode, "executing");
+				}
 			} else {
-				const budget = reason === "no progress" ? 1 : 3;
+				const budget = reason === "no progress" ? 1 : 10;
 				for (let n = 0; n < budget; n++) {
 					await h.edit();
 					assert.equal((await h.before()).continue, true);
 				}
-				if (budget === 3) await h.edit();
+				if (budget === 10) await h.edit();
 			}
 			const sent = h.read("send").length;
 			const notices = h.read("notify").length;
 			assert.equal(await h.before(), undefined);
 			assert.equal(h.read("send").length, sent);
-			await h.settled({ aborted: reason === "failed twice consecutively" });
+			const replan = reason === "failed 4 times consecutively";
+			assert.equal(h.phase().mode.mode, replan ? "planning" : "executing");
+			await h.settled({ aborted: replan });
 			assert.equal(h.read("send").length, sent + Number(emits));
 			assert.equal(h.read("notify").length, notices + Number(hasUI));
 			if (emits) assert.ok(h.read("send").at(-1).message.content.includes(reason));
@@ -420,11 +662,16 @@ for (const [hasUI, mode] of modes) {
 		assert.equal(h.read("send").length, sent + Number(emits) * 3);
 		assert.equal(h.read("notify").length, notices + Number(hasUI) * 3);
 		await h.command(plan);
-		h.write(markdown + queue);
+		h.write(markdown + queue + legacyEvidence);
 		const pending = h.read("send").length;
 		await h.review("Cancel");
 		assert.equal(h.read("send").length, pending + Number(emits));
-		if (emits) assert.equal(h.read("send").at(-1).message.customType, "plan-decisions-pending");
+		if (emits) {
+			const { message } = h.read("send").at(-1);
+			assert.equal(message.customType, "plan-decisions-pending");
+			assert.match(message.content, /Unanswered decisions:[\s\S]*Pick storage\?/);
+			assert.doesNotMatch(message.content, /evidence/i);
+		}
 		if (mode === "print" || hasUI) assert.deepEqual(h.read("send"), []);
 	});
 }
@@ -532,7 +779,7 @@ for (const action of ["signal", "failure", "request", "active path", "toggle-off
 			if (!["shutdown", "toggle-off", "restore"].includes(action)) {
 				await h.edit();
 				await h.turn(action === "signal" ? "[DONE:1] [REPLAN]" : "[DONE:1]");
-				if (action === "failure") { await h.tool(bash("one", "pnpm test", 1)); await h.tool(bash("two", "pnpm test", 1)); }
+				if (action === "failure") for (let strike = 1; strike <= 4; strike++) await h.tool(bash(`strike-${strike}`, "pnpm test", 1));
 			}
 		}
 		const entries = h.read("entry").length;
@@ -569,8 +816,9 @@ for (const action of ["signal", "failure", "request", "active path", "toggle-off
 }
 
 scenario("H7 branch A/B/C isolation, reset freshness, preserve failures, and ignore journal tools", async h => {
-	h.write(markdown + checks);
+	h.write(markdown + checks + ordinaryEvidence);
 	await h.approve();
+	assert.doesNotMatch(JSON.stringify(h.read("entry")), /inspect callers/);
 	await h.edit();
 	await h.tool(bash("pass"));
 	const a = structuredClone(h.active());

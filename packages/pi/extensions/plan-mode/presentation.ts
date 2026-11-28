@@ -1,4 +1,4 @@
-import type { ExecutionNoticeKind, PlanReviewFailureReason, SafeCheckRef, SafeExecutionUxSummary } from "./execution-evidence.ts";
+import { MAX_CONSECUTIVE_CHECK_FAILURES, type ExecutionNoticeKind, type PlanReviewFailureReason, type SafeCheckRef, type SafeExecutionUxSummary } from "./execution-evidence.ts";
 
 export function formatSafeCheckRef(ref: SafeCheckRef): string {
 	switch (ref.kind) {
@@ -57,8 +57,9 @@ export function formatExecutionNotice(kind: ExecutionNoticeKind, summary: SafeEx
 		case "replan_signal": {
 			const ref = lastCheck ? formatSafeCheckRef(lastCheck.ref) : "A verification check";
 			const revision = editRevision > 0 ? ` (edit r${editRevision})` : "";
+			const failures = lastCheck?.consecutiveFailures || MAX_CONSECUTIVE_CHECK_FAILURES;
 			const reason = kind === "replan_consecutive_failures"
-				? `Returned to Plan Mode: ${ref} failed twice consecutively${revision}.`
+				? `Returned to Plan Mode: ${ref} failed ${failures} times consecutively${revision}.`
 				: "Returned to Plan Mode ([REPLAN]): see the last assistant message for details.";
 			message = `${reason}${progress ? ` Progress preserved (${progress}).` : ""} ${reviewAction}`;
 			break;

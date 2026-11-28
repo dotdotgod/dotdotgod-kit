@@ -2,13 +2,13 @@
 
 ## Purpose
 
-`decision` controls optional project-memory load triage in initialized repositories: a regular `dotdotgod.config.json` file or `.dotdotgod/` directory marks initialization. Global configuration alone does not activate triage elsewhere. See [Load Project Memory](LOAD_PROJECT.md) and [Cross-Agent Support](CROSS_AGENT_SUPPORT.md) for delivery and host differences. This profile is separate from [embedding configuration](EMBEDDING_CONFIG.md).
+`decision` configures project-memory triage for initialized repositories (a regular `dotdotgod.config.json` or `.dotdotgod/` directory). Global config alone does not initialize a repo. See [Load Project Memory](LOAD_PROJECT.md), [Cross-Agent Support](CROSS_AGENT_SUPPORT.md), and the separate [embedding config](EMBEDDING_CONFIG.md).
 
 ## Resolution (A5)
 
-The first configured profile wins: project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > built-in defaults. A profile replaces the lower-priority profile in full; omitted fields use built-in defaults, not values from the other profile. An unreadable or invalid project config does not fall through to global. An invalid selected config fails open to local `advisory`, subject to host delivery (Antigravity uses its static rule).
+Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > built-in defaults. Profiles replace lower-priority profiles; omitted fields use defaults. Invalid config does not fall through to another profile; load triage uses `advisory` (static rules in Antigravity).
 
-`dotdotgod validate <root>` validates the project config, not the global decision profile. `dotdotgod config <root> [--json]` reports the effective profile and source (`project`, `global`, `default`, or `invalid`); an invalid selection is reported with a null profile and exit 1. A literal key is shown as `apiKey: "[redacted]"`; `apiKeyEnv` shows the variable name, never its value. Config reads reject symlinks, non-regular files, and files larger than 256 KiB. Malformed JSON diagnostics do not quote source text.
+`validate` checks project config only. `config <root> [--json]` reports the profile and source (`project`, `global`, `default`, `invalid`). Invalid selection yields a null profile and exit 1. It redacts `apiKey` and reports only the `apiKeyEnv` name. Reads require a regular nonsymlink file ≤256 KiB; JSON errors omit source text.
 
 ## Schema
 
@@ -41,11 +41,11 @@ The first configured profile wins: project `dotdotgod.config.json` > `~/.dotdotg
 
 ## Remote Profile Threat Model (A2)
 
-A project config can select a non-loopback model endpoint. An eligible first prompt can automatically send a prompt excerpt and shared repository path metadata to that endpoint without per-turn confirmation, along with a configured bearer credential. `apiKeyEnv` gives the endpoint the value from the adapter process environment, not just the variable name. Trust the repository **and** the configured endpoint before interacting in `model` mode. `dotdotgod config` prints a one-line warning for a project profile with a remote endpoint (also `decision.warning` in JSON), identifying the endpoint and any `apiKeyEnv` name. This inspection is not an approval gate. Use `advisory` or `manual` in untrusted projects and do not expose sensitive environment credentials to their adapter processes.
+A project profile can send prompt metadata and the configured bearer credential to a remote endpoint without per-turn confirmation. `apiKeyEnv` sends its value, not its name. Trust both the repository and endpoint; `dotdotgod config` reports the endpoint and variable name (`decision.warning` in JSON), but is not an approval gate. In untrusted projects use `manual` and keep sensitive credentials out of adapter environments.
 
 - Credentials are forbidden over non-loopback `http://`. URL validation blocks literal link-local/unspecified targets, including IP literals used for instance metadata (IMDS). The check is on the configured hostname, not a DNS or network sandbox; use egress controls where needed.
 - HTTP uses `redirect: "error"`, no retries, a request deadline, and a 64 KiB streaming response cap. Provider bodies and raw errors are not printed in decision diagnostics.
-- The model receives only a bounded excerpt and a shared Markdown path list (depth 2, up to 100 paths and 4 KiB). The decision map hard-excludes `plan`, `archive`, local-scope memory, hidden entries, and secret-like paths even if ordinary load exclusions are cleared. No repository file bodies are attached to the decision request.
+- Load triage sends a bounded excerpt and shared Markdown paths (depth 2, ≤100 paths and ≤4 KiB). The map excludes `plan`, `archive`, local memory, hidden and secret-like paths even when ordinary exclusions are cleared. No file bodies are sent.
 - The excerpt takes at most 4,096 characters before replacing the home directory and redacting recognizable secrets, then limits the result to 2,000 characters. Filtering does not guarantee that secrets pasted directly into a prompt will be detected.
 
 ## Triage And Read-Only Prefetch
@@ -56,11 +56,17 @@ The model returns JSON `{ "load": { "action": "skip|focused|full", "focus": "...
 
 A `skip` leaves the session unloaded. It records the last prompt hash to suppress a repeat and allows later prompts to be assessed; the fifth recorded skip claims fallback once. `advice` recommends focused or baseline loading without marking it complete. Successful `prefetch` marks the session loaded; failed prefetch leaves explicit loading available.
 
-Prefetch uses the bounded shared map, a keyword-only `query --no-write --scope shared` when focused, and `expand --no-write --scope shared` for accepted refs. It reads existing outlines and a compatible graph index only; it does not build or refresh caches, download models, use embeddings, or modify source/docs/config. A cold repo can still return shared documentation keywords and empty expansion. Shared query excerpts are delivered locally in the prefetch block, never sent back to the decision model by prefetch. The retrieval is read-only; the adapter can still record session state separately. Injected prefetch is fenced as untrusted data (`instructionAuthority: "none"`), limited to 8,192 UTF-8 bytes including framing (6,144 for Antigravity). See [Reference Expansion](REFERENCE_EXPANSION.md).
+Prefetch consults the shared map, keyword-only `query --no-write --scope shared`, and `expand --no-write --scope shared` for accepted refs. It reads existing compatible outlines/indexes, never writes caches/files or uses embeddings or downloads. A cold repo may still return keywords and empty expansion. Retrieved data stays local; session state may be recorded separately. Injection is fenced as untrusted data (`instructionAuthority: "none"`), capped at 8,192 UTF-8 bytes (6,144 for Antigravity). See [Reference Expansion](REFERENCE_EXPANSION.md).
+
+## Plan Mode Intent
+
+Idle Plan Mode chat reuses the profile, independently of load triage. `model` uses the configured provider and timeout without cross-provider retries. `advisory`/`always` call Pi’s active model, with an 8–15 s timeout. `manual` or invalid config disables automatic intent calls.
+
+Input includes user text (≤500 characters), the assistant tail (≤600), and up to 20 active plan slugs, including the current one. Shared secret/home redaction applies; pasted content may remain. No plan files or raw model reasons are sent. Intent opens review, not approval.
 
 ## Fail-Open Diagnostics
 
-Triage does not deny editing or execution or replace host approvals. The canonical `DECISION_ERROR_CODES` are `config_invalid`, `provider_unsupported_on_host`, `host_auth_unavailable`, `request_timeout`, `request_failed`, `response_invalid`, `prefetch_failed`, and `state_error`. Decision diagnostics use one line, `dotdotgod decision: <error_code>`, without raw prompt, URL, body, or credential; Pi instead records the code in a branch entry without writing raw stderr. The explicit Load workflow remains available when triage fails.
+Decision diagnostics contain only `dotdotgod decision: <error_code>` (a branch entry in Pi). Codes: `config_invalid`, `provider_unsupported_on_host`, `host_auth_unavailable`, `request_timeout`, `request_failed`, `response_invalid`, `prefetch_failed`, and `state_error`. Explicit Load and host approval remain available.
 
 ## Traceability
 
@@ -80,12 +86,14 @@ Triage does not deny editing or execution or replace host approvals. The canonic
   - [packages/cli/src/context/decision.mjs](../../packages/cli/src/context/decision.mjs)
   - [packages/cli/src/context/project.mjs](../../packages/cli/src/context/project.mjs)
   - [packages/cli/src/context/impact-state.mjs](../../packages/cli/src/context/impact-state.mjs)
+  - [packages/cli/src/decision/transport.mjs](../../packages/cli/src/decision/transport.mjs)
 - Verified by:
   - [packages/cli/test/decision-config.test.mjs](../../packages/cli/test/decision-config.test.mjs)
   - [packages/cli/test/decision-readonly.test.mjs](../../packages/cli/test/decision-readonly.test.mjs)
   - [packages/cli/test/context/decision.test.mjs](../../packages/cli/test/context/decision.test.mjs)
   - [packages/cli/test/context/impact-state.test.mjs](../../packages/cli/test/context/impact-state.test.mjs)
   - [packages/pi/test/project-memory-extension.test.ts](../../packages/pi/test/project-memory-extension.test.ts)
+  - [packages/cli/test/decision-transport.test.mjs](../../packages/cli/test/decision-transport.test.mjs)
 - Related docs:
   - [docs/spec/LOAD_PROJECT.md](LOAD_PROJECT.md)
   - [docs/spec/CROSS_AGENT_SUPPORT.md](CROSS_AGENT_SUPPORT.md)
@@ -97,5 +105,5 @@ Triage does not deny editing or execution or replace host approvals. The canonic
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/src/decision/config.mjs","packages/cli/src/commands/config.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/src/reference/resolve.mjs","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/impact-state.mjs"],"verifiedBy":["packages/cli/test/decision-config.test.mjs","packages/cli/test/decision-readonly.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/context/impact-state.test.mjs","packages/pi/test/project-memory-extension.test.ts"],"relatedDocs":["docs/spec/LOAD_PROJECT.md","docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/REFERENCE_EXPANSION.md","docs/spec/EMBEDDING_CONFIG.md"],"designDecisions":["docs/arch/NATURAL_LANGUAGE_BOUNDARIES.md"]}
+{"kind":"spec","implementedBy":["packages/cli/src/decision/config.mjs","packages/cli/src/commands/config.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/src/reference/resolve.mjs","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/impact-state.mjs","packages/cli/src/decision/transport.mjs"],"verifiedBy":["packages/cli/test/decision-config.test.mjs","packages/cli/test/decision-readonly.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/context/impact-state.test.mjs","packages/pi/test/project-memory-extension.test.ts","packages/cli/test/decision-transport.test.mjs"],"relatedDocs":["docs/spec/LOAD_PROJECT.md","docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/REFERENCE_EXPANSION.md","docs/spec/EMBEDDING_CONFIG.md"],"designDecisions":["docs/arch/NATURAL_LANGUAGE_BOUNDARIES.md"]}
 ```

@@ -2,12 +2,15 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 /** Native ExtensionSelectorComponent renders every title/option line, without a viewport. */
-export async function selectWizardPage(
+type PageAction<T> = { kind: "item"; choice: T } | { kind: "more" | "previous" | "continue" | "moreActions" | "previousActions" | "again" | "cancel" };
+
+export async function selectWizardPage<T>(
 	ctx: ExtensionContext,
 	text: string,
-	choices: string[],
+	choices: readonly T[],
 	isCurrent: () => boolean,
-): Promise<string | undefined> {
+	labelOf: (choice: T) => string = String,
+): Promise<T | undefined> {
 	let offset = 0;
 	let choiceOffset = 0;
 	let reading = true;
@@ -30,33 +33,35 @@ export async function selectWizardPage(
 		const hasMore = end < lines.length;
 		const title = `Review ${offset + 1}-${end}/${lines.length}\n${lines.slice(offset, end).join("\n")}`;
 		// All content must be traversed before actions (especially batch confirmation).
+		const offered = new Map<string, PageAction<T>>();
 		if (reading && (hasMore || offset > 0)) {
-			const options = [hasMore ? "Read more" : "Continue", ...(offset > 0 ? ["Previous page"] : []), "Cancel"];
-			const selected = await ctx.ui.select(title, options);
-			if (!isCurrent() || !selected || selected === "Cancel") return undefined;
-			if (resized()) continue;
-			if (selected === "Read more") offset = end;
-			else if (selected === "Previous page") offset = Math.max(0, offset - capacity);
-			else if (selected === "Continue") reading = false;
-			continue;
+			offered.set(hasMore ? "Read more" : "Continue", { kind: hasMore ? "more" : "continue" });
+			if (offset > 0) offered.set("Previous page", { kind: "previous" });
+			offered.set("Cancel", { kind: "cancel" });
+		} else {
+			reading = false;
+			const batch = choices.slice(choiceOffset, choiceOffset + 3);
+			batch.forEach((choice, index) => offered.set(
+				truncateToWidth(`${choiceOffset + index + 1}. ${labelOf(choice).replace(/\s+/g, " ")}`, width - 4),
+				{ kind: "item", choice },
+			));
+			if (choiceOffset + batch.length < choices.length) offered.set("More actions", { kind: "moreActions" });
+			if (choiceOffset > 0) offered.set("Previous actions", { kind: "previousActions" });
+			if (offset > 0) offered.set("Read again", { kind: "again" });
+			if (!batch.some(choice => labelOf(choice) === "Cancel")) offered.set("Cancel", { kind: "cancel" });
 		}
-		reading = false;
-		const batch = choices.slice(choiceOffset, choiceOffset + 3);
-		const labels = batch.map((choice, index) => truncateToWidth(`${choiceOffset + index + 1}. ${choice.replace(/\s+/g, " ")}`, width - 4));
-		const options = [...labels,
-			...(choiceOffset + batch.length < choices.length ? ["More actions"] : []),
-			...(choiceOffset > 0 ? ["Previous actions"] : []),
-			...(offset > 0 ? ["Read again"] : []),
-			...(!batch.includes("Cancel") ? ["Cancel"] : [])];
-		const selected = await ctx.ui.select(title, options);
-		if (!isCurrent() || !selected || selected === "Cancel") return undefined;
+		const selected = await ctx.ui.select(title, [...offered.keys()]);
+		const action = selected === undefined ? undefined : offered.get(selected);
+		if (!isCurrent() || !action || action.kind === "cancel") return undefined;
 		if (resized()) continue;
-		if (selected === "More actions") choiceOffset += batch.length;
-		else if (selected === "Previous actions") choiceOffset = Math.max(0, choiceOffset - 3);
-		else if (selected === "Read again") { offset = 0; reading = true; }
-		else {
-			const index = labels.indexOf(selected);
-			if (index >= 0) return batch[index];
+		switch (action.kind) {
+			case "item": return action.choice;
+			case "more": offset = end; break;
+			case "previous": offset = Math.max(0, offset - capacity); break;
+			case "continue": reading = false; break;
+			case "moreActions": choiceOffset += 3; break;
+			case "previousActions": choiceOffset = Math.max(0, choiceOffset - 3); break;
+			case "again": offset = 0; reading = true; break;
 		}
 	}
 	return undefined;

@@ -53,8 +53,8 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 28. Confirm `pi --dd-plan --plan-extra-tools ctx_search,ctx_execute_file` adds only installed tools and renders the resolved tool list.
 29. Choose execute with and without extracted todos; confirm normal tools, execution guidance, and a queued follow-up naming the plan path.
 30. With extracted todos, confirm execution context includes the active plan path.
-31. Ask to execute an existing active plan path and confirm the queue-first review flow opens even if the plan was not edited in that turn; choose execute after the queue is clear and confirm execution starts through an explicitly queued follow-up.
-32. With multiple plans and none selected, `진행하자`, advisory questions, and `run tests` must not open the execution chooser. An explicit `실행하자` or named plan execution request must resolve the target before review.
+31. In idle Plan Mode, try `실행하자`, `run this plan`, and `응` or `dmd` after a saved-plan presentation. Confirm immediate queue-first review without another agent turn. Try an affirmation after an unrelated question, an advisory question, and `run tests`; none should open review. Confirm only an explicit Execute choice starts execution.
+32. With multiple plans and none selected, confirm a review request offers a plan picker and Cancel; a missing named plan must not select another. Repeat with a configured `model` provider, then `decision.mode: "manual"` and confirm chat no longer auto-opens review while `/dd:plan <saved-path>` still loads the plan.
 33. Confirm advisory questions remain lightweight and implementation-looking requests become durable plans first.
 34. Start without baseline docs in ordinary mode and `pi --dd-plan`. Confirm global state persists, the initial input remains unchanged, the read-only load tool is lifecycle-gated to the hidden instruction, and the original task resumes once.
 35. Plans require `dotdotgod graph impact` for intended files before source edits.

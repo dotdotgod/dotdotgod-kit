@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Key, Markdown, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Key, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
 	PLAN_REVIEW_ACTIONS,
 	formatPlanReviewCounts,
@@ -9,6 +9,7 @@ import {
 	getPlanReviewBodyViewportLines,
 	getPlanReviewScrollState,
 	getPlanReviewVisibleBodyLines,
+	type PlanEvidenceSummary,
 	type PlanReviewChoice,
 } from "../plans.ts";
 
@@ -51,18 +52,22 @@ export class PlanReviewComponent {
 	private cachedMarkdownLines?: string[];
 	private readonly markdown: string;
 	private readonly counts: string;
+	private actionLineCount = 1;
 	private readonly theme: Theme;
 	private readonly done: (choice: PlanReviewChoice | undefined) => void;
 
-	constructor(markdown: string, todoCount: number, theme: Theme, done: (choice: PlanReviewChoice | undefined) => void, verificationCount?: number) {
+	constructor(
+		markdown: string, todoCount: number, theme: Theme, done: (choice: PlanReviewChoice | undefined) => void,
+		verificationCount?: number, options?: { evidence?: PlanEvidenceSummary },
+	) {
 		this.markdown = markdown;
-		this.counts = formatPlanReviewCounts(todoCount, verificationCount);
+		this.counts = formatPlanReviewCounts(todoCount, verificationCount, " · ", options?.evidence);
 		this.theme = theme;
 		this.done = done;
 	}
 
 	handleInput(data: string): void {
-		const visibleLines = getPlanReviewBodyLineCount();
+		const visibleLines = getPlanReviewBodyLineCount() - this.actionLineCount + 1;
 		const nextOffset = getCustomComponentScrollOffset(this.offset, data, visibleLines);
 		if (nextOffset !== undefined) {
 			this.offset = nextOffset;
@@ -82,13 +87,15 @@ export class PlanReviewComponent {
 	render(width: number): string[] {
 		const safeWidth = getSafeCustomComponentWidth(width);
 		const bodyLines = this.getMarkdownLines(safeWidth);
-		const visibleLines = getPlanReviewBodyLineCount();
+		const actions = this.renderActionBar(safeWidth);
+		this.actionLineCount = actions.length;
+		const visibleLines = getPlanReviewBodyLineCount() - actions.length + 1;
 		const scroll = getPlanReviewScrollState(this.offset, bodyLines.length, visibleLines);
 		this.offset = scroll.offset;
 		const th = this.theme;
 		const title = th.fg("borderAccent", "──") + th.fg("accent", ` Plan Mode Review (${this.counts}) `);
 		const titleWidth = visibleWidth(title);
-		const controls = "↑/↓ PgUp/PgDn Home/End scroll · ←/→ Tab select · Enter confirm · e/s/r/c shortcuts";
+		const controls = `↑/↓ PgUp/PgDn Home/End scroll · ←/→ Tab select · Enter confirm · e/s/r/c shortcuts`;
 		const status = `${scroll.offset + Math.min(bodyLines.length, 1)}-${Math.min(bodyLines.length, scroll.offset + visibleLines)} / ${bodyLines.length}`;
 		const lines = [
 			titleWidth <= safeWidth ? title + th.fg("borderAccent", "─".repeat(safeWidth - titleWidth)) : truncateToWidth(title, safeWidth),
@@ -97,7 +104,7 @@ export class PlanReviewComponent {
 			truncateToWidth(th.fg("borderMuted", "─".repeat(safeWidth)), safeWidth),
 			...getPlanReviewBodyViewportLines(bodyLines, scroll.offset, visibleLines),
 			truncateToWidth(th.fg("borderMuted", "─".repeat(safeWidth)), safeWidth),
-			this.renderActionBar(safeWidth),
+			...actions,
 			truncateToWidth(th.fg("dim", controls), safeWidth),
 		];
 		return lines.map((line) => visibleWidth(line) > safeWidth ? truncateToWidth(line, safeWidth) : line);
@@ -108,14 +115,19 @@ export class PlanReviewComponent {
 		delete this.cachedMarkdownLines;
 	}
 
-	private renderActionBar(width: number): string {
-		const parts = PLAN_REVIEW_ACTIONS.map((action, index) => {
-			const label = index === this.selectedActionIndex ? `▶ ${action.label} (${action.shortcut})` : `  ${action.label} (${action.shortcut})`;
-			const token = `[ ${label} ]`;
-			return index === this.selectedActionIndex ? this.theme.fg("accent", this.theme.bold(token)) : this.theme.fg("muted", token);
-		});
-		const text = parts.join(" ");
-		return visibleWidth(text) > width ? truncateToWidth(text, width) : text;
+	private renderActionBar(width: number): string[] {
+		const style = (label: string, index: number) => index === this.selectedActionIndex
+			? this.theme.fg("accent", this.theme.bold(label)) : this.theme.fg("muted", label);
+		const full = PLAN_REVIEW_ACTIONS.map((action, index) => {
+			const marker = index === this.selectedActionIndex ? "▶ " : "  ";
+			return style(`[ ${marker}${action.label} (${action.shortcut}) ]`, index);
+		}).join(" ");
+		if (visibleWidth(full) <= width) return [full];
+		const compact = PLAN_REVIEW_ACTIONS.map((action, index) => {
+			const marker = index === this.selectedActionIndex ? "▶ " : "";
+			return style(marker + (action.choice === "stay" ? "Stay" : action.label), index);
+		}).join(" · ");
+		return wrapTextWithAnsi(compact, width);
 	}
 
 	private getMarkdownLines(width: number): string[] {

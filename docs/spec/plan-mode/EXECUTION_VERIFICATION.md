@@ -1,6 +1,6 @@
 # Plan Mode Execution Verification
 
-The verification loop is the default for an approved saved plan, including one with no todos. It distinguishes a settled assistant turn from finished work: completion needs progress **and** observed verification, not an assistant claim. There is no legacy opt-out.
+All approved saved plans, even those with no todos, require observed verification to complete. A settled turn or assistant claim is not proof.
 
 ## Saved Plan Contract
 
@@ -25,25 +25,27 @@ Branch-scoped v2 session JSONL stores `executionEvidence`: attempt/plan, contrac
 
 ## Settlement and Re-planning
 
+The agent works autonomously and repairs failed checks within scope. On success it reports changed files, passing commands, and any caveats or manual checks.
+
 The `agent_before_settle` gate evaluates in this order:
 
 1. Outside `executing`, do nothing.
 2. On host abort or error, pause if an execution turn was observed or its handoff dispatched; otherwise do nothing.
 3. Without an observed execution turn, do nothing. Approval alone never completes or continues execution.
 4. On `[REPLAN]`, return to planning.
-5. On two consecutive failures of the same confirmed check, return to planning. Aborted or unconfirmed receipts are not failure strikes.
+5. On 4 consecutive failures of the same confirmed check, return to planning. Aborted or unconfirmed receipts are not failure strikes.
 6. On `[BLOCKED]`, pause for user input.
 7. If no todos, verification debt, missing current-revision checks, or unresolved non-passing last check remain, stage completion.
 8. Defer to an existing host continuation or pending messages when the host can continue.
 9. If the progress fingerprint is unchanged since the last automatic continuation, pause with `no_progress`.
-10. If three automatic continuations have already been issued in this run, pause with `budget_exhausted`.
+10. If 10 automatic continuations have already been issued in this run, pause with `budget_exhausted`.
 11. Otherwise append a hidden continuation prompt to the existing staged entries and request continuation.
 
 `[DONE:n]` records progress, not proof. Pause stays in `executing`; reply to continue or use `/dd:plan <reason>` to revise. Escalation (`executing` → `planning`) preserves progress/debt while restricting tools and revoking execution authority before awaiting child revocation. Re-approval is required. `agent_settled` persists `off` before clearing state, only for the current attempt/generation with `aborted === false`. A missing boolean or failed checkpoint leaves execution active. No completion popup or automatic indexing.
 
 ## Status and Delivery
 
-One `plan-mode` footer slot shows `⏸ plan` in planning/reviewing, and `📋 N/M` (or `📋 exec` without todos) in execution. Append `· Vp/k` for explicit checks, `· verify` for substantive debt, and `(a/3)` for auto-continuations, e.g. `📋 1/3 · V0/2 · verify (1/3)`. Pauses replace those suffixes with `· blocked` or `· paused`; the latter covers `no_progress`, `budget_exhausted`, `aborted`, and `error`. The footer never prints edit revisions and clears on completion.
+One `plan-mode` footer slot shows `⏸ plan` in planning/reviewing, and `📋 N/M` (or `📋 exec` without todos) in execution. Append `· Vp/k` for explicit checks, `· verify` for substantive debt, and `(a/10)` for auto-continuations, e.g. `📋 1/3 · V0/2 · verify (1/10)`. Pauses replace those suffixes with `· blocked` or `· paused`; the latter covers `no_progress`, `budget_exhausted`, `aborted`, and `error`. The footer never prints edit revisions and clears on completion.
 
 TUI/RPC use UI notifications. The three non-UI channels all require `!hasUI && mode !== "print"` and do not trigger a turn:
 

@@ -8,6 +8,7 @@ import { ExecutionFlowController } from "../extensions/plan-mode/controllers/exe
 import { ExecutionProgressController } from "../extensions/plan-mode/controllers/execution-progress.ts";
 import { ModeLifecycleController } from "../extensions/plan-mode/controllers/mode-lifecycle.ts";
 import { PlanArtifactController } from "../extensions/plan-mode/controllers/plan-artifact.ts";
+import { buildPlanReviewFallbackPrompt, extractPlanEvidence, formatPlanReviewCounts } from "../extensions/plan-mode/plans.ts";
 import { markdownDecision } from "../extensions/plan-mode/policy/markdown.ts";
 import { configureDocumentationPaths, isActivePlanMarkdownPath } from "../extensions/plan-mode/runtime/paths.ts";
 import {
@@ -19,15 +20,15 @@ import {
 	buildPlanReviewRefinePrompt,
 	buildPlanReviewTitle,
 	buildPlanModeRequestFraming,
-	classifyPlanModeRequest,
-	detectPlanExecutionIntent,
+	buildPlanReviewFallbackOptions,
+	resolvePlanReviewFallbackChoice,
 	buildPlanModeContextPrompt,
 	extractTodoItems,
 	extractDiscussionQueueItems,
 	formatCompactImpactSummary,
 	formatReferenceExpansionSummary,
 	extractPathMentions,
-	extractPlanSlugMentions,
+	bindPlanExecutionTarget,
 	getCurrentPlanReadmePath,
 	getNextPlanReviewActionIndex,
 	getPlanReviewActionChoice,
@@ -41,8 +42,6 @@ import {
 	mapPlanReviewFallbackChoice,
 	parsePlanModeExtraTools,
 	planModeFollowUpDeliveryOptions,
-	resolveMentionedPlanPath,
-	resolvePlanExecutionTarget,
 	isAutoAllowedDotdotgodPlanModeCommand,
 	isDotdotgodCliCommand,
 	isSafeCommand,
@@ -151,7 +150,7 @@ describe("plan-mode domain controllers", () => {
 		assert.ok(verificationContract.ok);
 		await flow.handleReviewChoice(ctx, "execute", {
 			ok: true, planPath: "docs/plan/example/README.md", markdown: "", todos: [],
-			verificationContract, verificationCount: 0, discussionQueue: summarizeDiscussionQueue(""),
+			verificationContract, verificationCount: 0, discussionQueue: summarizeDiscussionQueue(""), evidence: extractPlanEvidence(""),
 		}, reviewGeneration ?? -1);
 		assert.equal(lifecycle.mode, "executing");
 		assert.deepEqual(events, ["marker", "persist", "tools", "status"]);
@@ -186,11 +185,11 @@ describe("plan-mode domain controllers", () => {
 		assert.equal(execution.loadTodosFromPlan(root, planPath ?? "").length, 2);
 		assert.deepEqual(
 			execution.todos.map((todo) => todo.text),
-			["Docs", "Tests"],
+			["Update docs", "Run tests"],
 		);
 	});
 
-	it("resolves execution targets from active and mentioned plans", () => {
+	it("binds classified targets to active plans on disk", () => {
 		const root = mkdtempSync(join(tmpdir(), "plan-mode-controller-"));
 		for (const slug of ["first-task", "second-task"]) {
 			const planDir = join(root, `docs/plan/${slug}`);
@@ -202,11 +201,11 @@ describe("plan-mode domain controllers", () => {
 		artifact.setActivePlan("docs/plan/first-task/README.md");
 
 		assert.equal(
-			artifact.resolveExecutionTarget(root, "execute second-task").planPath,
+			artifact.bindExecutionTarget(root, { target: "named", planSlug: "second-task" }).planPath,
 			"docs/plan/second-task/README.md",
 		);
 		assert.equal(
-			artifact.resolveExecutionTarget(root, "execute the plan").planPath,
+			artifact.bindExecutionTarget(root, { target: "current" }).planPath,
 			"docs/plan/first-task/README.md",
 		);
 	});
@@ -360,12 +359,10 @@ describe("plan-mode command safety", () => {
 });
 
 describe("plan-mode request framing", () => {
-	it("classifies explicit runtime markers while leaving free-form prose advisory", () => {
-		assert.equal(classifyPlanModeRequest("현재 만들어져있는 plan모드를 조사해봐"), "advisory");
-		assert.equal(classifyPlanModeRequest("Claude Code하고 Codex에도 적용해줘"), "advisory");
-		assert.equal(classifyPlanModeRequest("Execute the plan in docs/plan/foo/README.md"), "explicit_execution");
-		assert.equal(classifyPlanModeRequest("설계부터 진행하자"), "advisory");
-		assert.equal(classifyPlanModeRequest("Load the dotdotgod project memory."), "advisory");
+	it("uses only a precomputed execution classification", () => {
+		const text = "Execute the plan in docs/plan/foo/README.md";
+		assert.match(buildPlanModeRequestFraming(text), /advisory/);
+		assert.match(buildPlanModeRequestFraming("응", "explicit_execution"), /not execution approval/);
 	});
 
 	it("builds concise hidden framing for the latest request", () => {
@@ -443,6 +440,27 @@ describe("plan-mode review helpers", () => {
 		assert.match(markdown, /## Plan\n\nBody/);
 	});
 
+	it("keeps review output unchanged for empty evidence and shows material gaps in both review surfaces", () => {
+		const planPath = "docs/plan/example-task/README.md";
+		const options = { planPath, todoCount: 2, verificationCount: 1, review: { source: "file", markdown: "# Saved body" } } as const;
+		const empty = extractPlanEvidence("## Evidence");
+		assert.equal(formatPlanReviewCounts(2, 1, " · ", empty), "2 steps · 1 check");
+		assert.equal(buildPlanReviewTitle(planPath, 2, 1, empty), buildPlanReviewTitle(planPath, 2, 1));
+		assert.equal(buildPlanReviewFallbackPrompt(planPath, 2, 1, empty), buildPlanReviewFallbackPrompt(planPath, 2, 1));
+		assert.equal(buildPlanReviewDisplayMarkdown({ ...options, evidence: empty }), buildPlanReviewDisplayMarkdown(options));
+
+		const evidence = extractPlanEvidence("## Evidence\n- E1 [Unverified] Scope | gap: inspect callers | affects: step 2\n- E2 [Unverified] Width | gap: run smoke | affects: step 1");
+		const counts = "2 steps · 1 check · 2 evidence (2 unverified)";
+		assert.equal(formatPlanReviewCounts(2, 1, " · ", evidence), counts);
+		assert.ok(buildPlanReviewTitle(planPath, 2, 1, evidence).endsWith(`(${counts})`));
+		const display = buildPlanReviewDisplayMarkdown({ ...options, evidence });
+		assert.match(display, /Full saved plan preview[\s\S]*Evidence Summary \(Unverified assumptions present\)[\s\S]*inspect callers[\s\S]*# Saved body/);
+		const fallback = buildPlanReviewFallbackPrompt(planPath, 2, 1, evidence);
+		assert.match(fallback, /2 steps, 1 check, 2 evidence \(2 unverified\)/);
+		assert.match(fallback, /E1 \[Unverified\] Scope — gap: inspect callers \(affects: step 2\)/);
+		assert.doesNotMatch(display + fallback, /blocking|Execute disabled/i);
+	});
+
 	it("maps fallback selector labels to review choices", () => {
 		assert.equal(mapPlanReviewFallbackChoice("Execute the plan (track progress)"), "execute");
 		assert.equal(mapPlanReviewFallbackChoice("Execute the plan"), "execute");
@@ -450,6 +468,10 @@ describe("plan-mode review helpers", () => {
 		assert.equal(mapPlanReviewFallbackChoice("Refine the plan"), "refine");
 		assert.equal(mapPlanReviewFallbackChoice(undefined), "cancel");
 		assert.equal(mapPlanReviewFallbackChoice("Unexpected"), "cancel");
+		const offered = buildPlanReviewFallbackOptions(1);
+		assert.equal(resolvePlanReviewFallbackChoice(offered[0]?.label, offered), "execute");
+		assert.equal(resolvePlanReviewFallbackChoice("Execute the plan", offered), "cancel");
+		assert.equal(resolvePlanReviewFallbackChoice("Execute the plan (track progress) please", offered), "cancel");
 	});
 
 	it("sizes review body lines from terminal rows with a minimum viewport", () => {
@@ -616,115 +638,52 @@ describe("plan-mode execution handoff", () => {
 	});
 });
 
-describe("plan-mode explicit execution helpers", () => {
-	it("detects structured execution handoff requests", () => {
-		assert.equal(detectPlanExecutionIntent("Execute the plan in docs/plan/impact-ranking-config/README.md."), true);
-		for (const request of [
-			"execute the impact-ranking-config plan",
-			"start the plan in docs/plan/impact-ranking-config/README.md",
-			"impact-ranking-config 진행해줘",
-			"impact-ranking-config 플랜 시작하자",
-			"docs/plan/impact-ranking-config/README.md 실행해줘",
-		]) {
-			assert.equal(detectPlanExecutionIntent(request), false, request);
+describe("plan-mode execution target binding", () => {
+	const currentPlanPath = "docs/plan/current-task/README.md";
+	const other = "docs/plan/other-task/README.md";
+	const activePlanPaths = [currentPlanPath, other];
+	const base = { currentPlanPath, activePlanPaths };
+
+	it("binds exact named slugs and never substitutes for a missing named plan", () => {
+		assert.deepEqual(bindPlanExecutionTarget({
+			...base, intentTarget: { target: "named", planSlug: "other-task" },
+		}), { planPath: other, status: "resolved", candidates: [other] });
+		for (const intentTarget of [
+			{ target: "missing_named" },
+			{ target: "named", planSlug: "unknown-task" },
+			{ target: "named", planSlug: "../current-task" },
+			{ target: "named" },
+		] as const) {
+			assert.deepEqual(bindPlanExecutionTarget({ ...base, intentTarget }), {
+				planPath: undefined, status: "missing", candidates: [], missingNamedTarget: true,
+			});
 		}
 	});
 
-	it("does not treat refinement, planning, or non-plan commands as execution intent", () => {
-		for (const request of [
-			"impact-ranking-config 계획을 수정하자",
-			"이 플랜 더 다듬자",
-			"plan-mode 실행 질문 버그를 계획하자",
-			"설계부터 진행하자",
-			"계획을 만들어보자",
-			"진행하자",
-			"테스트 실행해줘",
-			"run tests",
-			"implement the package version bump",
-			"refine the impact-ranking-config plan",
-		]) {
-			assert.equal(detectPlanExecutionIntent(request), false, request);
-			assert.notEqual(classifyPlanModeRequest(request), "explicit_execution", request);
+	it("prefers an active pending or current plan for current and unspecified", () => {
+		for (const target of ["current", "unspecified"] as const) {
+			assert.equal(bindPlanExecutionTarget({ ...base, intentTarget: { target } }).planPath, currentPlanPath);
+			assert.equal(bindPlanExecutionTarget({ ...base, pendingPlanChoicePath: other, intentTarget: { target } }).planPath, other);
+			assert.equal(bindPlanExecutionTarget({ ...base, pendingPlanChoicePath: "stale", intentTarget: { target } }).planPath, currentPlanPath);
+			assert.equal(bindPlanExecutionTarget({ ...base, activePlanPaths: [other], intentTarget: { target } }).planPath, other);
 		}
 	});
 
-	it("extracts plan slugs and resolves mentioned active plan paths", () => {
-		assert.deepEqual(extractPlanSlugMentions("Execute docs/plan/impact-ranking-config/README.md and plan-mode-specific-plan-execution"), [
-			"impact-ranking-config",
-			"plan-mode-specific-plan-execution",
-		]);
-
-		const exists = (_cwd: string, path: string): boolean => path === "docs/plan/impact-ranking-config/README.md" || path === "docs/plan/current-task/README.md";
-		assert.equal(
-			resolveMentionedPlanPath(".", "impact-ranking-config 진행해줘", undefined, [], exists),
-			"docs/plan/impact-ranking-config/README.md",
-		);
-		assert.equal(
-			resolveMentionedPlanPath(".", "진행해줘", "docs/plan/current-task/README.md", [], exists),
-			"docs/plan/current-task/README.md",
-		);
-		assert.equal(resolveMentionedPlanPath(".", "missing-plan 실행해줘", undefined, [], exists), undefined);
-	});
-
-	it("resolves explicit execution targets before falling back to active-plan choices", () => {
-		const existing = new Set([
-			"docs/plan/current-task/README.md",
-			"docs/plan/mentioned-task/README.md",
-			"docs/plan/other-task/README.md",
-		]);
-		const pathExists = (path: string): boolean => existing.has(path);
-
-		assert.deepEqual(
-			resolvePlanExecutionTarget({
-				request: "mentioned-task 진행하자",
-				currentPlanPath: "docs/plan/current-task/README.md",
-				activePlanPaths: ["docs/plan/current-task/README.md", "docs/plan/other-task/README.md"],
-				allowActivePlanFallback: true,
-				pathExists,
-			}),
-			{ planPath: "docs/plan/mentioned-task/README.md", status: "resolved", candidates: ["docs/plan/mentioned-task/README.md"] },
-		);
-
-		assert.deepEqual(
-			resolvePlanExecutionTarget({
-				request: "진행하자",
-				currentPlanPath: "docs/plan/current-task/README.md",
-				activePlanPaths: ["docs/plan/current-task/README.md", "docs/plan/other-task/README.md"],
-				allowActivePlanFallback: true,
-				pathExists,
-			}),
-			{ planPath: "docs/plan/current-task/README.md", status: "resolved", candidates: ["docs/plan/current-task/README.md"] },
-		);
-	});
-
-	it("does not report ambiguity for free-form execution prose", () => {
-		const resolution = resolvePlanExecutionTarget({
-			request: "실행하자",
-			activePlanPaths: ["docs/plan/one-task/README.md", "docs/plan/two-task/README.md"],
-			allowActivePlanFallback: true,
-			pathExists: () => true,
-		});
-
-		assert.equal(detectPlanExecutionIntent("실행하자"), false);
-		assert.equal(resolution.status, "missing");
-		assert.equal(resolution.planPath, undefined);
-		assert.deepEqual(resolution.candidates, []);
-	});
-
-	it("does not classify planning or implementation requests as active-plan execution", () => {
-		const activePlanPaths = ["docs/plan/one-task/README.md", "docs/plan/two-task/README.md"];
-		for (const request of [
-			"Which active plan should be executed?는 계획을 실행해야 할때만 물어보게 변경하자",
-			"선택된 플랜이 없는 상태에서 계획을 하지 않으면 모두 실행되는지 조사해봐",
-			"테스트 실행해줘",
-			"run tests",
-		]) {
-			assert.equal(detectPlanExecutionIntent(request), false, request);
-			assert.notEqual(classifyPlanModeRequest(request), "explicit_execution", request);
-			const resolution = resolvePlanExecutionTarget({ request, activePlanPaths, pathExists: () => true });
-			assert.equal(resolution.status, "missing", request);
-			assert.deepEqual(resolution.candidates, [], request);
+	it("offers only unique active paths for ambiguous targets and handles zero or one active plan", () => {
+		for (const target of ["current", "unspecified", "ambiguous"] as const) {
+			assert.deepEqual(bindPlanExecutionTarget({
+				activePlanPaths: [...activePlanPaths, other], intentTarget: { target },
+			}), { planPath: undefined, status: "ambiguous", candidates: activePlanPaths });
+			assert.deepEqual(bindPlanExecutionTarget({
+				...base, activePlanPaths: [], intentTarget: { target },
+			}), { planPath: undefined, status: "missing", candidates: [] });
 		}
+		assert.equal(bindPlanExecutionTarget({
+			...base, pendingPlanChoicePath: other, intentTarget: { target: "ambiguous" },
+		}).status, "ambiguous");
+		assert.equal(bindPlanExecutionTarget({
+			...base, activePlanPaths: [other], intentTarget: { target: "ambiguous" },
+		}).planPath, other);
 	});
 });
 
@@ -861,6 +820,18 @@ describe("plan-mode context reminders", () => {
 		assert.match(compactPrompt, /Keep source, code, and config unchanged/);
 		assert.doesNotMatch(compactPrompt, /checkpoint files/);
 		assert.ok(compactPrompt.length < fullPrompt.length / 2);
+		for (const prompt of [fullPrompt, compactPrompt]) {
+			assert.match(prompt, /## Evidence only if.*no N\/A stub/);
+			assert.match(prompt, /E1 \[Confirmed\].*source:.*affects:/);
+			assert.match(prompt, /Complete all verifiable codebase, docs, caller, and impact investigation before presenting the saved plan/);
+			assert.match(prompt, /Reserve the ## Discussion Queue for user-owned product, UX, or policy decisions, not facts you can verify/);
+			assert.match(prompt, /Unverified.*gap:.*next check/);
+			assert.match(prompt, /Evidence is advisory and never blocks approval/);
+			assert.doesNotMatch(prompt, /Unverified blocking/);
+			assert.match(prompt, /Ruling out B does not prove A; Discussion Queue answers are not technical proof/);
+			assert.match(prompt, /writable ownership.*per-step checks/);
+			assert.match(prompt, /solo rereads are not independent/);
+		}
 	});
 
 
@@ -966,13 +937,19 @@ describe("plan-mode todo extraction", () => {
 		const todos = extractTodoItems(`Plan:\n1. Update docs/test/README.md\n2. Run pnpm run verify\n3. Archive completed plan`);
 		assert.deepEqual(
 			todos.map((todo) => todo.text),
-			["Docs/test/README.md", "Pnpm run verify", "Archive completed plan"],
+			["Update docs/test/README.md", "Run pnpm run verify", "Archive completed plan"],
 		);
 	});
 
-	it("ignores generic plan template headings", () => {
-		const todos = extractTodoItems(`Plan:\n1. Target files and rationale\n2. Implementation steps\n3. 실행/유지/수정 선택 프롬프트 표시\n4. Verification method`);
-		assert.deepEqual(todos, []);
+	it("keeps concrete multilingual and inline-code steps while ignoring structural placeholders", () => {
+		const todos = extractTodoItems("Plan:\n1. <step 1>\n2. [TODO]\n3. 실행/유지/수정 선택 프롬프트 버그 수정\n4. 빌드\n5. `context.ts` 수정\n6. **Add tests** for the plan");
+		assert.deepEqual(todos.map(todo => todo.text), ["실행/유지/수정 선택 프롬프트 버그 수정", "빌드", "context.ts 수정", "Add tests for the plan"]);
+	});
+
+	it("does not process quoted or fenced completion markers", () => {
+		const todos = extractTodoItems("Plan:\n1. Update docs");
+		assert.equal(markCompletedSteps("> [DONE:1]\n`[DONE:1]`\n~~~text\n[DONE:1]\n~~~", todos), 0);
+		assert.equal(todos[0]?.completed, false);
 	});
 
 	it("requires a Plan section", () => {
@@ -1013,7 +990,6 @@ describe("resolved alternate-root plan execution policy", () => {
 		configureDocumentationPaths("project-memory");
 		try {
 			assert.equal(getCurrentPlanReadmePath("project-memory/plan/task/VERIFICATION.md"), "project-memory/plan/task/README.md");
-			assert.deepEqual(extractPlanSlugMentions("Execute project-memory/plan/task/README.md"), ["task"]);
 			assert.match(buildPlanModeRequestFraming("Execute the active plan"), /project-memory\/plan/);
 			assert.equal(shouldTrackImpactPath("project-memory/plan/task/README.md"), false);
 			const artifact = new PlanArtifactController();

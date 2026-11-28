@@ -106,7 +106,6 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 - `plan/plan-mode-refactor-verification/`: archived Plan Mode refactor verification after focused Plan Mode tests and typecheck were rerun in the later implementation pass.
 - `plan/plan-stage/`: archived placeholder stage-feedback plan after the concrete stage-continuation plan completed.
 - `plan/code-complete-development-principles/`: documented Code Complete-inspired development principles for construction, trade-off design, complexity management, defect prevention, diagnostics, integration, and practical quality.
-- `plan/plan-startexplicitplanexecutionifrequested-generator-authored-plan-stage-09-execution/`: fixed Plan Mode so explicit execution requests cannot review incomplete `/plan-generator` plans before Stage 09, and generator continuation follow-ups are treated as runtime planning prompts.
 - `plan/plan-mode-bootstrap-resume-layer/`: superseded by `docs/plan/plan-mode-consolidated-follow-up/` after its remaining README-first bootstrap/resume intent was merged into the consolidated active Plan Mode plan.
 - `plan/plan-mode-simplification-refactor/`: superseded by `docs/plan/plan-mode-consolidated-follow-up/` after its remaining deletion-first refactor work was merged into the consolidated active Plan Mode plan.
 - `plan/pi-runtime-dependency-conflict/`: fixed `@dotdotgod/pi` subagent dependency loading with runtime-deferred duplicate detection, hoist-safe dependency resolution, package-local CLI/subagent install verification, and smoke/docs coverage.
@@ -119,7 +118,6 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 - `plan/stage-by-stage-plan-authoring-orchestration/`: changed Pi Plan Mode to author and validate one canonical stage at a time, auto-advancing on clean stage validation and preserving final full-plan review before execution.
 - `plan/inline-plan-request-suppresses-execution-choice/`: prevented inline `/plan <request>` planning follow-up turns from opening the active-plan execution chooser while preserving later explicit execution review.
 - `plan/plan-mode-decision-ui/`: added Pi Plan Mode Discussion Queue Console behavior, queue parsing helpers, queue-first execution gating, docs, tests, and manual smoke coverage.
-- `plan/plan-mode-execution-intent-targeting/`: tightened Pi Plan Mode execution-intent detection so active-plan selection appears only for confirmed execution requests, non-plan commands do not fall back to all active plans, and custom review UIs truncate to terminal width.
 - `plan/plan-mode-stage-workstream-gate/`: added shared CLI-backed active-plan validation, canonical eight-stage plan artifact rules, role/area workstream blockers, Pi execution gating, cross-agent guidance, docs, and tests.
 - `plan/agent-docs-concepts/`: added cross-agent instruction matrix guidance, long-running plan resume conventions, and focused contract traceability guidance.
 - `plan/arch-scope-update/`: expanded `docs/arch` scope across docs and prompts.

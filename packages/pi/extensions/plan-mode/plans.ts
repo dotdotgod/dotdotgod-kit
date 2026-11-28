@@ -1,4 +1,7 @@
 import { PLAN_DIRECTORY, isActivePlanPath, isArchivePath } from "./runtime/paths.ts";
+import type { PlanExecutionTargetHint } from "./execution-intent.ts";
+export { extractPlanEvidence, formatPlanEvidenceCount, formatPlanEvidenceSummary } from "./plan-evidence.ts";
+export type { PlanEvidenceRow, PlanEvidenceSummary } from "./plan-evidence.ts";
 export type {
 	PlanExecutionDecision,
 	PlanExecutionHandoff,
@@ -26,6 +29,8 @@ export {
 	getPlanReviewScrollState,
 	getPlanReviewVisibleBodyLines,
 	mapPlanReviewFallbackChoice,
+	buildPlanReviewFallbackOptions,
+	resolvePlanReviewFallbackChoice,
 	planModeFollowUpDeliveryOptions,
 } from "./plan-review.ts";
 
@@ -63,20 +68,18 @@ export interface PlanRefinementPromptOptions {
 	context?: string | undefined;
 }
 
-export interface PlanExecutionTargetInput {
-	request?: string | undefined;
+export interface PlanExecutionTargetBindingInput {
+	intentTarget: PlanExecutionTargetHint;
 	currentPlanPath?: string | undefined;
 	pendingPlanChoicePath?: string | undefined;
-	touchedPaths?: readonly string[] | undefined;
-	activePlanPaths?: readonly string[] | undefined;
-	allowActivePlanFallback?: boolean | undefined;
-	pathExists: (path: string) => boolean;
+	activePlanPaths: readonly string[];
 }
 
 export interface PlanExecutionTargetResolution {
 	planPath: string | undefined;
 	status: "resolved" | "ambiguous" | "missing";
 	candidates: string[];
+	missingNamedTarget?: boolean;
 }
 
 const DISCUSSION_QUEUE_RESOLVED_STATES = new Set<DiscussionQueueItemState>(["answered", "deferred", "accepted_risk"]);
@@ -205,75 +208,24 @@ export function getCurrentPlanReadmePath(path: string): string | undefined {
 	return `${PLAN_DIRECTORY}/${match[1]}/README.md`;
 }
 
-export function extractPlanSlugMentions(text: string): string[] {
-	const slugs: string[] = [];
-	const seen = new Set<string>();
-	const add = (slug: string | undefined) => {
-		if (!slug || seen.has(slug)) return;
-		seen.add(slug);
-		slugs.push(slug);
-	};
-
-	const escapedPlanDirectory = PLAN_DIRECTORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	for (const match of text.matchAll(new RegExp(`${escapedPlanDirectory}/([a-z0-9]+(?:-[a-z0-9]+)*)/(?:README\\.md|[A-Z0-9]+(?:_[A-Z0-9]+)*\\.md)`, "g"))) {
-		add(match[1]);
+export function bindPlanExecutionTarget(input: PlanExecutionTargetBindingInput): PlanExecutionTargetResolution {
+	const active = [...new Set(input.activePlanPaths)];
+	const { target, planSlug } = input.intentTarget;
+	const resolved = (planPath: string): PlanExecutionTargetResolution => ({ planPath, status: "resolved", candidates: [planPath] });
+	const missing: PlanExecutionTargetResolution = { planPath: undefined, status: "missing", candidates: [] };
+	if (target === "missing_named") return { ...missing, missingNamedTarget: true };
+	if (target === "named") {
+		const bySlug = new Map(active.map(path => [path.split("/").at(-2), path]));
+		const matched = planSlug ? bySlug.get(planSlug) : undefined;
+		return matched ? resolved(matched) : { ...missing, missingNamedTarget: true };
 	}
-	for (const match of text.matchAll(/(?:^|[\s`"'(:])([a-z0-9]+(?:-[a-z0-9]+)+)(?=$|[\s`"'),.;:])/g)) {
-		add(match[1]);
+	if (target !== "ambiguous") {
+		const current = [input.pendingPlanChoicePath, input.currentPlanPath].find(path => path && active.includes(path));
+		if (current) return resolved(current);
 	}
-	return slugs;
-}
-
-function hasStructuredExecutionRequest(request: string): boolean {
-	const escaped = PLAN_DIRECTORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`^Execute the plan in ${escaped}/[a-z0-9]+(?:-[a-z0-9]+)*/README\\.md\\b`, "i").test(request.replace(/\s+/g, " ").trim());
-}
-
-export function resolvePlanExecutionTarget(input: PlanExecutionTargetInput): PlanExecutionTargetResolution {
-	const request = input.request ?? "";
-	const explicitCandidates = [
-		...extractPathMentions(request).map((path) => getCurrentPlanReadmePath(path)).filter((path): path is string => Boolean(path)),
-		...extractPlanSlugMentions(request).map((slug) => `${PLAN_DIRECTORY}/${slug}/README.md`),
-	];
-	const contextCandidates = [
-		...(input.pendingPlanChoicePath ? [input.pendingPlanChoicePath] : []),
-		...(input.currentPlanPath ? [input.currentPlanPath] : []),
-		...(input.touchedPaths ?? []).map((path) => getCurrentPlanReadmePath(path)).filter((path): path is string => Boolean(path)),
-	];
-	const fallbackCandidates = input.allowActivePlanFallback && hasStructuredExecutionRequest(request) ? (input.activePlanPaths ?? []) : [];
-	const candidateGroups = [explicitCandidates, contextCandidates, fallbackCandidates];
-	for (const group of candidateGroups) {
-		const existing = uniquePlanPaths(group).filter(input.pathExists);
-		if (existing.length === 1) return { planPath: existing[0], status: "resolved", candidates: existing };
-		if (existing.length > 1) return { planPath: undefined, status: "ambiguous", candidates: existing };
-	}
-	return { planPath: undefined, status: "missing", candidates: [] };
-}
-
-export function resolveMentionedPlanPath(
-	cwd: string,
-	text: string | undefined,
-	currentPlanPath: string | undefined,
-	touchedPaths: readonly string[],
-	pathExists: (cwd: string, path: string) => boolean,
-): string | undefined {
-	return resolvePlanExecutionTarget({
-		request: text,
-		currentPlanPath,
-		touchedPaths,
-		pathExists: (path) => pathExists(cwd, path),
-	}).planPath;
-}
-
-function uniquePlanPaths(paths: readonly string[]): string[] {
-	const seen = new Set<string>();
-	const unique: string[] = [];
-	for (const path of paths) {
-		if (seen.has(path)) continue;
-		seen.add(path);
-		unique.push(path);
-	}
-	return unique;
+	if (active.length === 1) return resolved(active[0]!);
+	if (active.length > 1) return { planPath: undefined, status: "ambiguous", candidates: active };
+	return missing;
 }
 
 export function extractPathMentions(text: string): string[] {

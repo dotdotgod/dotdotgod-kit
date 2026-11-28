@@ -5,7 +5,9 @@ import { extractPlanVerificationContract, type ReviewSnapshotResult } from "../e
 import {
 	buildPlanReviewDisplayMarkdown,
 	buildPlanReviewFallbackPrompt,
-	mapPlanReviewFallbackChoice,
+	extractPlanEvidence,
+	buildPlanReviewFallbackOptions,
+	resolvePlanReviewFallbackChoice,
 	summarizeDiscussionQueue,
 	type PlanReviewChoice,
 } from "../plans.ts";
@@ -33,10 +35,11 @@ export function loadReviewSnapshot(cwd: string, candidate?: string): ReviewSnaps
 		const markdown = bytes.toString("utf8");
 		const verificationContract = extractPlanVerificationContract(markdown, cwd);
 		if (!verificationContract.ok) return { ok: false, reason: "malformed_verification" };
+		const evidence = extractPlanEvidence(markdown);
 		const snapshot: ReviewSnapshot = {
 			ok: true, planPath: file.planPath, markdown,
 			todos: extractTodoItems(markdown), discussionQueue: summarizeDiscussionQueue(markdown),
-			verificationContract, verificationCount: verificationContract.checks.length,
+			verificationContract, verificationCount: verificationContract.checks.length, evidence,
 		};
 		sources.set(snapshot, { bytes, target: file.target });
 		return snapshot;
@@ -55,25 +58,26 @@ export class ReviewGateController {
 
 	async promptForPlanReviewChoice(ctx: ExtensionContext, snapshot: ReviewSnapshot): Promise<PlanReviewChoice | undefined> {
 		if (!ctx.hasUI) return "cancel";
-		const { planPath, todos, verificationCount } = snapshot;
+		const { planPath, todos, verificationCount, evidence } = snapshot;
 		if (snapshot.discussionQueue.blocksExecutionReview) {
 			ctx.ui.notify("Unanswered decisions remain. Review the plan's decision wizard before execution.", "warning");
 			return "cancel";
 		}
-		const fallback = async () => mapPlanReviewFallbackChoice(await ctx.ui.select(
-			buildPlanReviewFallbackPrompt(planPath, todos.length, verificationCount),
-			[todos.length > 0 ? "Execute the plan (track progress)" : "Execute the plan", "Stay in plan mode", "Refine the plan", "Cancel"],
-		));
+		const fallback = async () => {
+			const options = buildPlanReviewFallbackOptions(todos.length);
+			const selected = await ctx.ui.select(buildPlanReviewFallbackPrompt(planPath, todos.length, verificationCount, evidence), options.map(option => option.label));
+			return resolvePlanReviewFallbackChoice(selected, options);
+		};
 		const mode = (ctx as ExtensionContext & { mode?: string }).mode;
 		let choice: PlanReviewChoice | undefined;
 		if (mode !== undefined && mode !== "tui") choice = await fallback();
 		else {
 			const markdown = buildPlanReviewDisplayMarkdown({
-				planPath, todoCount: todos.length, verificationCount, review: { source: "file", markdown: snapshot.markdown },
+				planPath, todoCount: todos.length, verificationCount, evidence, review: { source: "file", markdown: snapshot.markdown },
 			});
 			try {
 				choice = await ctx.ui.custom<PlanReviewChoice | undefined>(
-					(_tui, theme, _keybindings, done) => new PlanReviewComponent(markdown, todos.length, theme, done, verificationCount),
+					(_tui, theme, _keybindings, done) => new PlanReviewComponent(markdown, todos.length, theme, done, verificationCount, { evidence }),
 					{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", margin: 0, anchor: "center" } },
 				);
 			} catch {

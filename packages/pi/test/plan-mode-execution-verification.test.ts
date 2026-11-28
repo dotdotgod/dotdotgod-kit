@@ -55,7 +55,7 @@ function workspace(t: TestContext) {
 test("A1 todo extraction ends at a heading and A2 ignores fenced headings and steps", () => {
 	const tail = "2. Add regression test\n## Verification\n1. Run `pnpm test`\n## Re-plan If\n1. Schema changes";
 	for (const fence of ["", "~~~md\n## Not a heading\n3. Not a real step\n~~~\n"]) {
-		assert.deepEqual(extractTodoItems(`## Plan:\n1. Edit source file\n${fence}${tail}`).map(todo => [todo.step, todo.text]), [[1, "Edit source file"], [2, "Regression test"]]);
+		assert.deepEqual(extractTodoItems(`## Plan:\n1. Edit source file\n${fence}${tail}`).map(todo => [todo.step, todo.text]), [[1, "Edit source file"], [2, "Add regression test"]]);
 	}
 });
 test("A3 verification headings, shell fences, bullets and ignored examples", () => {
@@ -110,7 +110,7 @@ test("B2-B3b rejects non-plan paths and reports fixed safe errors; snapshots con
 		assert.deepEqual(loadReviewSnapshot(cwd, candidate), { ok: false, reason: "invalid_path" });
 	}
 	assert.equal(reads.mock.callCount(), 0);
-	const markdown = "## Plan:\n1. Edit source file\n## Verification\n- `pnpm test`";
+	const markdown = "## Plan:\n1. Edit source file\n## Verification\n- `pnpm test`\n## Evidence\n- E1 [Confirmed] Path is stable | source: missing.ts:run | affects: step 1";
 	const saved = realpathSync(write(plan, markdown));
 	const result = loadReviewSnapshot(cwd, plan);
 	assert.equal(reads.mock.callCount(), 1);
@@ -121,10 +121,15 @@ test("B2-B3b rejects non-plan paths and reports fixed safe errors; snapshots con
 	assert.equal(result.todos.length, 1);
 	assert.equal(result.discussionQueue.blocksExecutionReview, false);
 	assert.equal(result.verificationCount, 1);
+	assert.equal(result.evidence.rows[0]?.source, "missing.ts:run");
 	assert.equal(result.verificationContract.checks[0]?.units[0]?.executable, "pnpm");
 	assert.equal(JSON.stringify(result).includes('"rawCommand"'), false);
 	write(plan, "## Verification\n```sh\npnpm test | cat\n```");
 	assert.deepEqual(loadReviewSnapshot(cwd, plan), { ok: false, reason: "malformed_verification" });
+	write(plan, markdown + "\n- E2 [Confirmed] Missing a source | affects: step 1");
+	const advisory = loadReviewSnapshot(cwd, plan);
+	assert.equal(advisory.ok, true);
+	assert.deepEqual(advisory.evidence, { ...result.evidence, unparsedCount: 1 });
 	assert.deepEqual(loadReviewSnapshot(cwd, "docs/plan/missing/README.md"), { ok: false, reason: "unreadable" });
 	assert.equal(artifact.loadExistingPlanPath(cwd, "docs/plan/my-task/NOTES.md"), plan);
 });
@@ -262,7 +267,7 @@ const failedCheck = { ref: { kind: "plan", index: 1 }, outcome: "failed", consec
 test("E1 settle gate applies all eleven branches in priority order", () => {
 	const replan = { kind: "replan" } as const;
 	const blocked = { kind: "blocked" } as const;
-	const exhausted = { runContinuationCount: 3, lastProgressFingerprint: "new" };
+	const exhausted = { runContinuationCount: 10, lastProgressFingerprint: "new" };
 	assert.deepEqual(gate({ executing: false, outcome: "error", latestSignal: replan }), { action: "noop" });
 	for (const outcome of ["aborted", "error"] as const) {
 		assert.deepEqual(gate({ outcome, latestSignal: replan }), { action: "stop", reason: outcome });
@@ -271,7 +276,7 @@ test("E1 settle gate applies all eleven branches in priority order", () => {
 	}
 	assert.deepEqual(gate({ hasObservedExecutionTurn: false, latestSignal: replan }), { action: "noop" });
 	assert.deepEqual(gate({ latestSignal: replan, lastCheck: failedCheck }), { action: "replan", trigger: "signal" });
-	assert.deepEqual(gate({ latestSignal: blocked, lastCheck: failedCheck }), { action: "replan", trigger: "consecutive_failures" });
+	assert.deepEqual(gate({ latestSignal: blocked, lastCheck: { ...failedCheck, consecutiveFailures: 4 } }), { action: "replan", trigger: "consecutive_failures" });
 	assert.deepEqual(gate({ latestSignal: blocked }), { action: "stop", reason: "blocked" });
 	assert.deepEqual(gate({ ...exhausted, eventContinue: true }), { action: "complete" });
 	assert.deepEqual(gate({ ...exhausted, remainingTodoCount: 1, eventContinue: true }), { action: "defer_to_other_extension" });
@@ -281,6 +286,22 @@ test("E1 settle gate applies all eleven branches in priority order", () => {
 		remainingTodoCount: 1, needsSubstantiveVerification: true, missingRequiredCheckIndices: [1],
 		lastCheck: { ...failedCheck, consecutiveFailures: 1 }, runContinuationCount: 2,
 	}), { action: "continue", reasons: ["incomplete_todos", "unverified_edits", "missing_plan_verifications", "verification_failed"], nextAttempt: 3, progressFingerprint: "new" });
+});
+
+test("E1 allows three failures and ten continuations with progress, but stops early without it", () => {
+	for (const consecutiveFailures of [1, 2, 3]) {
+		assert.deepEqual(gate({ lastCheck: { ...failedCheck, consecutiveFailures } }), {
+			action: "continue", reasons: ["verification_failed"], nextAttempt: 1, progressFingerprint: "new",
+		});
+	}
+	assert.deepEqual(gate({ lastCheck: { ...failedCheck, consecutiveFailures: 4 } }), { action: "replan", trigger: "consecutive_failures" });
+	for (let runContinuationCount = 0; runContinuationCount < 10; runContinuationCount++) {
+		const currentFingerprint = String(runContinuationCount);
+		assert.deepEqual(gate({ remainingTodoCount: 1, runContinuationCount, currentFingerprint, lastProgressFingerprint: String(runContinuationCount - 1) }), {
+			action: "continue", reasons: ["incomplete_todos"], nextAttempt: runContinuationCount + 1, progressFingerprint: currentFingerprint,
+		});
+	}
+	assert.deepEqual(gate({ remainingTodoCount: 1, runContinuationCount: 1, lastProgressFingerprint: "new" }), { action: "stop", reason: "no_progress" });
 });
 
 function ledger(t: TestContext, commands = "pnpm test", carryForwardDebt = false) {
@@ -427,7 +448,10 @@ test("E8 edits preserve strike continuity; generic identity is exact and RAM-onl
 	assert.deepEqual(settled(), { action: "complete" });
 	observe(bash("pnpm test", 1));
 	edit("src/c.ts");
-	observe(bash("pnpm test", 1));
+	for (const strike of [2, 3, 4]) {
+		observe(bash("pnpm test", 1));
+		assert.equal(snap().lastCheck?.consecutiveFailures, strike);
+	}
 	assert.deepEqual(settled(), { action: "replan", trigger: "consecutive_failures" });
 	for (const [file, strikes] of [["a", 1], ["b", 1], ["b", 2]] as const) {
 		observe(bash("pytest tests/" + file + ".py", 1));

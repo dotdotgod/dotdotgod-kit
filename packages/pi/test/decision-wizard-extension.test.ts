@@ -97,6 +97,19 @@ it("submits one answer batch, reopens new decisions, then requires separate exec
 	assert.equal(messages.length, 2);
 }));
 
+it("rejects a wizard label not offered by the current page", () => harness(async ({ ctx, emit, entries, messages }) => {
+	let dialogs = 0;
+	ctx.ui.select = async (_title, offered) => {
+		dialogs++;
+		assert.ok(!offered.includes("Confirm answers"));
+		return "Confirm answers";
+	};
+	await emit("agent_end", { messages: [] });
+	assert.equal(dialogs, 1);
+	assert.equal(messages.length, 0);
+	assert.ok(!entries.some(entry => entry.customType === "plan-mode-execute"));
+}));
+
 it("rejects execute when the plan changes during execution review", () => harness(async ({ ctx, emit, write, entries }) => {
 	write("# Task\n## Plan:\n1. Implement it");
 	ctx.ui.select = async (_title, choices) => { write(plan); return choices[0]; };
