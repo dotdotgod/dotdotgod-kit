@@ -2,8 +2,10 @@
 
 TS/TSX use pinned patched grammars for generic typeof-import calls and qualified
 import-type arrays. C# uses tree-sitter-c-sharp 0.23.5 with collection expressions
-and a contextual-identifier fix for required. Other language grammars are unchanged;
-tree-sitter error nodes still produce partial status. Grammar/runtime hashes
+and a contextual-identifier fix for required. C++, Rust, Bash and PowerShell patch
+the default grammar revisions for Windows SDK calling convention macros, Rust field
+pattern attributes, escaped shell pattern brackets and bare command argument arrays.
+Tree-sitter error nodes still produce partial status. Grammar/runtime hashes
 invalidate prior outlines.
 
 ## Ownership
@@ -25,10 +27,10 @@ inode match. Partial parses retry and are reported as incomplete.
 ## Parser And Coverage
 
 The pinned @vscode/tree-sitter-wasm 0.3.1 MIT distribution supplies the runtime and
-default grammars. CLI uses it as a production dependency, with local pinned TS/TSX
-and C# overrides documented in [parser assets](../../../packages/cli/src/symbols/parsers/README.md).
-The CLI tarball ships one set of the three patched grammar assets and their
-licenses; installed hosts reuse that CLI and its pinned upstream dependency.
+default grammars. CLI uses it as a production dependency, with pinned overrides
+documented in [parser assets](../../../packages/cli/src/symbols/parsers/README.md).
+The CLI tarball ships one set of overrides and their licenses; installed hosts
+reuse that CLI and its pinned upstream dependency.
 No runtime grammar download or per-host parser bundle is needed.
 
 Verified grammar routes: JavaScript/JSX, TypeScript, TSX, Python, Go, Rust, Java,

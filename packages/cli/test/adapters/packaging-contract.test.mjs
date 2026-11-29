@@ -9,7 +9,9 @@ import test from 'node:test';
 const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
 const exports = ['.', './bin/dotdotgod.mjs', './context', './decision', './hooks',
   './hooks/antigravity', './impact', './memory/config', './server'];
-const patches = ['c-sharp', 'tsx', 'typescript'].map((name) => `src/symbols/parsers/tree-sitter-${name}.wasm`);
+const patches = ['bash', 'c-sharp', 'cpp', 'powershell', 'rust', 'tsx', 'typescript']
+  .map((name) => `src/symbols/parsers/tree-sitter-${name}.wasm`);
+const parserLicenses = ['BASH', 'C', 'CPP', 'CSHARP', 'POWERSHELL', 'RUST', 'TYPESCRIPT'];
 const legacyBundle = /(?:^|\/)(?:mcp\/(?:cli|server|bridge|decision|runtime)\.mjs|mcp\/parsers\/|hooks\/runtime\.mjs|scripts\/hook-runtime\.mjs)/;
 const manifest = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 
@@ -52,6 +54,10 @@ test('TR-06: public tarballs ship one CLI runtime and install together', (t) => 
   assert.deepEqual(cli.bin, { dotdotgod: './bin/dotdotgod.mjs' });
   assert.deepEqual(pi.dependencies, { '@dotdotgod/cli': cli.version });
   assert.equal(cli.dependencies['@vscode/tree-sitter-wasm'], '0.3.1');
+  for (const license of parserLicenses) {
+    const path = join(artifacts.cli.pkg, 'src/symbols/parsers', `${license}_LICENSE`);
+    assert.match(readFileSync(path, 'utf8'), /Permission is hereby granted/, path);
+  }
   assert.ok(existsSync(join(artifacts.cli.pkg, 'assets/adapters/hermes/runtime.py')));
 
   for (const [name, prefix] of [['cli', 'assets/initializer'], ['pi', 'skills/project-initializer']]) {
@@ -90,5 +96,5 @@ test('TR-06: public tarballs ship one CLI runtime and install together', (t) => 
       assert.ok(existsSync(new URL(url)), url);
     }
   `], consumer, env);
-  t.diagnostic('CLI and Pi tarballs installed; 3 CLI grammar patches, 0 legacy bundle bytes, 0 Python bytecode files');
+  t.diagnostic(`CLI and Pi tarballs installed; ${patches.length} CLI grammar overrides with licenses, 0 legacy bundle bytes, 0 Python bytecode files`);
 });
