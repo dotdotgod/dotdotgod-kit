@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { requiredGitignoreEntries } from './config/gitignore.mjs';
 import { builtInTemplateData, builtInTemplateScaffold, resolveInitializationTemplate } from './config/templates.mjs';
 import { isValidDocumentationRoot, normalizeDocumentationRoot, readMemoryConfig } from './memory/config.mjs';
 import { prepareClaudePlans, applyClaudePlans } from './claude-plans.mjs';
@@ -213,8 +214,11 @@ function populateProject(options) {
     if (!stat.isDirectory()) throw new DotdotgodServiceError('ROOT_NOT_DIRECTORY', `Project root is not a directory: ${root}`);
   }
 
-  if (options.claudePlans && !options.documentationRootExplicit && existsSync(join(options.root, 'dotdotgod.config.json'))) {
-    options.documentationRoot = readMemoryConfig(options.root).documentation.root;
+  const existingConfig = existsSync(join(root, 'dotdotgod.config.json')) ? readMemoryConfig(root) : null;
+  if (existingConfig) {
+    const existingRoot = existingConfig.documentation.root;
+    if (options.documentationRootExplicit && existingRoot !== options.documentationRoot) throw new DotdotgodServiceError('DOCUMENTATION_ROOT_CONFLICT', `Existing config uses documentation root ${existingRoot}; initialization does not migrate documentation.`);
+    options.documentationRoot = existingRoot;
   }
   let claudePlans;
   if (options.claudePlans) {
@@ -224,12 +228,7 @@ function populateProject(options) {
 
   if (!options.dryRun) mkdirSync(options.root, { recursive: true });
 
-  const configExists = existsSync(join(options.root, 'dotdotgod.config.json'));
-  if (configExists && options.documentationRootExplicit) {
-    const existingRoot = readMemoryConfig(options.root).documentation.root;
-    if (existingRoot !== options.documentationRoot) throw new DotdotgodServiceError('DOCUMENTATION_ROOT_CONFLICT', `Existing config uses documentation root ${existingRoot}; initialization does not migrate documentation.`);
-  }
-  let template = configExists ? null : resolveInitializationTemplate(options.template);
+  let template = existingConfig ? null : resolveInitializationTemplate(options.template);
   if (template && !template.ok) throw new DotdotgodServiceError(template.error.code, template.error.message);
   if (template?.source === 'custom' && normalizeDocumentationRoot(template.data.documentation?.root ?? 'docs') !== options.documentationRoot) throw new DotdotgodServiceError('DOCUMENTATION_ROOT_CONFLICT', 'Custom template documentation.root conflicts with --documentation-root; custom policy paths are never rewritten.');
   if (template?.source === 'bundled') { const data = builtInTemplateData(template.name, { documentationRoot: options.documentationRoot }); template = { ...template, data, text: `${JSON.stringify(data, null, 2)}\n` }; }
@@ -246,7 +245,8 @@ function populateProject(options) {
 
   writeInitFile(options, 'dotdotgod.config.json', template?.text ?? '', actions);
 
-  for (const entry of [`${options.documentationRoot}/plan`, `${options.documentationRoot}/archive`, '.dotdotgod']) ensureGitignoreEntry(options, entry, actions);
+  const memoryConfig = existingConfig ?? readMemoryConfig(root, { data: template.data, errors: [] });
+  for (const entry of requiredGitignoreEntries(memoryConfig)) ensureGitignoreEntry(options, entry, actions);
 
   if (claudePlans) {
     try { actions.push(applyClaudePlans(claudePlans, options.dryRun)); }

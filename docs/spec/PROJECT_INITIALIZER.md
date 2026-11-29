@@ -36,16 +36,18 @@ For bundled templates, it also materializes the template's maintained domain are
 
 Custom templates create the common scaffold and project config only. Their arbitrary path globs are not interpreted as writable filesystem instructions.
 
-It also ensures `.gitignore` contains:
+### Gitignore Policy
 
-- `docs/plan`
-- `docs/archive`
-- `.dotdotgod`
+The CLI initializer and validator always require `.dotdotgod` in `.gitignore`. They also require `<documentation.root>/plan` and `<documentation.root>/archive` by default, independently of each other.
+
+To share an entire tree, configure its explicit `/**` path as a `shared` area in `memory.areas`. That area must own the directory under first-match precedence. An earlier local declaration that overlaps the tree keeps the blanket ignore required, as does an overlapping exclusion unless it is an exact path covered by an earlier shared area (for example, the archive README). A general documentation catch-all or a shared leaf does not opt a tree in. This policy does not derive Git rules for arbitrary custom areas.
+
+The CLI uses the existing config or the selected template for both dry-run and initialization. Init only adds missing required entries; it does not remove preexisting ignore rules. When switching a tree to shared, remove conflicting Git ignore rules yourself and confirm with `git check-ignore --no-index`.
 
 ## CLI Availability Policy
 
 - Adapters use `dotdotgod init` when available and the bundled fallback otherwise.
-- Both paths MUST create the same common and bundled-template scaffold, local-memory `.gitignore` entries, and structurally identical `dotdotgod.config.json` data.
+- Both paths MUST create the same default and bundled-template scaffold, default local-memory `.gitignore` entries, and structurally identical `dotdotgod.config.json` data. Use the CLI to initialize a project with custom shared memory areas; the fallback applies the default local-memory rules.
 - The fallback MUST copy a generated config template derived from the CLI's canonical default serializer.
 
 ## Default Agent Guidance
@@ -101,7 +103,7 @@ Generated docs follow these conventions:
 - The initializer does not replace scaffold files already present. The opt-in Claude settings merge is the only agent-settings exception.
 - The initializer does not infer project stack beyond the project name.
 - The initializer does not materialize arbitrary custom-template globs or create placeholder content for file-specific memory areas.
-- `docs/plan`, `docs/archive`, and `.dotdotgod` are local working/cache areas by default and are ignored by git unless a project deliberately changes that policy.
+- Init does not migrate existing `.gitignore` policy when a repository changes the scope of a memory area.
 
 
 ## Documentation Root
