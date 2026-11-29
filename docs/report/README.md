@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_13_1.md`: preserve Plan Mode review after intent errors, clarify intent targets, and report missing decision API keys.
+
 - `RELEASE_0_13_0.md`: classifier-based memory triage and Plan Mode review for saved plans and chat proposals.
 
 - `RELEASE_0_12_1.md`: decouple Load from index builds, unify index storage on SQLite WAL with HNSW, and add MCP background indexing.
