@@ -15,6 +15,7 @@ export interface ExecutionInput {
 }
 export interface Invocation {
  executable: string;
+ requestedProgram?: string;
  args: string[];
  cwd: string;
  command: string;
@@ -59,7 +60,7 @@ export function resolveInvocation(input: ExecutionInput, root: string, source: "
   try { accessSync(path, constants.X_OK); if (statSync(path).isFile()) { executable = realpathSync(path); break; } } catch { /* Try the next PATH entry. */ }
  }
  if (!executable) throw new Error(`Executable not found in execution context: ${program}`);
- return { executable, args: tokens.slice(1), cwd, command: quoteArguments([executable, ...tokens.slice(1)]), environmentFingerprint: environmentFingerprint(env), fileIdentity: executableIdentity(executable), reusable: source !== "mcp" && input.env === undefined && (!input.environmentMode || input.environmentMode === "inherit-filtered-v1") && !input.allowedEnv?.length && input.shell !== true, shell: !input.executable && input.shell !== false };
+ return { executable, requestedProgram: program, args: tokens.slice(1), cwd, command: quoteArguments([executable, ...tokens.slice(1)]), environmentFingerprint: environmentFingerprint(env), fileIdentity: executableIdentity(executable), reusable: source !== "mcp" && input.env === undefined && (!input.environmentMode || input.environmentMode === "inherit-filtered-v1") && !input.allowedEnv?.length && input.shell !== true, shell: !input.executable && input.shell !== false };
 }
 export function invocationKey(value: Invocation): string {
  return JSON.stringify([value.executable, value.args, value.cwd, value.environmentFingerprint, value.fileIdentity]);

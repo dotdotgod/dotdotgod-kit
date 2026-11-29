@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { classifyPlanCommand } from "../tools.ts";
 import { canonicalPath, markdownDecision } from "./markdown.ts";
 import { loadPolicyFile, type PlanPolicy, type PolicySnapshot } from "./storage.ts";
-import { environmentFingerprint, executableIdentity, invocationKey, resolveInvocation, type Invocation } from "./invocation.ts";
+import { environmentFingerprint, executableIdentity, invocationKey, quoteArguments, resolveInvocation, type Invocation } from "./invocation.ts";
 
 import { DurableApprovals, durableKeys, secretArguments } from "./durable.ts";
 export type ApprovalChoice = "deny" | "once" | "session" | "project" | "global";
@@ -97,6 +97,11 @@ export class PolicyRuntime {
   if(this.error)return {allow:false,reason:`Plan policy invalid: ${this.error}`};
   const classification=classifyPlanCommand(invocation.command);
   if(classification.kind==="deny")return {allow:false,reason:classification.reason ?? "Plan mode: prohibited operation."};
+  // The requested name can veto an invocation, but cannot make the resolved target safe.
+  if (invocation.requestedProgram) {
+   const requested = classifyPlanCommand(quoteArguments([invocation.requestedProgram, ...invocation.args]));
+   if (requested.kind === "deny") return {allow:false,reason:requested.reason ?? "Plan mode: prohibited operation."};
+  }
   if(this.matching(invocation,"deny"))return {allow:false,reason:"Plan policy: explicit deny."};
   if(classification.kind==="safe"||(invocation.reusable&&(this.matching(invocation,"allow")||this.grants.has(invocationKey(invocation)))))return {allow:true};
   const batch = staged ?? this.batch();

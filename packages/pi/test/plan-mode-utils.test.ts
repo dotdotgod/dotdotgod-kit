@@ -11,6 +11,7 @@ import { PlanArtifactController } from "../extensions/plan-mode/controllers/plan
 import { buildPlanReviewFallbackPrompt, extractPlanEvidence, formatPlanReviewCounts } from "../extensions/plan-mode/plans.ts";
 import { markdownDecision } from "../extensions/plan-mode/policy/markdown.ts";
 import { configureDocumentationPaths, isActivePlanMarkdownPath } from "../extensions/plan-mode/runtime/paths.ts";
+import { classifyPlanCommand } from "../extensions/plan-mode/tools.ts";
 import {
 	PLAN_REVIEW_MIN_BODY_LINES,
 	buildPlanExecutionDecision,
@@ -216,7 +217,7 @@ describe("plan-mode command safety", () => {
 	});
 
 	it("allows read-only commands", () => {
-		for (const command of ["grep foo README.md", "find docs -name README.md", "git status --short", "npm view @dotdotgod/pi version", "sed -n '1,10p' README.md"]) {
+		for (const command of ["ls", "pwd", "cat README.md", "rg foo README.md", "grep foo README.md", "find docs -name README.md", "git status --short", "npm view @dotdotgod/pi version", "sed -n '1,10p' README.md"]) {
 			assert.equal(isSafeCommand(command), true, command);
 		}
 	});
@@ -224,6 +225,14 @@ describe("plan-mode command safety", () => {
 	it("blocks mutating or dangerous commands", () => {
 		for (const command of ["rm -rf docs", "mv a b", "npm install", "git commit -m test", "echo hi > file", "sudo ls"]) {
 			assert.equal(isSafeCommand(command), false, command);
+		}
+	});
+
+	it("hard-denies GNU-prefixed destructive programs and multicall wrappers", () => {
+		for (const command of ["gnurm -rf src", "gnumv a b", "gnucp a b", "coreutils rm -rf src", "busybox rm -rf src"]) {
+			const decision = classifyPlanCommand(command);
+			assert.equal(decision.kind, "deny", command);
+			assert.match(decision.reason ?? "", /destructive commands require execution mode/i, command);
 		}
 	});
 

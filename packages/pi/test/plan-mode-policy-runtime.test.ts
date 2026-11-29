@@ -1,10 +1,41 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { invocationKey, resolveInvocation } from "../extensions/plan-mode/policy/invocation.ts";
 import { PolicyRuntime } from "../extensions/plan-mode/policy/runtime.ts";
+
+for (const [requested, target, allow] of [
+ ["rm", "gnurm", false],
+ ["rm", "custom-target-name", false],
+ ["rm", "pwd", false],
+ ["ls", "gnurm", false],
+ ["ls", "custom-target-name", true],
+ ["ls", "rm", false],
+ ["gnurm", "gnurm", false],
+] as const) {
+ test(`authorization checks ${requested} -> ${target} without dispatch`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "plan-policy-deny-"));
+  try {
+   writeFileSync(join(root, target), "", { mode: 0o700 });
+   if (requested !== target) symlinkSync(target, join(root, requested));
+   const runtime = new PolicyRuntime();
+   runtime.refresh(root);
+   const args = requested === "ls" ? ["src"] : ["-rf", "src"];
+
+   for (const input of [{ command: [requested, ...args].join(" ") }, { executable: join(root, requested), args }]) {
+    const invocation = resolveInvocation(input, root, "native", { PATH: root });
+    const ask = mock.fn(async () => "once" as const);
+    const decision = await runtime.authorize(invocation, ask);
+    assert.equal(ask.mock.callCount(), allow ? 1 : 0);
+    assert.equal(decision.allow, allow);
+    if (!allow) assert.match(decision.reason ?? "", /destructive commands require execution mode/i);
+    assert.equal(invocation.requestedProgram, input.executable ?? requested);
+   }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+}
 
 test("session grants bind executable contents/context and stale approvals cannot grant", async () => {
  const root = mkdtempSync(join(tmpdir(), "plan-policy-"));

@@ -48,7 +48,7 @@ export function tokenizeShellCommand(command: string): string[] | undefined {
 	return tokens;
 }
 
-const HARD_PROGRAMS = new Set("rm rmdir mv cp mkdir touch chmod chown chgrp ln tee truncate dd shred sudo su kill pkill killall reboot shutdown systemctl service vi vim nano emacs code subl bash sh zsh fish dash eval exec source command builtin nohup timeout time xargs watch awk gawk nawk make cmake ninja docker podman pi claude codex opencode npx corepack bun deno cargo rustc go gcc g++ cc javac java dotnet uv poetry pipx install patch apply_patch rsync scp ssh tar unzip zip sqlite3 mysql psql mongosh tsx ts-node jest vitest mocha".split(" "));
+const HARD_PROGRAMS = new Set("rm rmdir mv cp mkdir touch chmod chown chgrp ln tee truncate dd shred sudo su kill pkill killall reboot shutdown systemctl service vi vim nano emacs code subl bash sh zsh fish dash eval exec source command builtin nohup coreutils busybox timeout time xargs watch awk gawk nawk make cmake ninja docker podman pi claude codex opencode npx corepack bun deno cargo rustc go gcc g++ cc javac java dotnet uv poetry pipx install patch apply_patch rsync scp ssh tar unzip zip sqlite3 mysql psql mongosh tsx ts-node jest vitest mocha".split(" "));
 const READ_PROGRAMS = new Set("cat head tail grep ls pwd echo printf wc uniq file stat du df which whereis type printenv uname whoami id cal uptime ps free rg bat eza".split(" "));
 
 export function classifyPlanCommand(command: string): { kind: "safe" | "approval" | "deny"; reason?: string; tokens?: string[] } {
@@ -57,7 +57,8 @@ export function classifyPlanCommand(command: string): { kind: "safe" | "approval
 	if (!tokens?.length || !tokens[0]) return deny("Only simple commands with literal arguments are supported.");
 	const program = tokens[0].split("/").pop()!;
 	const args = tokens.slice(1);
-	if (HARD_PROGRAMS.has(program) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) return deny("Implementation, wrappers and destructive commands require execution mode.");
+	const isHardProgram = (name: string) => HARD_PROGRAMS.has(name) || (name.startsWith("gnu") && HARD_PROGRAMS.has(name.slice(3)));
+	if (isHardProgram(program) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) return deny("Implementation, wrappers and destructive commands require execution mode.");
 	if (program === "hc") {
 		const inspection = args.length === 1 && ["ls", "templates", "--help", "-h", "--skill", "--version"].includes(args[0]!)
 			|| args.length === 2 && args[0] === "get" && !args[1]!.startsWith("-")
