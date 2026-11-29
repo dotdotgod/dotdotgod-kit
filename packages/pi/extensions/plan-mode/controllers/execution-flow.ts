@@ -1,10 +1,12 @@
 import type { AgentBeforeSettleEvent, AgentSettledEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { clearTimeout, setTimeout } from "node:timers";
+import type { ChatProposalIdentity } from "../chat-proposal.ts";
 import { recordContextMetric } from "../../context-metrics/utils.ts";
 import { computeExecutionProgressFingerprint, evaluateExecutionSettleGate, type ExecutionReplanTrigger, type ReviewSnapshotResult } from "../execution-evidence.ts";
-import { buildPlanExecutionDecision, planModeFollowUpDeliveryOptions, type PlanReviewChoice } from "../plan-review.ts";
+import { buildPlanExecutionHandoff, planModeFollowUpDeliveryOptions, type PlanReviewChoice } from "../plan-review.ts";
+import { isReviewSourceFresh } from "./review-snapshot.ts";
 import { buildPlanReviewRefinePrompt } from "../plans.ts";
-import { formatExecutionNotice } from "../presentation.ts";
+import { formatExecutionNotice, formatPlanReviewFailureNotice } from "../presentation.ts";
 import { buildExecutionContinueMessage } from "../prompts.ts";
 import type { ContextShapingController } from "./context-shaping.ts";
 import type { ExecutionEvidenceController } from "./execution-evidence.ts";
@@ -19,13 +21,13 @@ export function canSendNonUiStatus(ctx: ExtensionContext): boolean {
 interface ExecutionFlowOptions {
 	getFlag: (name: string) => unknown;
 	appendEntry: (customType: string, data: unknown) => void;
-	sendUserMessage: (message: string, options: ReturnType<typeof planModeFollowUpDeliveryOptions>) => void;
+	sendUserMessage: (message: string, options: ReturnType<typeof planModeFollowUpDeliveryOptions>, refineChat?: ChatProposalIdentity) => void;
 	sendStatus: (content: string) => void;
 	setNormalTools: () => void;
 	setPlanningTools: () => void;
 	updateStatus: (ctx: ExtensionContext) => void;
 	persistState: (completed?: true) => void;
-	escalateToPlanning: (ctx: ExtensionContext, trigger: ExecutionReplanTrigger) => Promise<void>;
+	escalateToPlanning: (ctx: ExtensionContext, trigger?: ExecutionReplanTrigger) => Promise<void>;
 }
 
 export class ExecutionFlowController {
@@ -54,6 +56,10 @@ export class ExecutionFlowController {
 		this.options = options;
 	}
 
+	get hasPendingChatHandoff(): boolean {
+		return this.handoffTimer !== undefined && this.evidence.chatProposal !== undefined;
+	}
+
 	cancelPendingHandoff(): void {
 		clearTimeout(this.handoffTimer);
 		this.handoffTimer = undefined;
@@ -64,15 +70,25 @@ export class ExecutionFlowController {
 		choice: PlanReviewChoice | undefined,
 		snapshot: Extract<ReviewSnapshotResult, { ok: true }>,
 		reviewGeneration: number,
+		isCurrentInput = () => true,
 	): Promise<void> {
 		const { modeLifecycle, planArtifact, contextShaping, executionProgress, evidence, options } = this;
 		if (!modeLifecycle.isCurrentReview(reviewGeneration)) return;
-		const { planPath, todos, verificationContract } = snapshot;
-		const { handoff } = buildPlanExecutionDecision(choice, todos, planPath);
+		const { planPath, chatProposal, todos, verificationContract } = snapshot;
+		if (choice === "execute" && !isReviewSourceFresh(ctx, snapshot)) {
+			const notice = formatPlanReviewFailureNotice("changed_during_review");
+			ctx.ui.notify(notice.message, notice.level);
+			choice = "cancel";
+		}
 		const priorMode = modeLifecycle.snapshot();
 		planArtifact.pendingReviewPath = undefined;
-		if (handoff) {
+		if (choice === "execute") {
 			if (!modeLifecycle.startExecution(reviewGeneration)) return;
+			const chatMessage = "Execute the approved chat proposal.";
+			const { message, marker } = chatProposal ? {
+				message: chatMessage,
+				marker: { content: chatMessage, sourceKind: "chat_proposal", sourceEntryId: chatProposal.entryId, sourceDigest: chatProposal.digest, todoCount: todos.length },
+			} : buildPlanExecutionHandoff(todos, planPath);
 			const generation = modeLifecycle.currentGeneration;
 			const priorPath = planArtifact.currentPlanPath;
 			const priorTodos = executionProgress.snapshot();
@@ -80,35 +96,45 @@ export class ExecutionFlowController {
 			const priorTrigger = evidence.replanTrigger;
 			const shapePending = contextShaping.shapePending;
 			const attemptId = evidence.beginApprovedExecution({
-				planPath, checks: verificationContract.checks, contractHash: verificationContract.contractHash,
-				carryForwardDebt: priorPath === planPath,
+				...(planPath && { planPath }), ...(chatProposal && { chatProposal }),
+				checks: verificationContract.checks, contractHash: verificationContract.contractHash,
 			});
 			planArtifact.currentPlanPath = planPath;
-			executionProgress.setTodos(todos);
+			executionProgress.setTodos(chatProposal ? todos.map(todo => ({ ...todo, text: "" })) : todos);
 			contextShaping.shapePending = false;
 			try {
-				options.appendEntry("plan-mode-execute", { ...handoff.marker, attemptId });
+				options.appendEntry("plan-mode-execute", { ...marker, attemptId });
 				options.persistState();
 			} catch (error) {
 				modeLifecycle.restore(priorMode);
 				modeLifecycle.returnToPlanning();
 				planArtifact.currentPlanPath = priorPath;
 				executionProgress.restore(priorTodos);
-				evidence.restore(priorEvidence, { cwd: ctx.cwd, mode: "planning", currentPlanPath: priorPath });
+				evidence.restore(priorEvidence, {
+					cwd: ctx.cwd, mode: "planning", currentPlanPath: priorPath,
+					...(priorEvidence?.chatProposal && { entries: ctx.sessionManager.getBranch() }),
+				});
 				evidence.replanTrigger = priorTrigger;
 				contextShaping.shapePending = shapePending;
 				options.setPlanningTools();
 				options.updateStatus(ctx);
 				throw error;
 			}
-			options.setNormalTools();
+			if (!chatProposal) options.setNormalTools();
 			options.updateStatus(ctx);
 			recordContextMetric(ctx, options.getFlag, "plan-mode:execution-start", { todoCount: todos.length });
 			this.handoffTimer = setTimeout(() => {
 				this.handoffTimer = undefined;
 				if (!modeLifecycle.executing || generation !== modeLifecycle.currentGeneration || attemptId !== evidence.attemptId) return;
+				if (chatProposal && (!isCurrentInput() || !isReviewSourceFresh(ctx, snapshot))) {
+					const notice = formatPlanReviewFailureNotice("changed_during_review");
+					ctx.ui.notify(notice.message, notice.level);
+					void options.escalateToPlanning(ctx).catch(() => ctx.ui.notify("Could not save restricted Plan Mode recovery.", "warning"));
+					return;
+				}
+				if (chatProposal) options.setNormalTools();
 				evidence.beginRun();
-				options.sendUserMessage(handoff.message, planModeFollowUpDeliveryOptions());
+				options.sendUserMessage(message, planModeFollowUpDeliveryOptions());
 			}, 0);
 			return;
 		}
@@ -118,12 +144,17 @@ export class ExecutionFlowController {
 		options.persistState();
 		if (choice !== "refine") return;
 		const refinement = await ctx.ui.editor("What should the agent change before execution?", "");
-		if (generation === modeLifecycle.currentGeneration && refinement?.trim()) {
-			options.sendUserMessage(buildPlanReviewRefinePrompt({
-				planPath, userFeedback: refinement.trim(),
-				context: todos.length ? `Extracted execution steps: ${todos.map(todo => `${todo.step}. ${todo.text}`).join("; ")}` : undefined,
-			}), planModeFollowUpDeliveryOptions());
+		if (generation !== modeLifecycle.currentGeneration || !refinement?.trim()) return;
+		if (chatProposal && (!isCurrentInput() || !isReviewSourceFresh(ctx, snapshot))) {
+			const notice = formatPlanReviewFailureNotice("changed_during_review");
+			ctx.ui.notify(notice.message, notice.level);
+			return;
 		}
+		const feedback = refinement.trim();
+		options.sendUserMessage(chatProposal ? `Refine the chat proposal included in the review context. Keep Plan Mode active.\n\nUser refinement feedback:\n${feedback}` : buildPlanReviewRefinePrompt({
+			planPath, userFeedback: feedback,
+			context: todos.length ? `Extracted execution steps: ${todos.map(todo => `${todo.step}. ${todo.text}`).join("; ")}` : undefined,
+		}), planModeFollowUpDeliveryOptions(), chatProposal);
 	}
 
 	async handleBeforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext) {

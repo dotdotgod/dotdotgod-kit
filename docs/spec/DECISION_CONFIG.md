@@ -41,7 +41,7 @@ Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > bui
 
 ## Remote Profile Threat Model (A2)
 
-A project profile can send prompt metadata and the configured bearer credential to a remote endpoint without per-turn confirmation. `apiKeyEnv` sends its value, not its name. Trust both the repository and endpoint; `dotdotgod config` reports the endpoint and variable name (`decision.warning` in JSON), but is not an approval gate. In untrusted projects use `manual` and keep sensitive credentials out of adapter environments.
+Project profiles may send prompt excerpts and bearer values without per-turn approval. Trust both repository and endpoint; config's `decision.warning` is advisory. In untrusted projects use `manual` and keep secrets out of adapter environments.
 
 - Credentials are forbidden over non-loopback `http://`. URL validation blocks literal link-local/unspecified targets, including IP literals used for instance metadata (IMDS). The check is on the configured hostname, not a DNS or network sandbox; use egress controls where needed.
 - HTTP uses `redirect: "error"`, no retries, a request deadline, and a 64 KiB streaming response cap. Provider bodies and raw errors are not printed in decision diagnostics.
@@ -60,9 +60,9 @@ Prefetch consults the shared map, keyword-only `query --no-write --scope shared`
 
 ## Plan Mode Intent
 
-Idle Plan Mode chat reuses the profile, independently of load triage. `model` uses the configured provider and timeout without cross-provider retries. `advisory`/`always` call Pi’s active model, with an 8–15 s timeout. `manual` or invalid config disables automatic intent calls.
+Idle Pi Plan Mode checks intent when a saved plan or eligible chat reply exists. `model` uses its provider and deadline without retries; `advisory`/`always` use the active model (8–15 s); `manual` or invalid config makes no call. On failure, use `/dd:review`.
 
-Input includes user text (≤500 characters), the assistant tail (≤600), and up to 20 active plan slugs, including the current one. Shared secret/home redaction applies; pasted content may remain. No plan files or raw model reasons are sent. Intent opens review, not approval.
+Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. `chat_proposal` targets a concrete reply; verdicts only open review. Intent host requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
 
 ## Fail-Open Diagnostics
 

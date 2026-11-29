@@ -58,10 +58,10 @@ export class PlanReviewComponent {
 
 	constructor(
 		markdown: string, todoCount: number, theme: Theme, done: (choice: PlanReviewChoice | undefined) => void,
-		verificationCount?: number, options?: { evidence?: PlanEvidenceSummary },
+		verificationCount?: number, options?: { evidence?: PlanEvidenceSummary; omitEmptySteps?: boolean },
 	) {
 		this.markdown = markdown;
-		this.counts = formatPlanReviewCounts(todoCount, verificationCount, " · ", options?.evidence);
+		this.counts = formatPlanReviewCounts(todoCount, verificationCount, " · ", options?.evidence, options?.omitEmptySteps);
 		this.theme = theme;
 		this.done = done;
 	}
@@ -93,7 +93,7 @@ export class PlanReviewComponent {
 		const scroll = getPlanReviewScrollState(this.offset, bodyLines.length, visibleLines);
 		this.offset = scroll.offset;
 		const th = this.theme;
-		const title = th.fg("borderAccent", "──") + th.fg("accent", ` Plan Mode Review (${this.counts}) `);
+		const title = th.fg("borderAccent", "──") + th.fg("accent", ` Plan Mode Review${this.counts ? ` (${this.counts})` : ""} `);
 		const titleWidth = visibleWidth(title);
 		const controls = `↑/↓ PgUp/PgDn Home/End scroll · ←/→ Tab select · Enter confirm · e/s/r/c shortcuts`;
 		const status = `${scroll.offset + Math.min(bodyLines.length, 1)}-${Math.min(bodyLines.length, scroll.offset + visibleLines)} / ${bodyLines.length}`;

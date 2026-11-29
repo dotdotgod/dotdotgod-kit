@@ -8,9 +8,16 @@ import { textContent, workflowSession } from "./support/context-workflow.ts";
 import { ImpactState } from "@dotdotgod/cli/impact";
 import { mcpTool } from "../extensions/shared/mcp.ts";
 
+async function planWorkflowSession() {
+  const fixture = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  // Queued faux completions belong to tool runs, not intent classification.
+  writeFileSync(join(fixture.root, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "manual" } }));
+  return fixture;
+}
+
 for (const toolName of ["bash", mcpTool("execute")]) {
   test(`${toolName} never blocks broad verification for pending impact`, async () => {
-    const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+    const f = await planWorkflowSession();
     try {
       const confirmations: string[] = [];
       await f.session.bindExtensions({ uiContext: {
@@ -32,7 +39,7 @@ for (const toolName of ["bash", mcpTool("execute")]) {
 }
 
 test("Plan Mode checks every execute entry, including nested codemode calls", async () => {
-  const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  const f = await planWorkflowSession();
   try {
     f.session.setActiveToolsByName(["write", mcpTool("execute")]);
     await f.call("write", { path: "source.ts", content: "export const value = 1;" });
@@ -56,7 +63,7 @@ test("Plan Mode checks every execute entry, including nested codemode calls", as
 });
 
 test("generic unknown hc inspection uses select, session reuse and hard denials without side effects", async () => {
-  const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  const f = await planWorkflowSession();
   try {
     const bin = join(f.root, "bin");
     mkdirSync(bin);
@@ -93,7 +100,7 @@ test("generic unknown hc inspection uses select, session reuse and hard denials 
 });
 
 test("MCP impact clears only successful covered paths and shell text cannot clear advisory state", async () => {
-  const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  const f = await planWorkflowSession();
   try {
     f.session.setActiveToolsByName(["write", "bash", "codemode"]);
     await f.call("write", { path: "one.ts", content: "export const one = 1;" });
@@ -118,7 +125,7 @@ test("MCP impact clears only successful covered paths and shell text cannot clea
 });
 
 test("pending impact does not prompt or block safe commit/publish dry-runs", async () => {
-  const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  const f = await planWorkflowSession();
   try {
     f.session.setActiveToolsByName(["write", "bash"]);
     await f.call("write", { path: "source.ts", content: "export const value = 1;" });
@@ -133,7 +140,7 @@ test("pending impact does not prompt or block safe commit/publish dry-runs", asy
 
 test("planning Markdown defaults require explicit once approval for an external target", async () => {
   const external = mkdtempSync(join(tmpdir(), "dotdotgod-external-plan-"));
-  const f = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+  const f = await planWorkflowSession();
   try {
     await f.session.prompt("/dd:plan");
     f.session.setActiveToolsByName(["write", "read", mcpTool("execute")]);

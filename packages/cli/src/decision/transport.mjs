@@ -109,7 +109,7 @@ export async function completeDecisionPrompt({ profile, messages, responseSchema
   } catch (error) {
     if (request.aborted) throw new DecisionError('request_timeout');
     if (error instanceof DecisionError) throw error;
-    if (profile.provider === 'host' && error?.errorCode === 'host_auth_unavailable') throw new DecisionError('host_auth_unavailable');
+    if (profile.provider === 'host' && (error?.errorCode === 'host_auth_unavailable' || error?.errorCode === 'response_invalid')) throw new DecisionError(error.errorCode);
     throw new DecisionError('request_failed');
   }
 }

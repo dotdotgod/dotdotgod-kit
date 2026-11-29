@@ -131,7 +131,7 @@ describe("plan-mode domain controllers", () => {
 		const execution = new ExecutionProgressController();
 		const events: string[] = [];
 		const { ExecutionEvidenceController } = await import("../extensions/plan-mode/controllers/execution-evidence.ts");
-		const { extractPlanVerificationContract } = await import("../extensions/plan-mode/execution-evidence.ts");
+		const { loadReviewSnapshot } = await import("../extensions/plan-mode/controllers/review-snapshot.ts");
 		const evidence = new ExecutionEvidenceController();
 		const flow = new ExecutionFlowController(lifecycle, artifact, context, execution, evidence, {
 			getFlag: () => false,
@@ -144,14 +144,13 @@ describe("plan-mode domain controllers", () => {
 			updateStatus: () => events.push("status"),
 			persistState: () => events.push("persist"),
 		});
-		const ctx = { ui: {} } as never;
-
-		const verificationContract = extractPlanVerificationContract("", process.cwd());
-		assert.ok(verificationContract.ok);
-		await flow.handleReviewChoice(ctx, "execute", {
-			ok: true, planPath: "docs/plan/example/README.md", markdown: "", todos: [],
-			verificationContract, verificationCount: 0, discussionQueue: summarizeDiscussionQueue(""), evidence: extractPlanEvidence(""),
-		}, reviewGeneration ?? -1);
+		const cwd = mkdtempSync(join(tmpdir(), "plan-mode-approval-"));
+		mkdirSync(join(cwd, "docs/plan/example"), { recursive: true });
+		writeFileSync(join(cwd, artifact.pendingReviewPath!), "");
+		const ctx = { cwd, ui: {} } as never;
+		const snapshot = loadReviewSnapshot(cwd, artifact.pendingReviewPath);
+		assert.ok(snapshot.ok);
+		await flow.handleReviewChoice(ctx, "execute", snapshot, reviewGeneration ?? -1);
 		assert.equal(lifecycle.mode, "executing");
 		assert.deepEqual(events, ["marker", "persist", "tools", "status"]);
 		const boundary = { outcome: "completed", continue: false, entries: [], context: { pendingMessages: [], canContinue: false } } as never;
@@ -186,27 +185,6 @@ describe("plan-mode domain controllers", () => {
 		assert.deepEqual(
 			execution.todos.map((todo) => todo.text),
 			["Update docs", "Run tests"],
-		);
-	});
-
-	it("binds classified targets to active plans on disk", () => {
-		const root = mkdtempSync(join(tmpdir(), "plan-mode-controller-"));
-		for (const slug of ["first-task", "second-task"]) {
-			const planDir = join(root, `docs/plan/${slug}`);
-			mkdirSync(planDir, { recursive: true });
-			writeFileSync(join(planDir, "README.md"), "Plan:\n1. Verify plan\n");
-		}
-
-		const artifact = new PlanArtifactController();
-		artifact.setActivePlan("docs/plan/first-task/README.md");
-
-		assert.equal(
-			artifact.bindExecutionTarget(root, { target: "named", planSlug: "second-task" }).planPath,
-			"docs/plan/second-task/README.md",
-		);
-		assert.equal(
-			artifact.bindExecutionTarget(root, { target: "current" }).planPath,
-			"docs/plan/first-task/README.md",
 		);
 	});
 
@@ -639,51 +617,38 @@ describe("plan-mode execution handoff", () => {
 });
 
 describe("plan-mode execution target binding", () => {
-	const currentPlanPath = "docs/plan/current-task/README.md";
-	const other = "docs/plan/other-task/README.md";
-	const activePlanPaths = [currentPlanPath, other];
-	const base = { currentPlanPath, activePlanPaths };
+	const saved = { kind: "saved", planPath: "docs/plan/current-task/README.md" };
+	const other = { kind: "saved", planPath: "docs/plan/other-task/README.md" };
+	const chat = { kind: "chat", entryId: "reply", digest: "a".repeat(64) };
+	const activePlanPaths = [saved.planPath, other.planPath];
+	const resolve = (target: "current" | "unspecified" | "chat_proposal" | "named" | "missing_named" | "ambiguous",
+		options: Partial<Parameters<typeof bindPlanExecutionTarget>[0]> = {}, planSlug?: string) =>
+		bindPlanExecutionTarget({ activePlanPaths, chatCandidate: chat, ...options, intentTarget: { target, ...(planSlug && { planSlug }) } });
 
-	it("binds exact named slugs and never substitutes for a missing named plan", () => {
-		assert.deepEqual(bindPlanExecutionTarget({
-			...base, intentTarget: { target: "named", planSlug: "other-task" },
-		}), { planPath: other, status: "resolved", candidates: [other] });
-		for (const intentTarget of [
-			{ target: "missing_named" },
-			{ target: "named", planSlug: "unknown-task" },
-			{ target: "named", planSlug: "../current-task" },
-			{ target: "named" },
-		] as const) {
-			assert.deepEqual(bindPlanExecutionTarget({ ...base, intentTarget }), {
-				planPath: undefined, status: "missing", candidates: [], missingNamedTarget: true,
-			});
+	it("binds only exact named slugs, including when chat is eligible", () => {
+		assert.deepEqual(resolve("named", {}, "other-task"), { status: "resolved", target: other });
+		for (const slug of ["unknown-task", "../current-task", undefined]) {
+			assert.deepEqual(resolve("named", {}, slug), { status: "missing", missingNamedTarget: true });
 		}
+		assert.deepEqual(resolve("missing_named"), { status: "missing", missingNamedTarget: true });
 	});
 
-	it("prefers an active pending or current plan for current and unspecified", () => {
+	it("uses the requested target, current binding, or an explicit collision picker", () => {
+		const bound = { currentPlanPath: saved.planPath };
+		assert.deepEqual(resolve("chat_proposal"), { status: "resolved", target: chat });
+		assert.deepEqual(resolve("chat_proposal", { activePlanPaths: [other.planPath] }), { status: "resolved", target: chat });
+		assert.deepEqual(resolve("chat_proposal", bound), { status: "ambiguous", candidates: [saved, chat] });
+		assert.deepEqual(resolve("chat_proposal", { ...bound, pendingPlanChoicePath: other.planPath }), { status: "ambiguous", candidates: [other, chat] });
+		assert.deepEqual(resolve("chat_proposal", { chatCandidate: undefined }), { status: "missing" });
 		for (const target of ["current", "unspecified"] as const) {
-			assert.equal(bindPlanExecutionTarget({ ...base, intentTarget: { target } }).planPath, currentPlanPath);
-			assert.equal(bindPlanExecutionTarget({ ...base, pendingPlanChoicePath: other, intentTarget: { target } }).planPath, other);
-			assert.equal(bindPlanExecutionTarget({ ...base, pendingPlanChoicePath: "stale", intentTarget: { target } }).planPath, currentPlanPath);
-			assert.equal(bindPlanExecutionTarget({ ...base, activePlanPaths: [other], intentTarget: { target } }).planPath, other);
+			assert.deepEqual(resolve(target, bound), { status: "resolved", target: saved });
+			assert.deepEqual(resolve(target, { ...bound, pendingPlanChoicePath: other.planPath }), { status: "resolved", target: other });
+			assert.deepEqual(resolve(target, { currentPlanPath: "stale" }), { status: "ambiguous", candidates: [chat, saved, other] });
+			assert.deepEqual(resolve(target, { activePlanPaths: [] }), { status: "resolved", target: chat });
+			assert.deepEqual(resolve(target, { chatCandidate: undefined, activePlanPaths: [other.planPath] }), { status: "resolved", target: other });
 		}
-	});
-
-	it("offers only unique active paths for ambiguous targets and handles zero or one active plan", () => {
-		for (const target of ["current", "unspecified", "ambiguous"] as const) {
-			assert.deepEqual(bindPlanExecutionTarget({
-				activePlanPaths: [...activePlanPaths, other], intentTarget: { target },
-			}), { planPath: undefined, status: "ambiguous", candidates: activePlanPaths });
-			assert.deepEqual(bindPlanExecutionTarget({
-				...base, activePlanPaths: [], intentTarget: { target },
-			}), { planPath: undefined, status: "missing", candidates: [] });
-		}
-		assert.equal(bindPlanExecutionTarget({
-			...base, pendingPlanChoicePath: other, intentTarget: { target: "ambiguous" },
-		}).status, "ambiguous");
-		assert.equal(bindPlanExecutionTarget({
-			...base, activePlanPaths: [other], intentTarget: { target: "ambiguous" },
-		}).planPath, other);
+		assert.deepEqual(resolve("ambiguous", { ...bound, activePlanPaths: [...activePlanPaths, other.planPath] }), { status: "ambiguous", candidates: [chat, saved, other] });
+		assert.deepEqual(resolve("ambiguous", { activePlanPaths: [], chatCandidate: undefined }), { status: "missing" });
 	});
 });
 
@@ -798,7 +763,7 @@ describe("plan-mode tool settings", () => {
 		assert.match(prompt, /questionnaire/);
 		assert.match(prompt, /focused query and README indexes/);
 		assert.match(prompt, /Run impact review/);
-		assert.match(prompt, /stop until the user approves execution/);
+		assert.match(prompt, /stop until the user chooses Execute/);
 		assert.match(prompt, /Forbidden: source\/code\/config mutation/);
 		assert.doesNotMatch(prompt, /checkpoint files/);
 		assert.doesNotMatch(prompt, /Do NOT attempt to make changes/);

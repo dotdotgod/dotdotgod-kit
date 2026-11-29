@@ -12,6 +12,7 @@ This README is a navigation and authoring guide. Detailed behavior contracts liv
 - `/dd:plan`: toggle plan mode when no request text is provided.
 - `/dd:plan <request>`: enable Plan Mode if needed and send `<request>` as the first or next planning request without toggling Plan Mode off.
 - `/dd:plan <path>`: when `<path>` resolves to `docs/plan/<task>/README.md` or `docs/plan/<task>`, load the existing plan for review. If another attempt was approved, selecting a candidate does not replace the approved plan, progress, or debt until Execute commits.
+- `/dd:review [plan-path]`: review an exact active README or choose from saved plans and eligible chat proposals while idle. Only the Execute action approves implementation.
 - `/impact-check`: request shared MCP impact review of pending and git-changed source/config paths, in batches of at most twenty. Pending is advisory, not an execution gate.
 - `mcp__dotdotgod_context__project_impact`: shared MCP tool for changed-file impact review; no native impact/status wrapper is registered.
 - `Ctrl+Alt+P`: toggle plan mode.
@@ -45,7 +46,7 @@ docs/plan/<task-slug>/README.md
 Supporting files may live in the same task directory as UPPER_SNAKE_CASE markdown files, for example `RESEARCH_NOTES.md`, `PROGRESS.md`, `DECISIONS.md`, or `VERIFY.md`.
 
 
-Saved plans should include scope/status, target files and rationale, `Plan:` steps, `## Verification` with runnable required checks and expected outcomes, `## Re-plan If` with concrete invalidating conditions, and archive housekeeping. Small tasks that need mandatory verification commands also use a saved plan under the configured documentation root. Simple checklists without required commands may stay in chat, outside the Execute loop. Add [pre-approval evidence](WORKFLOW.md#pre-approval-evidence) only for material claims.
+Saved plans should include scope/status, target files and rationale, `Plan:` steps, `## Verification` with runnable required checks and expected outcomes, `## Re-plan If` with concrete invalidating conditions, and archive housekeeping. Small tasks can use a concrete chat proposal, with optional steps and required checks; save a README if decisions still need answers. Add [pre-approval evidence](WORKFLOW.md#pre-approval-evidence) only for material claims.
 
 Long-running tasks may keep progress, decision, and verification details as concise sections in the task README or in optional indexed support files. Small tasks should stay in a single README unless separate files improve resume quality.
 

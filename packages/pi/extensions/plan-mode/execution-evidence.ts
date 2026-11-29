@@ -8,6 +8,7 @@ import { canonicalPath } from "./policy/markdown.ts";
 import { getTextContent } from "./runtime/messages.ts";
 import { ARCHIVE_DIRECTORY, DOCUMENTATION_ROOT, PLAN_DIRECTORY } from "./runtime/paths.ts";
 import { scanMarkdownLines, type TodoItem } from "./todos.ts";
+import type { ChatProposalFailure, ChatProposalIdentity } from "./chat-proposal.ts";
 
 export type AllowlistedRunnerId = "test" | "lint" | "typecheck" | "build" | "validate" | "verify";
 export type SafeCheckRef = { kind: "plan"; index: number } | { kind: "generic"; runner: AllowlistedRunnerId } | { kind: "unconfirmed" };
@@ -16,7 +17,7 @@ export type ExecutionPauseState = "blocked" | "no_progress" | "budget_exhausted"
 export type ExecutionReplanTrigger = "signal" | "consecutive_failures";
 export type ExecutionNoticeKind = "replan_consecutive_failures" | "replan_signal" | "blocked" | "no_progress" | "budget_exhausted"
 	| "legacy_executing_recovery" | "corrupted_evidence_recovery" | "branch_switch_executing";
-export type PlanReviewFailureReason = "invalid_path" | "unreadable" | "malformed_verification" | "changed_during_review" | "unexpected_error";
+export type PlanReviewFailureReason = "invalid_path" | "unreadable" | "malformed_verification" | "changed_during_review" | "unexpected_error" | "chat_requires_saved_plan" | ChatProposalFailure;
 
 export const MAX_EXECUTION_CONTINUATIONS = 10;
 export const MAX_CONSECUTIVE_CHECK_FAILURES = 4;
@@ -67,19 +68,19 @@ export type PlanVerificationContract =
 export type ReviewSnapshotResult =
 	| {
 		ok: true;
-		planPath: string;
 		markdown: string;
 		todos: readonly TodoItem[];
 		verificationContract: Extract<PlanVerificationContract, { ok: true }>;
 		verificationCount: number;
 		discussionQueue: DiscussionQueueSummary;
 		evidence: PlanEvidenceSummary;
-	}
+	} & ({ planPath: string; chatProposal?: never } | { planPath?: never; chatProposal: ChatProposalIdentity })
 	| { ok: false; reason: PlanReviewFailureReason; planPath?: never };
 
 export interface PersistedExecutionEvidenceSnapshot {
 	attemptId: string;
 	planPath?: string;
+	chatProposal?: ChatProposalIdentity;
 	contractHash: string;
 	requiredCheckCount: number;
 	editRevision: number;

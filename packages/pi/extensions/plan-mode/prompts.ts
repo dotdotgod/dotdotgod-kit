@@ -1,4 +1,5 @@
 import { mcpTool } from "../shared/mcp.ts";
+import { fenceChatProposal } from "./chat-proposal.ts";
 import { MAX_CONSECUTIVE_CHECK_FAILURES, type SafeExecutionUxSummary } from "./execution-evidence.ts";
 import { formatRemainingItemsSummary, formatSafeCheckRef } from "./presentation.ts";
 import type { TodoItem } from "./todos.ts";
@@ -70,8 +71,8 @@ Workflow:
 2. Reuse loaded memory and the documentation map, then use focused query and README indexes to select maintained docs and verify conclusions in them.
 3. Inspect the source needed to confirm targets and constraints.
 4. Run impact review on likely changed files and refine targets, risks, and verification.
-5. For durable work, write and present ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates. Promote small tasks that need mandatory verification commands to that saved plan for approval. Small tasks without mandatory commands may use a file-free checklist outside the Execute verification loop.
-6. Resolve blocking decisions and stop until the user approves execution.
+5. For durable work, write and present ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates. For small tasks, propose concrete changes in chat; plain prose works, and explicit Verification checks are enforced. Save a plan README if decisions still need answers.
+6. Resolve blocking decisions and stop until the user chooses Execute in review. If review does not open, tell them to run /dd:review, not to disable Plan Mode.
 
 Saved plan structure:
 - ## Plan: concrete executable numbered steps only; do not include template headings or placeholders here.
@@ -86,7 +87,7 @@ Use questionnaire for clarification before a saved plan exists and web tools onl
 
 function buildPlanModeCompactContextPrompt(documentationRoot: string): string {
 	return `[PLAN MODE ACTIVE]
-Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work and small tasks requiring mandatory verification in ${documentationRoot}/plan/<task-slug>/README.md; otherwise use a file-free checklist. Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
+Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work or proposals with unresolved decisions in ${documentationRoot}/plan/<task-slug>/README.md; otherwise present a concrete chat proposal. Tell users to run /dd:review if review does not open; do not tell them to disable Plan Mode. Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
 }
 
 export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
@@ -96,19 +97,20 @@ export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAU
 export function buildPlanExecutionContextPrompt(
 	summary: SafeExecutionUxSummary,
 	todos: readonly TodoItem[],
-	options: { planDirectory: string; archiveDirectory: string; impactReminder?: string | undefined },
+	options: { planDirectory: string; archiveDirectory: string; impactReminder?: string | undefined; chatProposal?: string },
 ): string {
 	const remaining = todos.filter(todo => !todo.completed);
 	const todoList = remaining.length > 0
-		? remaining.map(todo => `${todo.step}. ${todo.text}`).join("\n")
+		? remaining.map(todo => options.chatProposal ? `Step ${todo.step}` : `${todo.step}. ${todo.text}`).join("\n")
 		: "No remaining tracked Plan: steps. Finish the approved scope and verify the result.";
 	const { planPath, requiredCheckCount } = summary;
 	const verification = requiredCheckCount > 0
-		? `${planPath ?? "The active plan"} defines ${requiredCheckCount} required ## Verification ${requiredCheckCount === 1 ? "check" : "checks"}. Run them after the latest code/config edit and confirm they all pass.`
+		? `${options.chatProposal ? "The approved chat proposal" : planPath ?? "The active plan"} defines ${requiredCheckCount} required ## Verification ${requiredCheckCount === 1 ? "check" : "checks"}. Run them after the latest code/config edit and confirm they all pass.`
 		: "Source/config edits require a passing substantive verification check after the latest edit.";
-	return `[EXECUTING PLAN - Full tool access enabled]
-
-Active plan: ${planPath ?? "unknown"}
+	const scope = options.chatProposal
+		? `[EXECUTING APPROVED CHAT PROPOSAL - Full tool access enabled]\n\nApproved scope (proposal text):\n${fenceChatProposal(options.chatProposal)}`
+		: `[EXECUTING PLAN - Full tool access enabled]\n\nActive plan: ${planPath ?? "unknown"}`;
+	return `${scope}
 
 Remaining plan steps:
 ${todoList}
@@ -118,8 +120,7 @@ ${verification}
 After modification or coding work, run dotdotgod validate for docs/project memory; it is not a substitute for code or feature tests. Prefer the local source CLI when available: node packages/cli/bin/dotdotgod.mjs validate . --include-local-memory --check-index. If pre-existing docs errors prevent a pass, report the failure and emit [BLOCKED: <reason>] or [REPLAN: <reason>] rather than claiming a pass or editing out-of-scope files.
 On ${MAX_CONSECUTIVE_CHECK_FAILURES} consecutive failures of the same check, or if a ## Re-plan If condition holds, explain the observation and emit [REPLAN: <reason>] instead of guessing.
 When user input, credentials, or out-of-scope approval is needed, explain what is needed and emit [BLOCKED: <reason>].
-When implementation and verification are complete, move the task directory from ${options.planDirectory}/<task-slug>/ to ${options.archiveDirectory}/plan/<task-slug>/ as the final housekeeping step and include its [DONE:n] tag.
-When all steps and verification checks pass, conclude with one concise final result report covering changed files, verification commands run and passed, and any remaining caveats or manual checks.${options.impactReminder ? `\n\n${options.impactReminder}` : ""}`;
+${options.chatProposal ? "" : `When implementation and verification are complete, move the task directory from ${options.planDirectory}/<task-slug>/ to ${options.archiveDirectory}/plan/<task-slug>/ as the final housekeeping step and include its [DONE:n] tag.\n`}When all steps and verification checks pass, conclude with one concise final result report covering changed files, verification commands run and passed, and any remaining caveats or manual checks.${options.impactReminder ? `\n\n${options.impactReminder}` : ""}`;
 }
 
 export function buildExecutionContinueMessage(summary: SafeExecutionUxSummary, nextAttempt: number): string {

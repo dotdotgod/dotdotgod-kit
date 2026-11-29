@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
+import { isChatProposalIdentity, resolveChatProposal, sameExecutionTarget, type ChatProposalIdentity } from "../chat-proposal.ts";
+import { summarizeDiscussionQueue } from "../plans.ts";
 import {
 	EMPTY_CONTRACT_HASH, MAX_EXECUTION_CONTINUATIONS, classifyEditTrackingPath, extractObservedCommandOutcomes, extractPlanVerificationContract,
 	matchVerificationCommand, normalizeRelativeCwd,
@@ -63,10 +65,11 @@ function parseLastCheck(value: unknown, count: number): PersistedLastCheckState 
 
 function parseSnapshot(value: unknown, cwd: string): PersistedExecutionEvidenceSnapshot | undefined {
 	if (!record(value)) return;
-	const { attemptId, planPath, contractHash, requiredCheckCount, editRevision, sourceEditRevision, unverifiedDebt,
+	const { attemptId, planPath, chatProposal, contractHash, requiredCheckCount, editRevision, sourceEditRevision, unverifiedDebt,
 		editedPaths, editedPathsTruncated, passedRequiredRevisions, substantivePassedRevision, lastCheck, hasObservedExecutionTurn } = value;
 	if (typeof attemptId !== "string" || (attemptId !== "recovery" && !uuid.test(attemptId))
 		|| (planPath !== undefined && typeof planPath !== "string")
+		|| (chatProposal !== undefined && (planPath !== undefined || !isChatProposalIdentity(chatProposal)))
 		|| typeof contractHash !== "string" || !/^[0-9a-f]{64}$/.test(contractHash)
 		|| !integer(requiredCheckCount, 100) || (requiredCheckCount === 0 && contractHash !== EMPTY_CONTRACT_HASH)
 		|| !integer(editRevision) || (sourceEditRevision !== undefined && !integer(sourceEditRevision, editRevision))
@@ -91,7 +94,7 @@ function parseSnapshot(value: unknown, cwd: string): PersistedExecutionEvidenceS
 		|| sourceEditRevision !== undefined || substantivePassedRevision !== undefined || paths.length !== 0
 		|| editedPathsTruncated || check || hasObservedExecutionTurn)) return;
 	return {
-		attemptId, ...(planPath !== undefined && { planPath }), contractHash, requiredCheckCount, editRevision,
+		attemptId, ...(planPath !== undefined && { planPath }), ...(chatProposal && { chatProposal }), contractHash, requiredCheckCount, editRevision,
 		...(sourceEditRevision !== undefined && { sourceEditRevision }), ...(unverifiedDebt === true && { unverifiedDebt }),
 		editedPaths: paths, editedPathsTruncated, passedRequiredRevisions: revisions,
 		...(substantivePassedRevision !== undefined && { substantivePassedRevision }),
@@ -135,6 +138,7 @@ export class ExecutionEvidenceController {
 	pendingNonUiStatusNotice: PendingNonUiStatusNotice | undefined;
 
 	get attemptId() { return this.evidence?.attemptId; }
+	get chatProposal() { return this.evidence?.chatProposal; }
 	get hasObservedExecutionTurn() { return this.evidence?.hasObservedExecutionTurn ?? false; }
 
 	get hasSourceDebt(): boolean {
@@ -188,6 +192,7 @@ export class ExecutionEvidenceController {
 		const { cwd, mode, currentPlanPath, entries } = options;
 		const evidence = parseSnapshot(rawSnapshot, cwd);
 		if (!evidence || (evidence.attemptId === "recovery" && mode !== "planning")) return false;
+		if (evidence.attemptId === "recovery" && evidence.chatProposal && !resolveChatProposal(entries ?? [], evidence.chatProposal)) return false;
 		const path = evidence.planPath;
 		const resolved = path === undefined ? undefined : resolveValidatedPlanPath(cwd, path);
 		if (path !== undefined && (resolved?.planPath !== path || currentPlanPath !== path)) return false;
@@ -202,18 +207,25 @@ export class ExecutionEvidenceController {
 				}
 			}
 			if (!marker || marker.planPath !== path || currentPlanPath !== path) return false;
-			let markdown = "";
-			try {
-				if (resolved) {
-					try { markdown = readFileSync(resolved.target, "utf8"); }
-					catch (error) {
-						if ((error as NodeJS.ErrnoException).code !== "ENOENT" || evidence.requiredCheckCount === 0) return false;
+			let markdown: string;
+			if (evidence.chatProposal) {
+				if (marker.sourceKind !== "chat_proposal" || marker.sourceEntryId !== evidence.chatProposal.entryId
+					|| marker.sourceDigest !== evidence.chatProposal.digest) return false;
+				const proposal = resolveChatProposal(entries ?? [], evidence.chatProposal);
+				if (!proposal || summarizeDiscussionQueue(proposal.markdown).blocksExecutionReview) return false;
+				markdown = proposal.markdown;
+			} else {
+				if (!resolved || marker.sourceKind !== undefined || marker.sourceEntryId !== undefined || marker.sourceDigest !== undefined) return false;
+				try { markdown = readFileSync(resolved.target, "utf8"); }
+				catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT" || evidence.requiredCheckCount === 0) return false;
+					try {
 						const archived = readArchivedContract(cwd, resolved.planPath);
 						if (archived === undefined) return false;
 						markdown = archived;
-					}
+					} catch { return false; }
 				}
-			} catch { return false; }
+			}
 			const contract = extractPlanVerificationContract(markdown, cwd);
 			if (!contract.ok || contract.contractHash !== evidence.contractHash || contract.checks.length !== evidence.requiredCheckCount) return false;
 			this.compiledChecks = contract.checks;
@@ -234,24 +246,24 @@ export class ExecutionEvidenceController {
 		this.clearVolatileRunState();
 	}
 
-	beginRecovery(planPath?: string): void {
+	beginRecovery(planPath?: string, chatProposal?: ChatProposalIdentity): void {
 		this.clear();
-		this.evidence = { ...initialEvidence("recovery", planPath), unverifiedDebt: true };
+		this.evidence = { ...initialEvidence("recovery", planPath), ...(chatProposal && { chatProposal }), unverifiedDebt: true };
 	}
 
-	beginApprovedExecution({ planPath, checks, contractHash, carryForwardDebt }: {
+	beginApprovedExecution({ planPath, chatProposal, checks, contractHash }: {
 		planPath?: string;
+		chatProposal?: ChatProposalIdentity;
 		checks: readonly CompiledVerificationCheck[];
 		contractHash: string;
-		carryForwardDebt?: boolean;
 	}): string {
 		const priorCheck = this.evidence?.lastCheck;
-		const retainDebt = carryForwardDebt && this.evidence?.planPath === planPath
+		const retainDebt = sameExecutionTarget(this.evidence, { ...(planPath && { planPath }), ...(chatProposal && { chatProposal }) })
 			&& (this.needsSubstantiveVerification || (priorCheck !== undefined && priorCheck.outcome !== "passed"));
 		this.clear();
 		const attemptId = randomUUID();
 		this.evidence = {
-			...initialEvidence(attemptId, planPath), contractHash, requiredCheckCount: checks.length,
+			...initialEvidence(attemptId, planPath), ...(chatProposal && { chatProposal }), contractHash, requiredCheckCount: checks.length,
 			...(retainDebt && { unverifiedDebt: true }),
 		};
 		this.compiledChecks = checks;

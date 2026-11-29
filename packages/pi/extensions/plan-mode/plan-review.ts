@@ -1,5 +1,6 @@
 import { formatPlanEvidenceCount, formatPlanEvidenceSummary, type PlanEvidenceSummary } from "./plan-evidence.ts";
 import type { TodoItem } from "./todos.ts";
+import { fenceChatProposal } from "./chat-proposal.ts";
 
 export type PlanReviewChoice = "execute" | "stay" | "refine" | "cancel";
 
@@ -18,7 +19,7 @@ export const PLAN_REVIEW_ACTIONS: readonly PlanReviewAction[] = [
 
 export interface PlanReviewMarkdown {
 	markdown: string;
-	source: "file" | "fallback";
+	source: "file" | "fallback" | "chat";
 }
 
 export type PlanReviewFileReader = (path: string) => string;
@@ -66,8 +67,8 @@ export function planModeFollowUpDeliveryOptions(): PlanModeUserMessageDeliveryOp
 	return { deliverAs: "followUp" };
 }
 
-export function formatPlanReviewCounts(todoCount: number, verificationCount = 0, separator: " · " | ", " = " · ", evidence?: PlanEvidenceSummary): string {
-	const counts = [todoCount === 1 ? "1 step" : `${todoCount} steps`];
+export function formatPlanReviewCounts(todoCount: number, verificationCount = 0, separator: " · " | ", " = " · ", evidence?: PlanEvidenceSummary, omitEmptySteps = false): string {
+	const counts = omitEmptySteps && todoCount === 0 ? [] : [todoCount === 1 ? "1 step" : `${todoCount} steps`];
 	if (verificationCount > 0) counts.push(verificationCount === 1 ? "1 check" : `${verificationCount} checks`);
 	if (evidence?.rows.length) counts.push(formatPlanEvidenceCount(evidence));
 	return counts.join(separator);
@@ -98,12 +99,15 @@ export function buildPlanReviewMarkdown(planPath: string | undefined, todos: rea
 }
 
 export function buildPlanReviewDisplayMarkdown(options: PlanReviewDisplayMarkdownOptions): string {
-	const title = buildPlanReviewTitle(options.planPath, options.todoCount, options.verificationCount, options.evidence);
+	const chat = options.review.source === "chat";
+	const counts = chat && formatPlanReviewCounts(options.todoCount, options.verificationCount, " · ", options.evidence, true);
+	const title = chat ? `Review chat proposal before execution${counts ? ` (${counts})` : ""}`
+		: buildPlanReviewTitle(options.planPath, options.todoCount, options.verificationCount, options.evidence);
 	const note = options.review.source === "fallback"
 		? "Plan file preview fallback: review the extracted steps carefully before executing."
-		: "Full saved plan preview. Choose an action only after reviewing the plan.";
+		: `Full ${chat ? "chat proposal" : "saved plan"} preview. Choose an action only after reviewing it.`;
 	const summary = options.evidence && formatPlanEvidenceSummary(options.evidence, "tui");
-	return `# ${title}\n\n> ${note}\n\n${summary ? `${summary}\n\n` : ""}${options.review.markdown}`;
+	return `# ${title}\n\n> ${note}\n\n${summary ? `${summary}\n\n` : ""}${chat ? fenceChatProposal(options.review.markdown) : options.review.markdown}`;
 }
 
 export interface PlanReviewFallbackOption {

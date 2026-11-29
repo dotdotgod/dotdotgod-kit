@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { findChatProposalCandidates, resolveChatProposal, sameExecutionTarget } from "../extensions/plan-mode/chat-proposal.ts";
 import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -314,7 +315,7 @@ function ledger(t: TestContext, commands = "pnpm test", carryForwardDebt = false
 	})();
 	const controller = new ExecutionEvidenceController();
 	if (carryForwardDebt) controller.beginRecovery(plan);
-	controller.beginApprovedExecution({ planPath: plan, checks, contractHash, carryForwardDebt });
+	controller.beginApprovedExecution({ planPath: plan, checks, contractHash });
 	let nextCall = 0;
 	function start() {
 		const id = String(++nextCall);
@@ -384,7 +385,7 @@ test("E3 fresh substantive pass permanently clears inherited debt at r0 and afte
 	edit("src/a.ts");
 	const otherPlan = "docs/plan/other-task/README.md";
 	write(otherPlan);
-	c.beginApprovedExecution({ planPath: otherPlan, checks: [], contractHash: EMPTY_CONTRACT_HASH, carryForwardDebt: true });
+	c.beginApprovedExecution({ planPath: otherPlan, checks: [], contractHash: EMPTY_CONTRACT_HASH });
 	assert.equal(c.needsSubstantiveVerification, false);
 });
 
@@ -611,5 +612,48 @@ test("E11 replay requires the latest matching execute marker and excludes aborte
 	assert.deepEqual(replay([marker("old"), msg(1), marker("active"), msg(2)], "old"), [1]);
 	assert.deepEqual(replay([marker("old"), msg(1)], "missing"), []);
 	assert.deepEqual(replay([marker("active"), msg(1), marker("active"), msg(1, "aborted"), msg(2, "error"), msg(3)], "active"), [3]);
+});
+
+test("chat provenance stops at the latest assistant and resolves an exact eligible kept reply", () => {
+	const msg = (id: string, text: string, stopReason?: string) => ({
+		type: "message", id, message: { role: "assistant", stopReason, content: [
+			{ type: "thinking", thinking: "not visible" }, { type: "text", text },
+		] },
+	});
+	const source = msg("first", "  An exact plan\r\nNext\rLine\twithin  ");
+	const extras = [msg("", "not stable"), msg("a".repeat(201), "too long"), msg("control\t", "unsafe ID"),
+		...["length", "toolUse", "aborted", "error"].map(stop => msg(stop, "Incomplete", stop)), msg("empty", " "),
+		{ type: "message", id: "tool-only", message: { role: "assistant", stopReason: "stop", content: [{ type: "toolCall" }] } },
+		msg("c1", "Escape \u009b1m this proposal")];
+	const { candidate } = findChatProposalCandidates([source]);
+	const markdown = "An exact plan\nNext\nLine\twithin";
+	assert.deepEqual(candidate, { entryId: "first", markdown, digest: createHash("sha256").update(markdown).digest("hex") });
+	for (const latest of extras) {
+		assert.equal(findChatProposalCandidates([source, latest]).candidate, undefined, latest.id);
+	}
+	assert.equal(findChatProposalCandidates([source, extras.at(-1)]).reason, "invalid_chat_proposal");
+	assert.ok(candidate);
+	assert.equal(resolveChatProposal([source, ...extras, { type: "compaction", firstKeptEntryId: "first" }], candidate)?.digest, candidate.digest);
+	assert.equal(resolveChatProposal([source, ...extras, { type: "compaction", firstKeptEntryId: "empty" }], candidate), undefined);
+});
+
+test("chat debt persists only across the same entry and digest, never two absent paths", t => {
+	const { cwd } = workspace(t);
+	const ledger = new ExecutionEvidenceController();
+	const approved = { entryId: "first", digest: "a".repeat(64) };
+	const base = { checks: [], contractHash: EMPTY_CONTRACT_HASH };
+	for (const [chatProposal, expected] of [[approved, true], [{ ...approved, entryId: "second" }, false], [{ ...approved, digest: "b".repeat(64) }, false]] as const) {
+		ledger.clear();
+		ledger.beginApprovedExecution({ ...base, chatProposal: approved });
+		assert.equal(ledger.recordObservedEdit(cwd, "src/implementation.ts"), true);
+		ledger.beginApprovedExecution({ ...base, chatProposal });
+		assert.equal(ledger.needsSubstantiveVerification, expected);
+	}
+	ledger.beginRecovery();
+	ledger.beginApprovedExecution({ ...base, chatProposal: approved });
+	assert.equal(ledger.needsSubstantiveVerification, false);
+	assert.equal(sameExecutionTarget({}, {}), false);
+	assert.equal(sameExecutionTarget({ planPath: plan }, { chatProposal: approved }), false);
+	assert.equal(sameExecutionTarget({ chatProposal: approved }, { planPath: plan }), false);
 });
 

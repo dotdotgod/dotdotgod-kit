@@ -55,6 +55,7 @@ test('host completion honors explicit and caller deadlines even if completion ig
   assert.equal(result, '{}');
   await assert.rejects(complete({}), /provider_unsupported_on_host/);
   await assert.rejects(complete({ hostComplete: async () => { throw Object.assign(new Error('secret'), { errorCode: 'host_auth_unavailable' }); } }), /^Error: host_auth_unavailable$/);
+  await assert.rejects(complete({ hostComplete: async () => { throw Object.assign(new Error('secret'), { errorCode: 'response_invalid' }); } }), /^Error: response_invalid$/);
   await assert.rejects(complete({ hostComplete: async () => 'x'.repeat(65537) }), /response_invalid/);
   const keepAlive = setTimeout(() => {}, 1000);
   try {

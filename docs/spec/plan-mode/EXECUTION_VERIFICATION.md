@@ -1,22 +1,20 @@
 # Plan Mode Execution Verification
 
-All approved saved plans, even those with no todos, require observed verification to complete. A settled turn or assistant claim is not proof.
+An assistant claim is not proof. Approved saved plans and chat proposals use the same verification gate, even with no todos.
 
 ## Saved Plan Contract
 
-- Use `<docRoot>/plan/<task-slug>/README.md` even for small tasks with mandatory commands. Simple in-chat checklists without required commands stay outside the loop.
-- List runnable checks under `## Verification` as backticked bullets or one command per line in shell/untagged fences. Use environment references, not literal secrets. Describe expected outcomes in prose; only commands count. The parser deduplicates up to 100 checks and accepts supported `&&` chains, not substitutions, pipes, or redirects.
-- Under `## Re-plan If`, list concrete invalidating conditions. The agent explains an observed condition and emits `[REPLAN: <reason>]`, or uses `[BLOCKED: <reason>]` when user input is needed. The extension consumes signals, not plan prose; tags in code are ignored.
+Saved plans use `<docRoot>/plan/<task-slug>/README.md`. In either source, list runnable `## Verification` checks as backticked bullets or single lines in shell/untagged fences. Use env references, not secrets. The parser deduplicates up to 100 checks and supports `&&`, not pipes, redirects or substitutions. Plain chat prose declares no checks or steps; source edit debt still applies.
+
+Under `## Re-plan If`, list concrete invalidating conditions. Use `[REPLAN: <reason>]` on observation or `[BLOCKED: <reason>]` for user input; tags in code are ignored.
 
 ## Review and Approval
 
-`loadReviewSnapshot` validates the README path and canonical containment. One read supplies the preview, queue, todos, and verification contract. Unreadable files, path escapes, and malformed contracts fail closed without falling back to assistant prose. TUI and RPC select titles show the check count when nonzero.
-
-After the [decision queue](DECISION_WIZARD.md) clears, only Execute rechecks the canonical target and exact bytes. A missing or changed target, changed bytes, or stale generation discards approval. Candidate selection never replaces approved progress/debt; committed Execute of a different plan does. Re-approving the same plan carries debt. Persist the approval marker and executing checkpoint before enabling normal tools and queuing the handoff; write failure returns to planning.
+One saved README read supplies preview, queue, steps and checks; unreadable or escaped paths never fall back to chat. Only Execute rechecks the canonical path and bytes, or the exact branch entry and SHA-256 of canonical chat text. Stale reviews or changed sources do not approve. Persist the marker and executing checkpoint before handoff; write failure keeps planning restricted. Only re-approval of the same path or chat entry/digest carries debt.
 
 ## Observed Evidence
 
-Branch-scoped v2 session JSONL stores `executionEvidence`: attempt/plan, contract hash/count, edit and pass revisions, bounded edited paths, carried debt, last check, and observed-turn flag. Commands, output, env values and signal prose are not stored. Compiled checks, generic failure identity and per-run state stay in RAM.
+Branch-scoped v2 `executionEvidence` stores the attempt, mutually exclusive `planPath` or `chatProposal: { entryId, digest }`, contract hash/count, revisions, bounded edited paths, debt, last check and observed-turn flag. Chat markers and checkpoints omit proposal text, including todo wording. Commands, output and signal prose are not evidence; compiled checks and run state stay in RAM.
 
 - **Edits:** Successful observed edit/write results advance the revision. Source/config, recognized extensionless files (e.g. `Makefile`), and runtime prompts/skills (e.g. `SKILL.md` and package Markdown) also create substantive debt. Plain docs, including `docs/spec/`, only stale explicit checks. Plan/archive, generated/cache directories, and invalid or external paths are excluded. External editors, shell writes, and user `!` commands are not observed.
 - **Checks:** Required passes must match the current edit revision. A substantive pass at or after the latest source edit clears source debt; carried debt needs a substantive pass at the current revision. Recognized test, lint, typecheck, build, validate and verify runners can supply substantive evidence; docs validation does not test code.
@@ -57,7 +55,7 @@ Print mode sends none of these custom messages, preserving the final assistant m
 
 ## Branch Restore
 
-Restore reads only `sessionManager.getBranch()`; sibling entries and persisted tool selections grant no authority. Executing restore validates the attempt marker, evidence, plan path and contract together, replays scoped non-aborted todo progress, and clears pass freshness. A normal `/tree` switch into executing stays executing, warns that verification must be refreshed against disk, and writes no checkpoint. Legacy v2 execution without evidence recovers to restricted planning with the validated plan path, todo progress and unverified debt; invalid evidence also fails closed into planning. Recovery writes a checkpoint before notifying and requires Execute again.
+Restore uses only the current branch, never sibling entries or saved tool selections. Executing requires a matching marker, valid saved path or exact uncompacted chat entry/digest, and matching check hash/count. Non-aborted step progress is replayed; pass freshness is reset. Valid `/tree` execution warns without a write. Headless/print startup and branch restore never resume chat execution. A validated chat identity survives headless recovery only for debt, without progress or authority. Missing/changed sources (including compaction checked before tools or user bash) and corrupt evidence recover without trusting an invalid chat identity. Legacy v2 retains validated saved-plan progress and unverified debt. Recovery checkpoints before notice; Execute is required again.
 
 ## Traceability
 
@@ -73,6 +71,7 @@ Restore reads only `sessionManager.getBranch()`; sibling entries and persisted t
   - [packages/pi/extensions/plan-mode/controllers/execution-evidence.ts](../../../packages/pi/extensions/plan-mode/controllers/execution-evidence.ts)
   - [packages/pi/extensions/plan-mode/controllers/execution-flow.ts](../../../packages/pi/extensions/plan-mode/controllers/execution-flow.ts)
   - [packages/pi/extensions/plan-mode/presentation.ts](../../../packages/pi/extensions/plan-mode/presentation.ts)
+  - [packages/pi/extensions/plan-mode/chat-proposal.ts](../../../packages/pi/extensions/plan-mode/chat-proposal.ts)
 - Verified by:
   - [packages/pi/test/plan-mode-execution-verification.test.ts](../../../packages/pi/test/plan-mode-execution-verification.test.ts)
   - [packages/pi/test/plan-mode-execution-presentation.test.ts](../../../packages/pi/test/plan-mode-execution-presentation.test.ts)
@@ -88,5 +87,5 @@ Restore reads only `sessionManager.getBranch()`; sibling entries and persisted t
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/pi/extensions/plan-mode/execution-evidence.ts","packages/pi/extensions/plan-mode/controllers/execution-evidence.ts","packages/pi/extensions/plan-mode/controllers/execution-flow.ts","packages/pi/extensions/plan-mode/presentation.ts"],"verifiedBy":["packages/pi/test/plan-mode-execution-verification.test.ts","packages/pi/test/plan-mode-execution-presentation.test.ts","packages/pi/test/plan-mode-execution-handlers.test.ts"],"relatedDocs":["docs/spec/plan-mode/WORKFLOW.md","docs/spec/plan-mode/DEBUG_AND_ARCHIVE.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"],"contracts":[{"id":"PLAN-MODE-VERIFICATION-001","title":"Plan execution settles only after observed verification or pauses for re-planning","sections":["Review and Approval","Observed Evidence","Settlement and Re-planning","Status and Delivery","Branch Restore"]}]}
+{"kind":"spec","implementedBy":["packages/pi/extensions/plan-mode/execution-evidence.ts","packages/pi/extensions/plan-mode/controllers/execution-evidence.ts","packages/pi/extensions/plan-mode/controllers/execution-flow.ts","packages/pi/extensions/plan-mode/presentation.ts","packages/pi/extensions/plan-mode/chat-proposal.ts"],"verifiedBy":["packages/pi/test/plan-mode-execution-verification.test.ts","packages/pi/test/plan-mode-execution-presentation.test.ts","packages/pi/test/plan-mode-execution-handlers.test.ts"],"relatedDocs":["docs/spec/plan-mode/WORKFLOW.md","docs/spec/plan-mode/DEBUG_AND_ARCHIVE.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"],"contracts":[{"id":"PLAN-MODE-VERIFICATION-001","title":"Plan execution settles only after observed verification or pauses for re-planning","sections":["Review and Approval","Observed Evidence","Settlement and Re-planning","Status and Delivery","Branch Restore"]}]}
 ```

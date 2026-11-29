@@ -15,13 +15,13 @@ Verified execution adds four opt-in events:
 | `plan-mode:execution-replan` | Committed escalation; records signal or consecutive-failure trigger. |
 | `plan-mode:execution-complete` | After successful completion checkpoint; records todo count, capped edited-file count/truncation, and continuation count. |
 
-These events add only revisions, counts, flags, and fixed reason/trigger codes; no commands, paths, tool output, environment values, or signal prose.
+These execution events add only revisions, counts, flags and fixed reason/trigger codes, not proposal text, commands, paths, tool output, environment values or signal prose.
 
 Debug measurement is opt-in investigation output. It should be enabled for context-size reviews, lazy-refresh investigations, Load-map boundedness checks, or graph-quality follow-up work, not as a normal requirement for every Plan Mode session. When a measurement review is complete, keep the outcome under `docs/archive/report/context-metrics/` or create a focused follow-up plan only if fixes are needed.
 
 ## Archive Policy
 
-After implementation and verification, completed task directories should move from:
+Chat proposal execution does not archive any plan. After implementation and verification of a saved plan, its completed task directory should move from:
 
 ```text
 docs/plan/<task-slug>/

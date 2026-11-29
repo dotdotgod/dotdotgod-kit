@@ -1,5 +1,6 @@
 import { PLAN_DIRECTORY, isActivePlanPath, isArchivePath } from "./runtime/paths.ts";
 import type { PlanExecutionTargetHint } from "./execution-intent.ts";
+import type { ChatProposalIdentity } from "./chat-proposal.ts";
 export { extractPlanEvidence, formatPlanEvidenceCount, formatPlanEvidenceSummary } from "./plan-evidence.ts";
 export type { PlanEvidenceRow, PlanEvidenceSummary } from "./plan-evidence.ts";
 export type {
@@ -73,14 +74,14 @@ export interface PlanExecutionTargetBindingInput {
 	currentPlanPath?: string | undefined;
 	pendingPlanChoicePath?: string | undefined;
 	activePlanPaths: readonly string[];
+	chatCandidate?: ChatProposalIdentity | undefined;
 }
 
-export interface PlanExecutionTargetResolution {
-	planPath: string | undefined;
-	status: "resolved" | "ambiguous" | "missing";
-	candidates: string[];
-	missingNamedTarget?: boolean;
-}
+export type ReviewTarget = { kind: "saved"; planPath: string } | ({ kind: "chat" } & ChatProposalIdentity);
+export type PlanExecutionTargetResolution =
+	| { status: "resolved"; target: ReviewTarget }
+	| { status: "ambiguous"; candidates: ReviewTarget[] }
+	| { status: "missing"; missingNamedTarget?: true };
 
 const DISCUSSION_QUEUE_RESOLVED_STATES = new Set<DiscussionQueueItemState>(["answered", "deferred", "accepted_risk"]);
 const DISCUSSION_QUEUE_STATE_VALUES = new Set<DiscussionQueueItemState>(["open", "answered", "deferred", "research_requested", "plan_revision_requested", "accepted_risk"]);
@@ -211,21 +212,25 @@ export function getCurrentPlanReadmePath(path: string): string | undefined {
 export function bindPlanExecutionTarget(input: PlanExecutionTargetBindingInput): PlanExecutionTargetResolution {
 	const active = [...new Set(input.activePlanPaths)];
 	const { target, planSlug } = input.intentTarget;
-	const resolved = (planPath: string): PlanExecutionTargetResolution => ({ planPath, status: "resolved", candidates: [planPath] });
-	const missing: PlanExecutionTargetResolution = { planPath: undefined, status: "missing", candidates: [] };
-	if (target === "missing_named") return { ...missing, missingNamedTarget: true };
+	const saved = (planPath: string): ReviewTarget => ({ kind: "saved", planPath });
+	const resolved = (target: ReviewTarget): PlanExecutionTargetResolution => ({ status: "resolved", target });
+	const missing = { status: "missing" } as const;
+	const missingNamed = { ...missing, missingNamedTarget: true } as const;
+	if (target === "missing_named") return missingNamed;
 	if (target === "named") {
-		const bySlug = new Map(active.map(path => [path.split("/").at(-2), path]));
-		const matched = planSlug ? bySlug.get(planSlug) : undefined;
-		return matched ? resolved(matched) : { ...missing, missingNamedTarget: true };
+		const matched = active.find(path => path.split("/").at(-2) === planSlug);
+		return matched ? resolved(saved(matched)) : missingNamed;
 	}
-	if (target !== "ambiguous") {
-		const current = [input.pendingPlanChoicePath, input.currentPlanPath].find(path => path && active.includes(path));
-		if (current) return resolved(current);
+	const chat = input.chatCandidate && { kind: "chat" as const, entryId: input.chatCandidate.entryId, digest: input.chatCandidate.digest };
+	const bound = [input.pendingPlanChoicePath, input.currentPlanPath].find(path => path && active.includes(path));
+	if (target === "chat_proposal") {
+		if (!chat) return missing;
+		return bound ? { status: "ambiguous", candidates: [saved(bound), chat] } : resolved(chat);
 	}
-	if (active.length === 1) return resolved(active[0]!);
-	if (active.length > 1) return { planPath: undefined, status: "ambiguous", candidates: active };
-	return missing;
+	if (target !== "ambiguous" && bound) return resolved(saved(bound));
+	const candidates = [...(chat ? [chat] : []), ...active.map(saved)];
+	if (!candidates.length) return missing;
+	return candidates.length === 1 && target !== "ambiguous" ? resolved(candidates[0]!) : { status: "ambiguous", candidates };
 }
 
 export function extractPathMentions(text: string): string[] {

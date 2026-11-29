@@ -26,6 +26,8 @@ Prefer pausing or archiving stale work over leaving every possible future idea a
 
 ## Active Plans
 
+- [plan-mode-chat-proposal-review/](plan-mode-chat-proposal-review/README.md) — active: approve an exact chat proposal in Pi Plan Mode, with explicit review available when intent detection fails.
+
 - `plan-mode-llm-decision-intent/` — active: replace Plan Mode regex/literal execution-intent classification with decision-model-first / active-LLM-fallback classification wired to immediate queue-first review UI, plus cleanup of `todos.ts`, fallback selector IDs, and evaluation script grading.
 
 - `unified-runtime-installer/` — active: Option C single-runtime installer consolidation (`11 -> 3` packages, `9 -> 2` public npm `@dotdotgod/cli` + `@dotdotgod/pi`, private `@dotdotgod/obsidian`, zero 5x23MB duplicate bundles, `dotdotgod adapter` 5 hosts + `pi --with-skills`); T0–T12 implemented and workspace verified, remaining manual/release sign-off tracked locally.

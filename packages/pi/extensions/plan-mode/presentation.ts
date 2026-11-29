@@ -39,7 +39,7 @@ export function formatExecutionNotice(kind: ExecutionNoticeKind, summary: SafeEx
 	const progress = todoTotal > 0 ? `${todoCompleted}/${todoTotal} steps` : undefined;
 	const reviewAction = planPath
 		? `Run /dd:plan ${planPath} or revise ${planPath} to review and re-approve Execute.`
-		: "Revise the active plan to review and re-approve Execute.";
+		: "Run /dd:review to review and re-approve Execute.";
 	let message: string;
 	switch (kind) {
 		case "blocked":
@@ -79,9 +79,12 @@ export function formatExecutionNotice(kind: ExecutionNoticeKind, summary: SafeEx
 
 const unreadablePlan = "Plan review failed safely; execution was not started. Ensure the saved plan file is readable within the project plan root.";
 const reviewFailures: Record<PlanReviewFailureReason, string> = {
+	proposal_too_large: "Chat proposal is too large to review. Ask for a shorter proposal or save it as <docRoot>/plan/<slug>/README.md.",
+	invalid_chat_proposal: "Chat proposal contains unsafe control characters or invalid text. Ask for a new proposal or save a plan README.",
+	chat_requires_saved_plan: "Chat proposal has unresolved decisions. Save an active plan README so the decision wizard can record answers.",
 	invalid_path: unreadablePlan,
 	unreadable: unreadablePlan,
-	malformed_verification: "Plan review failed safely; execution was not started. Fix the malformed Verification section in the saved plan and review again.",
+	malformed_verification: "Plan review failed safely; execution was not started. Fix the malformed Verification section and review again.",
 	changed_during_review: "Plan changed during review. Execution approval discarded; review the updated plan.",
 	unexpected_error: "Plan review failed safely; execution was not started. Review the saved plan and try again.",
 };

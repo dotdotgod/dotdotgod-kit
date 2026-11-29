@@ -21,6 +21,7 @@ const { ChildManager } = await jiti.import(modulePath("children/manager.ts")) as
 const { ExecutionEvidenceController } = await jiti.import(modulePath("controllers/execution-evidence.ts")) as typeof import("../extensions/plan-mode/controllers/execution-evidence.ts");
 const plan = "docs/plan/task/README.md";
 const other = "docs/plan/other/README.md";
+const otherLabel = `Saved plan: ${other}`;
 const markdown = "# Task\n## Plan:\n1. Implement it\n2. Verify behavior\n";
 const checks = "## Verification\n```sh\npnpm test\ngit status --short\n```\n";
 const queue = "## Discussion Queue\n- [ ] Q1 scope blocks-execute-review: Pick storage?\n  - Options:\n    - A: Markdown\n  - Status: open\n";
@@ -33,6 +34,7 @@ const boundary = (outcome = "completed") => ({ outcome, entries: [], continue: f
 const passed = { ok: true, code: 0, timedOut: false, aborted: false, captureLimitExceeded: false };
 const failed = { ok: false, code: 1 };
 const journal = (customType: string, data: unknown) => ({ type: "custom", customType, data });
+const chatEntry = (text: string, id = "reply", stopReason?: string) => ({ type: "message", id, message: assistant(text, stopReason) });
 
 function fixture(root: string) {
 	const cwd = join(root, "project");
@@ -89,6 +91,7 @@ function fixture(root: string) {
 		isIdle: () => true, isProjectTrusted: () => false,
 		sessionManager: {
 			getSessionId: () => "execution-fixture", getBranch: () => [...active()],
+			getLeafId: () => active().at(-1)?.id ?? `${branch}:${active().length}`,
 			getEntries: () => [...active(), ...branches.get("sibling")!],
 		},
 		ui: {
@@ -103,6 +106,11 @@ function fixture(root: string) {
 	};
 	const emit = async (name: string, event: unknown = {}) => handlers.get(name)!(event, ctx);
 	const command = async (args = "") => commands.get("dd:plan")!(args, ctx);
+	const manual = async (args = "") => commands.get("dd:review")!(args, ctx);
+	const fileFree = () => { for (const path of [plan, other]) unlinkSync(join(cwd, path)); };
+	const chooseChat = (prefix: string) => { hooks.select = async (_title, labels) =>
+		labels.find(label => label.replace(/^\d+\. /, "").startsWith(prefix))
+			?? labels.find(label => label === "Read more" || label === "Continue"); };
 	const choose = (prefix: string) => { hooks.select = async (_title, choices) => choices.find(choice => choice.startsWith(prefix)); };
 	const review = async (prefix = "Execute") => {
 		choose(prefix);
@@ -127,7 +135,7 @@ function fixture(root: string) {
 	const edit = async (path = "src/unit.ts", isError = false) => tool({ toolName: "edit", toolCallId: `edit-${calls.length}`, isError, input: { path } });
 	const metrics = () => readFileSync(metricsPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
 	const fork = async (name: string, entries: any[], event = "session_tree") => { branches.set(name, entries); branch = name; await emit(event); };
-	return { cwd, ctx, hooks, calls, read, emit, command, choose, review, approve, phase, status, start, turn, settled, before, tool, tools, edit, metrics, fork, write, flags, registeredFlags, active, activeTools: () => activeTools, shortcut: () => shortcut(ctx) };
+	return { cwd, ctx, hooks, calls, read, emit, command, manual, fileFree, chooseChat, choose, review, approve, phase, status, start, turn, settled, before, tool, tools, edit, metrics, fork, write, flags, registeredFlags, active, activeTools: () => activeTools, shortcut: () => shortcut(ctx) };
 }
 
 function scenario(name: string, run: (h: ReturnType<typeof fixture>, root: string) => Promise<void>) {
@@ -200,11 +208,11 @@ scenario("intent picker binds exact offered targets and does not substitute for 
 	assert.deepEqual(await h.emit("input", input("missing-plan 실행해줘")), { action: "continue" });
 	assert.match(h.read("notify").at(-1).message, /No other plan/);
 	assert.equal(h.read("select").length, 1);
-	h.hooks.select = async (_title, labels) => labels.includes(other) ? other : "Execute the plan";
+	h.hooks.select = async (_title, labels) => labels.includes(otherLabel) ? otherLabel : "Execute the plan";
 	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
 	assert.match(h.read("select").at(-1).title, /other/);
 	assert.equal(h.phase().mode.mode, "planning"); // Unoffered zero-todo Execute label rejected.
-	h.hooks.select = async (_title, labels) => labels.includes(other) ? other : labels.find(label => label.startsWith("Execute"));
+	h.hooks.select = async (_title, labels) => labels.includes(otherLabel) ? otherLabel : labels.find(label => label.startsWith("Execute"));
 	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
 	assert.equal(h.phase().mode.mode, "executing");
 	assert.equal(h.phase().artifact.currentPlanPath, other);
@@ -1194,5 +1202,443 @@ scenario("H9 tool end removes native admission and managed hc routing", async h 
 		if (previousPath === undefined) delete process.env.PATH;
 		else process.env.PATH = previousPath;
 	}
+});
+
+const chatIntent = { ...reviewIntent, target: "chat_proposal" } as const;
+
+scenario("chat: zero-file plain prose opens full RPC review on proceed and settles only after tracked verification", async h => {
+	h.fileFree();
+	await h.command();
+	const text = Array.from({ length: 34 }, (_, i) => `Proposed change paragraph ${i}`).join("\n");
+	h.active().push(chatEntry("Interrupted reply", "failed", "error"), chatEntry(` \r\n${text.replaceAll("\n", "\r\n")} \r\n`));
+	h.hooks.classify = async (_ctx, payload) => {
+		assert.equal(payload.hasChatProposal, true);
+		assert.deepEqual(payload.activePlanSlugs, []);
+		assert.equal(payload.lastAssistantTurn, text);
+		return chatIntent;
+	};
+	h.hooks.select = async (title, choices) => {
+		if (choices.some(label => label.includes("Execute"))) {
+			const viewed = h.read("select").map(v => v.title).join("\n");
+			for (const line of text.split("\n").reverse()) assert.ok(viewed.includes(line));
+			assert.match(title, /paragraph 33/);
+			return choices.find(label => label.includes("Execute"));
+		}
+		return choices.includes("Read more") ? "Read more" : "Continue";
+	};
+	assert.deepEqual(await h.emit("input", input("진행해줘")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "executing");
+	assert.deepEqual(h.phase().execution.todos, []);
+	assert.equal(h.phase().executionEvidence.requiredCheckCount, 0);
+	assert.equal(h.phase().artifact.currentPlanPath, undefined);
+	assert.equal(h.phase().executionEvidence.planPath, undefined);
+	const { attemptId, chatProposal } = h.phase().executionEvidence;
+	assert.deepEqual(h.read("entry").find(e => e.customType === "plan-mode-execute").data, {
+		content: "Execute the approved chat proposal.", sourceKind: "chat_proposal", sourceEntryId: "reply",
+		sourceDigest: chatProposal.digest, todoCount: 0, attemptId,
+	});
+	await tick(0);
+	assert.deepEqual(h.read("follow-up"), [{ content: "Execute the approved chat proposal.", options: { deliverAs: "followUp" } }]);
+	await h.start();
+	const projected = await h.emit("context", { messages: [] });
+	const scope = projected.messages[0].content;
+	assert.match(scope, /EXECUTING APPROVED CHAT PROPOSAL/);
+	assert.ok(scope.includes(text));
+	assert.doesNotMatch(scope, /Active plan: unknown|move the task directory/);
+	await h.edit();
+	await h.turn();
+	assert.equal((await h.before()).continue, true);
+	await h.settled();
+	assert.equal(h.phase().mode.mode, "executing");
+	await h.tool({ toolName: "bash", toolCallId: "test", isError: false, input: { command: "pnpm test" }, content: [{ type: "text", text: "passed" }], details: { exitCode: 0 } });
+	await h.before();
+	await h.settled();
+	assert.equal(h.phase().mode.mode, "off");
+});
+
+scenario("chat: unbound README does not displace explicit chat and a blocked bound plan forces a picker", async h => {
+	unlinkSync(join(h.cwd, other));
+	await h.command();
+	h.active().push(chatEntry("Implement the narrower chat proposal."));
+	h.hooks.classify = async () => chatIntent;
+	h.chooseChat("Stay");
+	await h.emit("input", input("go ahead"));
+	assert.match(h.read("select")[0].title, /Full chat proposal preview/);
+	h.write(markdown + queue);
+	await h.command(plan);
+	h.hooks.select = async (_title, choices) => choices.find(label => label.startsWith("Saved plan:")) ?? "Cancel";
+	await h.emit("input", input("go ahead"));
+	assert.deepEqual(h.read("select").at(-2).choices, [`Saved plan: ${plan}`, "Chat proposal: latest reply", "Cancel"]);
+	assert.match(h.read("select").at(-1).title, /Pick storage/);
+	assert.equal(h.read("follow-up").length, 0);
+});
+
+scenario("chat: classifier error stays non-modal and manual picker reaches the pre-error reply", async h => {
+	h.fileFree();
+	await h.command();
+	await h.manual();
+	assert.match(h.read("notify").at(-1).message, /Request a plan or proposal/);
+	h.active().push(chatEntry("Implement the original design.", "original"));
+	h.hooks.classify = async () => ({ ...chatIntent, intent: "advisory", errorCode: "response_invalid" });
+	assert.deepEqual(await h.emit("input", input("go ahead")), { action: "continue" });
+	assert.match(h.read("notify").at(-1).message, /response_invalid.*\/dd:review/);
+	await h.start({ prompt: "go ahead" });
+	h.active().push(chatEntry("I'd be happy to explain.", "advice"));
+	await h.emit("agent_end");
+	assert.equal(h.read("select").length, 0);
+	await h.manual(plan);
+	assert.match(h.read("notify").at(-1).message, /No other plan was selected/);
+	h.hooks.select = async (_title, choices) => {
+		if (choices.includes("Chat proposal: reply before intent error")) {
+			assert.ok(choices.includes("Chat proposal: latest reply"));
+			return "Chat proposal: reply before intent error";
+		}
+		return choices.find(label => label.includes("Refine"));
+	};
+	h.hooks.editor = async () => "Use one helper.";
+	await h.manual();
+	assert.match(h.read("select").at(-1).title, /original design/);
+	assert.equal(h.phase().mode.mode, "planning");
+	const followUp = h.read("follow-up").at(-1).content;
+	assert.match(followUp, /Use one helper/);
+	assert.doesNotMatch(JSON.stringify([h.read("entry"), followUp]), /original design/);
+	await h.start({ prompt: followUp });
+	const projected = (await h.emit("context", { messages: [] })).messages;
+	assert.equal(projected.length, 1);
+	assert.match(projected[0].content, /Selected proposal to refine.*\n```\nImplement the original design\./);
+	assert.doesNotMatch(projected[0].content, /happy to explain/);
+	await h.settled();
+	assert.deepEqual((await h.emit("context", { messages: [] })).messages, []);
+});
+
+scenario("chat: a classifier error with a pending saved review does not open a modal at agent_end", async h => {
+	await h.command(plan);
+	h.hooks.classify = async () => ({ ...reviewIntent, intent: "advisory", errorCode: "request_failed" });
+	await h.emit("input", input("What would you change?"));
+	await h.start({ prompt: "What would you change?" });
+	await h.emit("agent_end");
+	assert.equal(h.read("select").length, 0);
+	h.choose("Stay");
+	await h.manual(plan);
+	assert.match(h.read("select").at(-1).title, /docs\/plan\/task\/README.md/);
+});
+
+for (const [kind, proposal, notice] of [
+	["oversized", "한".repeat(8193), /too large.*shorter proposal/],
+	["unsafe C0", "Do it.\u001b[31m", /unsafe control/],
+	["unsafe C1", "Do it.\u009b31m", /unsafe control/],
+	["unresolved", queue, /unresolved decisions/],
+	["malformed", "## Verification\n```sh\npnpm test", /malformed Verification/],
+] as const) {
+	scenario(`chat: ${kind} proposal fails closed before review`, async h => {
+		h.fileFree();
+		await h.command();
+		h.active().push(chatEntry(proposal));
+		await h.manual();
+		assert.match(h.read("notify").at(-1).message, notice);
+		assert.equal(h.read("select").length, 0);
+		assert.equal(h.phase().mode.mode, "planning");
+	});
+}
+
+for (const choice of ["Stay", "Refine", "Cancel"]) {
+	scenario(`chat: ${choice} never approves execution`, async h => {
+		h.fileFree();
+		await h.command();
+		h.active().push(chatEntry("Update the error copy."));
+		h.chooseChat(choice);
+		h.hooks.editor = async () => "Keep it short.";
+		await h.manual();
+		assert.equal(h.phase().mode.mode, "planning");
+		assert.equal(h.read("entry").some(e => e.customType === "plan-mode-execute"), false);
+		assert.equal(h.read("follow-up").length, choice === "Refine" ? 1 : 0);
+		if (choice === "Refine") {
+			assert.match(h.read("follow-up")[0].content, /Refine the chat proposal.*\n\n.*Keep it short/s);
+			assert.doesNotMatch(h.read("follow-up")[0].content, /README|durable|markdown/i);
+		}
+	});
+}
+
+scenario("chat: TUI overlay renders the last line, literal links and all four actions", async h => {
+	initTheme("dark", false);
+	h.fileFree();
+	await h.command();
+	h.ctx.mode = "tui";
+	h.active().push(chatEntry("First [link](https://example.invalid/full-target)\n" + "Uncut proposal line\n".repeat(60) + "Final proposal line."));
+	h.hooks.custom = async factory => {
+		let result: string | undefined;
+		const component = factory({}, h.ctx.ui.theme, {}, (choice: string) => { result = choice; });
+		const top = stripVTControlCharacters(component.render(110).join("\n"));
+		assert.match(top, /https:\/\/example\.invalid\/full-target/);
+		assert.doesNotMatch(top, /0 steps/);
+		for (const label of ["Execute (e)", "Stay in plan (s)", "Refine (r)", "Cancel (c/Esc)"]) assert.ok(top.includes(label));
+		component.handleInput("\x1b[F");
+		assert.match(stripVTControlCharacters(component.render(110).join("\n")), /Final proposal line/);
+		component.handleInput("s");
+		return result;
+	};
+	await h.manual();
+	assert.equal(h.read("custom").length, 1);
+	assert.equal(h.read("select").length, 0);
+	assert.equal(h.read("follow-up").length, 0);
+});
+
+scenario("chat: native custom failure pages before actions and rejects unseen Execute", async h => {
+	h.fileFree();
+	await h.command();
+	h.ctx.mode = "tui";
+	h.active().push(chatEntry("Proposed change\n".repeat(50)));
+	h.hooks.custom = async () => { throw new Error("No overlay"); };
+	h.hooks.select = async (_title, choices) => {
+		assert.equal(choices.includes("Read more"), true);
+		assert.equal(choices.some(choice => choice.includes("Execute")), false);
+		return "1. Execute";
+	};
+	await h.manual();
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.read("follow-up").length, 0);
+});
+
+for (const race of ["mutation", "branch", "input", "persist", "before dispatch", "input before dispatch"] as const) {
+	scenario(`chat: ${race} cannot dispatch a stale or uncheckpointed approval`, async h => {
+		h.fileFree();
+		await h.command();
+		const entry = chatEntry("Update diagnostics.");
+		h.active().push(entry);
+		h.hooks.select = async (_title, choices) => {
+			if (race === "mutation") entry.message.content[0]!.text += " Changed!";
+			if (race === "branch") await h.fork("new", []);
+			if (race === "input") await h.emit("input", input("New user request"));
+			return choices.find(label => label.includes("Execute"));
+		};
+		h.hooks.append = (_type, value) => {
+			if (value.mode?.mode !== "executing") return;
+			if (race === "persist") throw new Error("checkpoint failed");
+			if (race === "before dispatch") entry.message.content[0]!.text += " Changed after checkpoint!";
+		};
+		await h.manual();
+		if (race === "input before dispatch") await h.emit("input", input("New user request"));
+		await tick(10);
+		assert.equal(h.read("follow-up").length, 0);
+		if (race === "mutation" || race.includes("before dispatch")) assert.match(h.read("notify").at(-1).message, /changed during review/);
+		if (race !== "branch") assert.equal(h.phase().mode.mode, "planning");
+	});
+}
+
+scenario("chat: explicit checks, privacy, verified restore and corrupt/headless recovery", async h => {
+	h.fileFree();
+	h.flags.set("dd-context-debug", true);
+	await h.command();
+	const entry = chatEntry(`## Plan:\n1. Implement ${canary}\n${checks}`);
+	h.active().push(entry);
+	h.chooseChat("Execute");
+	await h.manual();
+	await tick(0);
+	assert.equal(h.phase().executionEvidence.requiredCheckCount, 2);
+	assert.deepEqual(h.phase().execution.todos, [{ step: 1, text: "", completed: false }]);
+	for (const surface of [h.read("entry"), h.read("status"), h.read("follow-up"), h.metrics()]) assert.doesNotMatch(JSON.stringify(surface), new RegExp(canary));
+	const checkpoint = structuredClone(h.active());
+	for (const event of ["session_tree", "session_start"]) {
+		await h.fork(event, structuredClone(checkpoint), event);
+		assert.equal(h.phase().mode.mode, "executing");
+		assert.match((await h.emit("context", { messages: [] })).messages[0].content, new RegExp(canary));
+	}
+	for (const drift of ["missing", "compacted", "digest", "marker", "contract", "dual target", "pathless", "todo text"]) {
+		const entries = structuredClone(checkpoint);
+		const source = entries.find(row => row.id === "reply");
+		const marker = entries.find(row => row.customType === "plan-mode-execute");
+		const evidence = entries.at(-1).data.executionEvidence;
+		if (drift === "missing") entries.splice(entries.indexOf(source), 1);
+		if (drift === "compacted") entries.push({ type: "compaction", id: "compaction", firstKeptEntryId: "compaction" });
+		if (drift === "digest") source.message.content[0].text += " Changed!";
+		if (drift === "marker") marker.data.sourceDigest = "f".repeat(64);
+		if (drift === "contract") evidence.contractHash = "1".repeat(64);
+		if (drift === "dual target") evidence.planPath = plan;
+		if (drift === "pathless") {
+			delete evidence.chatProposal;
+			delete marker.data.sourceKind;
+			delete marker.data.sourceEntryId;
+			delete marker.data.sourceDigest;
+			evidence.requiredCheckCount = 0;
+			evidence.contractHash = (await import("../extensions/plan-mode/execution-evidence.ts")).EMPTY_CONTRACT_HASH;
+			entries.at(-1).data.execution.todos = [];
+		}
+		if (drift === "todo text") entries.at(-1).data.execution.todos[0].text = canary;
+		await h.fork(drift, entries, "session_start");
+		assert.equal(h.phase().mode.mode, "planning", drift);
+		assert.equal(h.phase().executionEvidence.attemptId, "recovery", drift);
+		assert.equal(h.phase().executionEvidence.chatProposal, undefined, drift);
+		assert.equal(h.read("follow-up").length, 1, drift);
+	}
+	h.ctx.hasUI = true;
+	await h.fork("verify", checkpoint);
+	await h.start();
+	await h.edit();
+	await h.turn("[DONE:1]");
+	await h.tool({ toolName: "bash", toolCallId: "test", isError: false, input: { command: "pnpm test" }, content: [], details: { exitCode: 0 } });
+	assert.equal((await h.before()).continue, true);
+	assert.deepEqual(h.phase().executionEvidence.passedRequiredRevisions, { V1: 1 });
+	await h.tool({ toolName: "bash", toolCallId: "status", isError: false, input: { command: "git status --short" }, content: [], details: { exitCode: 0 } });
+	await h.before();
+	await h.settled();
+	assert.equal(h.phase().mode.mode, "off");
+});
+
+scenario("chat: branch restore clears the volatile classifier-error bookmark", async h => {
+	h.fileFree();
+	await h.command();
+	h.active().push(chatEntry("Original proposal", "original"));
+	h.hooks.classify = async () => ({ ...chatIntent, intent: "advisory", errorCode: "request_failed" });
+	await h.emit("input", input("go ahead"));
+	h.active().push(chatEntry("New branch proposal", "new"));
+	await h.fork("new branch", [...h.active()]);
+	h.chooseChat("Stay");
+	await h.manual();
+	assert.equal(h.read("select").length, 1);
+	assert.match(h.read("select")[0].title, /New branch proposal/);
+});
+
+scenario("chat: ineligible latest assistant never auto-reviews an older reply", async h => {
+	h.fileFree();
+	await h.command();
+	const older = chatEntry("Older proposal", "older");
+	const toolOnly = chatEntry("unused", "tool-only");
+	toolOnly.message.content = [{ type: "toolCall", text: "" }];
+	for (const latest of [
+		...["aborted", "error", "length", "toolUse"].map(stop => chatEntry("Incomplete", stop, stop)),
+		chatEntry(" \n ", "empty"), chatEntry("No stable id", ""), toolOnly,
+	]) {
+		await h.fork("latest", [h.active().find(e => e.customType === "plan-mode"), older, latest]);
+		h.hooks.classify = async () => assert.fail("no reviewable source");
+		assert.deepEqual(await h.emit("input", input("go ahead")), { action: "continue" });
+		await h.manual();
+		assert.match(h.read("notify").at(-1).message, /Request a plan or proposal/);
+		assert.equal(h.read("select").length, 0);
+	}
+});
+
+scenario("chat: saved-only classification never reads summarized assistant text", async h => {
+	await h.command(plan);
+	const start = h.phase();
+	const keep = { type: "message", id: "kept", message: { role: "user", content: "Useful current input" } };
+	const branch = [journal("plan-mode", start), chatEntry(canary, "summarized"), keep,
+		{ type: "compaction", id: "compact", firstKeptEntryId: "kept" }];
+	await h.fork("compacted", branch);
+	let hits = 0;
+	h.hooks.classify = async (_ctx, payload) => {
+		assert.equal(payload.hasChatProposal, false);
+		assert.equal(payload.lastAssistantTurn, hits++ === 0 ? undefined : "Current saved-plan discussion.");
+		return { ...reviewIntent, intent: "advisory" };
+	};
+	await h.emit("input", input("Question"));
+	h.active().push(chatEntry("Current saved-plan discussion.", ""));
+	await h.emit("input", input("Another question"));
+	assert.equal(hits, 2);
+	assert.equal(h.read("select").length, 0);
+});
+
+for (const [event, mode] of [["session_start", "print"], ["session_tree", "rpc"]] as const) {
+	scenario(`chat: headless ${event} retains only valid debt lineage for exact re-approval`, async h => {
+		h.fileFree();
+		await h.command();
+		h.active().push(chatEntry("Implement the scoped change.", "approved"));
+		h.chooseChat("Execute");
+		await h.manual();
+		await tick(0);
+		await h.edit();
+		const identity = h.phase().executionEvidence.chatProposal;
+		const checkpoint = structuredClone(h.active());
+		h.ctx.hasUI = false;
+		h.ctx.mode = mode;
+		await h.fork("headless", checkpoint, event);
+		assert.equal(h.phase().mode.mode, "planning");
+		assert.deepEqual(h.phase().executionEvidence.chatProposal, identity);
+		assert.equal(h.phase().executionEvidence.attemptId, "recovery");
+		assert.equal(h.phase().executionEvidence.editRevision, 0);
+		assert.equal(h.phase().executionEvidence.unverifiedDebt, true);
+		assert.equal(h.phase().executionEvidence.hasObservedExecutionTurn, false);
+		assert.deepEqual(h.phase().execution.todos, []);
+		assert.equal(h.read("follow-up").length, 1);
+		assert.equal(h.read("send").length, mode === "print" ? 0 : 1);
+		const recovered = structuredClone(h.active());
+		const forged = structuredClone(recovered);
+		forged.at(-1).data.mode.mode = "executing";
+		h.ctx.hasUI = true;
+		h.ctx.mode = "rpc";
+		await h.fork("recovery is not authority", forged);
+		assert.equal(h.phase().mode.mode, "planning");
+		assert.equal(h.phase().executionEvidence.chatProposal, undefined);
+
+		for (const same of [true, false]) {
+			h.ctx.hasUI = true;
+			h.ctx.mode = "rpc";
+			await h.fork("interactive", structuredClone(recovered));
+			assert.match(h.status(), /plan/);
+			assert.equal((await h.emit("tool_call", { toolName: "write", input: { path: "src/bypass.ts" } })).block, true);
+			assert.deepEqual((await h.emit("context", { messages: [] })).messages, []);
+			if (!same) h.active().push(chatEntry("Implement the scoped change.", "different-entry"));
+			h.chooseChat("Execute");
+			await h.manual();
+			assert.equal(h.phase().mode.mode, "executing");
+			assert.equal(h.phase().executionEvidence.unverifiedDebt, same ? true : undefined);
+			await tick(0);
+		}
+	});
+}
+
+for (const trigger of ["session_compact", "tool_call", "user_bash"] as const) {
+	scenario(`chat: ${trigger} blocks stale authority before another lifecycle hook`, async h => {
+		h.fileFree();
+		await h.command();
+		h.active().push(chatEntry("Implement the scoped change."));
+		h.chooseChat("Execute");
+		await h.manual();
+		await tick(0);
+		if (trigger === "session_compact") {
+			h.active().push({ type: "compaction", id: "retained", firstKeptEntryId: "reply" });
+			await h.emit("session_compact");
+			assert.equal(h.phase().mode.mode, "executing");
+		}
+		h.active().push({ type: "compaction", id: "compact", firstKeptEntryId: "compact" });
+		const result = await h.emit(trigger, { toolName: "write", toolCallId: "compacted", input: { path: "src/stale.ts" }, command: "example", cwd: h.cwd });
+		if (trigger === "tool_call") assert.equal(result.block, true);
+		if (trigger === "user_bash") assert.equal(result.result.exitCode, 1);
+		assert.equal(h.phase().mode.mode, "planning");
+		assert.equal(h.phase().executionEvidence.attemptId, "recovery");
+		assert.equal(h.phase().executionEvidence.chatProposal, undefined);
+		assert.match(h.read("notify").at(-1).message, /could not be restored/);
+	});
+}
+
+scenario("chat: manual review normalizes active saved paths and never substitutes for invalid paths", async h => {
+	await h.command();
+	h.active().push(chatEntry("Not the named plan."));
+	h.choose("Stay");
+	for (const path of [`@${plan}`, `./${plan}`]) {
+		await h.manual(path);
+		assert.match(h.read("select").at(-1).title, /docs\/plan\/task\/README.md/);
+	}
+	for (const path of ["@docs/plan/missing/README.md", "../docs/plan/task/README.md"]) {
+		await h.manual(path);
+		assert.match(h.read("notify").at(-1).message, /No other plan was selected/);
+	}
+	assert.equal(h.read("select").length, 2);
+});
+
+scenario("chat: non-executing restore strips chat todo prose before the next checkpoint", async h => {
+	h.fileFree();
+	await h.command();
+	h.active().push(chatEntry("## Plan:\n1. Update the copy."));
+	h.chooseChat("Execute");
+	await h.manual();
+	await tick(0);
+	await h.command("Revise the copy");
+	const entries = structuredClone(h.active());
+	entries.at(-1).data.execution.todos[0].text = canary;
+	await h.fork("planning with stale text", entries);
+	await h.start({ prompt: "Revise the copy" });
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.deepEqual(h.phase().execution.todos, [{ step: 1, text: "", completed: false }]);
+	assert.doesNotMatch(JSON.stringify(h.read("entry")), new RegExp(canary));
 });
 

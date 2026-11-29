@@ -85,6 +85,9 @@ it("F3: execution and review notices render safe, complete copy", () => {
 	assert.equal(formatExecutionNotice("no_progress", base).message, `Execution paused (no progress): remaining items unchanged. ${pauseGuidance}`);
 	assert.equal(formatExecutionNotice("budget_exhausted", { ...base, continuationCount: 10 }).message, `Execution paused (auto-continuation limit 10/10 reached). ${pauseGuidance}`);
 	const reviewReasons: Record<PlanReviewFailureReason, RegExp> = {
+		proposal_too_large: /shorter proposal or save/,
+		invalid_chat_proposal: /unsafe control characters/,
+		chat_requires_saved_plan: /decision wizard can record answers/,
 		invalid_path: /readable within the project plan root/, unreadable: /readable within the project plan root/,
 		malformed_verification: /malformed Verification section/,
 		changed_during_review: /Execution approval discarded/,
@@ -133,7 +136,8 @@ it("F5: planning, execution, and recovery prompts explain the verification contr
 		assert.doesNotMatch(prompt, /docs\/plan\//);
 		assert.match(prompt, /## Verification.*\$[A-Z_]+.*no literal secrets/i);
 		assert.match(prompt, /## Re-plan If/);
-		assert.match(prompt, /small tasks.*mandatory verification/i);
+		assert.match(prompt, /concrete (?:changes in chat|chat proposal)/i);
+		assert.match(prompt, /\/dd:review/);
 	}
 	assert.equal(buildPlanReplanHandoffBlock({ ...base, mode: "planning" }), undefined);
 	assert.equal(buildPlanReplanHandoffBlock(incomplete), undefined);

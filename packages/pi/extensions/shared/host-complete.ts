@@ -24,7 +24,13 @@ export async function hostComplete(ctx: ExtensionContext, request: HostCompletio
 	const response = await registry.streamSimple(model, {
 		systemPrompt: system.content,
 		messages: [{ role: "user", content: [{ type: "text", text: user.content }], timestamp: Date.now() }],
-	}, { signal: request.signal, maxTokens: request.maxTokens ?? 200, temperature: request.temperature ?? 0 }).result();
+	}, model.reasoning === true
+		? { signal: request.signal, maxTokens: Math.max(request.maxTokens ?? 200, 512) }
+		: { signal: request.signal, maxTokens: request.maxTokens ?? 200, temperature: request.temperature ?? 0 }).result();
 	if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error("Host model request failed.");
-	return response.content.map(part => part.type === "text" ? part.text : "").join("");
+	const text = response.content.map(part => part.type === "text" ? part.text : "").join("");
+	if (response.stopReason === "length" && !text.trim()) {
+		throw Object.assign(new Error("response_invalid"), { errorCode: "response_invalid" });
+	}
+	return text;
 }

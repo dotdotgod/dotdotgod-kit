@@ -1,69 +1,46 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
 import { PlanReviewComponent } from "../components/plan-mode-components.js";
-import { extractPlanVerificationContract, type ReviewSnapshotResult } from "../execution-evidence.ts";
-import {
-	buildPlanReviewDisplayMarkdown,
-	buildPlanReviewFallbackPrompt,
-	extractPlanEvidence,
-	buildPlanReviewFallbackOptions,
-	resolvePlanReviewFallbackChoice,
-	summarizeDiscussionQueue,
-	type PlanReviewChoice,
-} from "../plans.ts";
-import { extractTodoItems } from "../todos.ts";
-import { formatPlanReviewFailureNotice } from "../presentation.ts";
+import { PLAN_REVIEW_ACTIONS } from "../plan-review.ts";
+import { buildPlanReviewDisplayMarkdown, buildPlanReviewFallbackPrompt, buildPlanReviewFallbackOptions, resolvePlanReviewFallbackChoice, type PlanReviewChoice, type ReviewTarget } from "../plans.ts";
 import { promptForDecisionWizard } from "./decision-wizard.ts";
-import { resolveValidatedPlanPath } from "./plan-artifact.ts";
+import { selectWizardPage } from "./decision-wizard-pages.ts";
+import { savedReviewSources, type ReviewSnapshot } from "./review-snapshot.ts";
 
 export { canonicalPath } from "../policy/markdown.ts";
 export { validatePlanPath } from "./plan-artifact.ts";
-
-type ReviewSnapshot = Extract<ReviewSnapshotResult, { ok: true }>;
-const sources = new WeakMap<ReviewSnapshot, { bytes: Buffer; target: string }>();
-
-export function loadReviewSnapshot(cwd: string, candidate?: string): ReviewSnapshotResult {
-	const file = resolveValidatedPlanPath(cwd, candidate);
-	if (!file) return { ok: false, reason: "invalid_path" };
-	let bytes: Buffer;
-	try {
-		bytes = readFileSync(file.target);
-	} catch {
-		return { ok: false, reason: "unreadable" };
-	}
-	try {
-		const markdown = bytes.toString("utf8");
-		const verificationContract = extractPlanVerificationContract(markdown, cwd);
-		if (!verificationContract.ok) return { ok: false, reason: "malformed_verification" };
-		const evidence = extractPlanEvidence(markdown);
-		const snapshot: ReviewSnapshot = {
-			ok: true, planPath: file.planPath, markdown,
-			todos: extractTodoItems(markdown), discussionQueue: summarizeDiscussionQueue(markdown),
-			verificationContract, verificationCount: verificationContract.checks.length, evidence,
-		};
-		sources.set(snapshot, { bytes, target: file.target });
-		return snapshot;
-	} catch {
-		return { ok: false, reason: "unexpected_error" };
-	}
-}
+export { loadChatReviewSnapshot, loadReviewSnapshot } from "./review-snapshot.ts";
 
 export class ReviewGateController {
-	loadReviewSnapshot = loadReviewSnapshot;
+	async selectReviewTarget(ctx: ExtensionContext, targets: readonly ReviewTarget[], preErrorEntryId?: string): Promise<ReviewTarget | undefined> {
+		const offered = new Map(targets.map(target => [
+			target.kind === "saved" ? `Saved plan: ${target.planPath}`
+				: target.entryId === preErrorEntryId ? "Chat proposal: reply before intent error" : "Chat proposal: latest reply", target,
+		]));
+		const selected = await ctx.ui.select("Which target should be reviewed?", [...offered.keys(), "Cancel"]);
+		return selected === undefined ? undefined : offered.get(selected);
+	}
+
 	promptForDiscussionQueue(ctx: ExtensionContext, snapshot: ReviewSnapshot, isCurrent: () => boolean) {
+		if (!snapshot.planPath) return;
 		return promptForDecisionWizard(ctx, snapshot.planPath, isCurrent, {
-			bytes: sources.get(snapshot)!.bytes, queue: snapshot.discussionQueue,
+			bytes: savedReviewSources.get(snapshot)!.bytes, queue: snapshot.discussionQueue,
 		});
 	}
 
-	async promptForPlanReviewChoice(ctx: ExtensionContext, snapshot: ReviewSnapshot): Promise<PlanReviewChoice | undefined> {
+	async promptForPlanReviewChoice(ctx: ExtensionContext, snapshot: ReviewSnapshot, isCurrent: () => boolean): Promise<PlanReviewChoice | undefined> {
 		if (!ctx.hasUI) return "cancel";
-		const { planPath, todos, verificationCount, evidence } = snapshot;
+		const { planPath, todos, verificationCount, evidence, chatProposal } = snapshot;
 		if (snapshot.discussionQueue.blocksExecutionReview) {
 			ctx.ui.notify("Unanswered decisions remain. Review the plan's decision wizard before execution.", "warning");
 			return "cancel";
 		}
 		const fallback = async () => {
+			if (chatProposal) {
+				const actions = PLAN_REVIEW_ACTIONS.filter(action => action.choice !== "cancel");
+				const choice = await selectWizardPage(ctx, `Full chat proposal preview\n\n${snapshot.markdown}`, actions, isCurrent, action => action.label);
+				return choice?.choice ?? "cancel";
+			}
+			if (!planPath) return "cancel";
 			const options = buildPlanReviewFallbackOptions(todos.length);
 			const selected = await ctx.ui.select(buildPlanReviewFallbackPrompt(planPath, todos.length, verificationCount, evidence), options.map(option => option.label));
 			return resolvePlanReviewFallbackChoice(selected, options);
@@ -73,11 +50,11 @@ export class ReviewGateController {
 		if (mode !== undefined && mode !== "tui") choice = await fallback();
 		else {
 			const markdown = buildPlanReviewDisplayMarkdown({
-				planPath, todoCount: todos.length, verificationCount, evidence, review: { source: "file", markdown: snapshot.markdown },
+				planPath, todoCount: todos.length, verificationCount, evidence, review: { source: chatProposal ? "chat" : "file", markdown: snapshot.markdown },
 			});
 			try {
 				choice = await ctx.ui.custom<PlanReviewChoice | undefined>(
-					(_tui, theme, _keybindings, done) => new PlanReviewComponent(markdown, todos.length, theme, done, verificationCount, { evidence }),
+					(_tui, theme, _keybindings, done) => new PlanReviewComponent(markdown, todos.length, theme, done, verificationCount, { evidence, omitEmptySteps: !!chatProposal }),
 					{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", margin: 0, anchor: "center" } },
 				);
 			} catch {
@@ -85,14 +62,6 @@ export class ReviewGateController {
 				choice = await fallback();
 			}
 		}
-		if (choice !== "execute") return choice;
-		const source = sources.get(snapshot);
-		const fresh = resolveValidatedPlanPath(ctx.cwd, planPath);
-		try {
-			if (fresh && source?.target === fresh.target && source.bytes.equals(readFileSync(fresh.target))) return choice;
-		} catch { /* A missing or unreadable plan invalidates approval. */ }
-		const notice = formatPlanReviewFailureNotice("changed_during_review");
-		ctx.ui.notify(notice.message, notice.level);
-		return "cancel";
+		return choice;
 	}
 }

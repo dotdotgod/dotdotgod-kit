@@ -1,13 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { PlanExecutionTargetHint } from "../execution-intent.ts";
 import { canonicalPath } from "../policy/markdown.ts";
 import { PLAN_DIRECTORY, isActivePlanPath, isActivePlanMarkdownPath } from "../runtime/paths.ts";
-import {
-	bindPlanExecutionTarget,
-	getCurrentPlanReadmePath,
-	type PlanExecutionTargetResolution,
-} from "../plans.ts";
+import { getCurrentPlanReadmePath } from "../plans.ts";
 
 function strictlyInside(root: string, path: string): boolean {
 	const rel = relative(root, path);
@@ -124,15 +119,6 @@ export class PlanArtifactController {
 		this.setActivePlan(planPath, preserveApproved);
 		this.suppressChoiceForInlineRequest = false;
 		return planPath;
-	}
-
-	bindExecutionTarget(cwd: string, intentTarget: PlanExecutionTargetHint): PlanExecutionTargetResolution {
-		return bindPlanExecutionTarget({
-			intentTarget,
-			currentPlanPath: this.currentPlanPath,
-			pendingPlanChoicePath: this.pendingReviewPath,
-			activePlanPaths: this.listActivePlanReadmes(cwd),
-		});
 	}
 
 	snapshot(): PlanArtifactSnapshot {
