@@ -18,11 +18,8 @@ import {
 	buildPlanExecutionHandoff,
 	buildPlanReviewDisplayMarkdown,
 	buildPlanReviewMarkdown,
-	buildPlanReviewRefinePrompt,
 	buildPlanReviewTitle,
 	buildPlanModeRequestFraming,
-	buildPlanReviewFallbackOptions,
-	resolvePlanReviewFallbackChoice,
 	buildPlanModeContextPrompt,
 	extractTodoItems,
 	extractDiscussionQueueItems,
@@ -40,7 +37,6 @@ import {
 	hasLikelyFuzzyReferences,
 	normalizeImpactPath,
 	normalizePlanCommandRequest,
-	mapPlanReviewFallbackChoice,
 	parsePlanModeExtraTools,
 	planModeFollowUpDeliveryOptions,
 	isAutoAllowedDotdotgodPlanModeCommand,
@@ -50,7 +46,6 @@ import {
 	resolvePlanModeTools,
 	selectPlanImpactPaths,
 	shouldAllowPlanModeBashCommand,
-	shouldPromptForPlanChoice,
 	summarizeDiscussionQueue,
 	shouldTrackImpactPath,
 	shouldShapePlanningContextOnAgentStart,
@@ -177,7 +172,7 @@ describe("plan-mode domain controllers", () => {
 
 		const artifact = new PlanArtifactController();
 		const execution = new ExecutionProgressController();
-		const planPath = artifact.loadExistingPlanPath(root, "docs/plan/existing-task");
+		const planPath = artifact.loadExistingPlanPath(root, "docs/plan/existing-task/README.md");
 
 		assert.equal(planPath, "docs/plan/existing-task/README.md");
 		assert.equal(artifact.currentPlanPath, planPath);
@@ -448,19 +443,6 @@ describe("plan-mode review helpers", () => {
 		assert.doesNotMatch(display + fallback, /blocking|Execute disabled/i);
 	});
 
-	it("maps fallback selector labels to review choices", () => {
-		assert.equal(mapPlanReviewFallbackChoice("Execute the plan (track progress)"), "execute");
-		assert.equal(mapPlanReviewFallbackChoice("Execute the plan"), "execute");
-		assert.equal(mapPlanReviewFallbackChoice("Stay in plan mode"), "stay");
-		assert.equal(mapPlanReviewFallbackChoice("Refine the plan"), "refine");
-		assert.equal(mapPlanReviewFallbackChoice(undefined), "cancel");
-		assert.equal(mapPlanReviewFallbackChoice("Unexpected"), "cancel");
-		const offered = buildPlanReviewFallbackOptions(1);
-		assert.equal(resolvePlanReviewFallbackChoice(offered[0]?.label, offered), "execute");
-		assert.equal(resolvePlanReviewFallbackChoice("Execute the plan", offered), "cancel");
-		assert.equal(resolvePlanReviewFallbackChoice("Execute the plan (track progress) please", offered), "cancel");
-	});
-
 	it("sizes review body lines from terminal rows with a minimum viewport", () => {
 		assert.equal(getPlanReviewVisibleBodyLines(60), 53);
 		assert.equal(getPlanReviewVisibleBodyLines(30), 23);
@@ -497,20 +479,11 @@ describe("plan-mode review helpers", () => {
 
 	it("maps cursor-selectable review actions and wraps selection", () => {
 		assert.equal(getPlanReviewActionChoice(0), "execute");
-		assert.equal(getPlanReviewActionChoice(1), "stay");
-		assert.equal(getPlanReviewActionChoice(2), "refine");
-		assert.equal(getPlanReviewActionChoice(3), "cancel");
+		assert.equal(getPlanReviewActionChoice(1), "keep-chatting");
 		for (const direction of [-1, 1] as const) {
-			let index = 0;
-			const expected = direction === 1 ? ["stay", "refine", "cancel", "execute"] : ["cancel", "refine", "stay", "execute"];
-			for (let step = 0; step < 12; step += 1) {
-				index = getNextPlanReviewActionIndex(index, direction);
-				assert.equal(getPlanReviewActionChoice(index), expected[step % expected.length]);
-			}
+			assert.equal(getNextPlanReviewActionIndex(0, direction), 1);
+			assert.equal(getNextPlanReviewActionIndex(1, direction), 0);
 		}
-		assert.equal(getNextPlanReviewActionIndex(0, 1), 1);
-		assert.equal(getNextPlanReviewActionIndex(3, 1), 0);
-		assert.equal(getNextPlanReviewActionIndex(0, -1), 3);
 	});
 });
 
@@ -574,20 +547,6 @@ describe("plan-mode discussion queue helpers", () => {
 	});
 });
 
-describe("plan-mode review refinement helpers", () => {
-	it("wraps saved-plan review refinement feedback with plan context", () => {
-		const prompt = buildPlanReviewRefinePrompt({
-			planPath: "docs/plan/example/README.md",
-			context: "Extracted execution steps: 1. Update tests",
-			userFeedback: "Split verification into its own step.",
-		});
-		assert.match(prompt, /Refine docs\/plan\/example\/README\.md before execution/);
-		assert.match(prompt, /Current plan context/);
-		assert.match(prompt, /Split verification into its own step/);
-		assert.match(prompt, /keep Plan Mode active until execution approval/);
-	});
-});
-
 describe("plan-mode execution handoff", () => {
 	it("builds a user-message handoff with a resume marker", () => {
 		const handoff = buildPlanExecutionHandoff([
@@ -617,7 +576,7 @@ describe("plan-mode execution handoff", () => {
 		assert.equal(executed.shouldExecute, true);
 		assert.equal(executed.handoff?.message, "Execute the plan in docs/plan/example-task/README.md. Start with: Run implementation");
 
-		for (const choice of ["stay", "refine", "cancel", undefined] as const) {
+		for (const choice of ["keep-chatting", undefined] as const) {
 			const decision = buildPlanExecutionDecision(choice, todos, "docs/plan/example-task/README.md");
 			assert.equal(decision.shouldExecute, false, choice);
 			assert.equal(decision.handoff, undefined, choice);
@@ -793,7 +752,7 @@ describe("plan-mode context reminders", () => {
 		assert.match(compactPrompt, /Compact reminder/);
 		assert.match(compactPrompt, /Keep source, code, and config unchanged/);
 		assert.doesNotMatch(compactPrompt, /checkpoint files/);
-		assert.ok(compactPrompt.length < fullPrompt.length / 2);
+		assert.ok(compactPrompt.length < fullPrompt.length * 0.6);
 		for (const prompt of [fullPrompt, compactPrompt]) {
 			assert.match(prompt, /## Evidence only if.*no N\/A stub/);
 			assert.match(prompt, /E1 \[Confirmed\].*source:.*affects:/);
@@ -881,29 +840,6 @@ describe("plan-mode context shaping trigger", () => {
 		assert.equal(shouldShapePlanningContextOnAgentStart({ mode: "reviewing", planningContextShapePending: true }), false);
 		assert.equal(shouldShapePlanningContextOnAgentStart({ mode: "planning", planningContextShapePending: false }), false);
 	});
-});
-
-describe("plan-mode plan choice trigger", () => {
-	it("asks after every active plan file create or update", () => {
-		assert.equal(shouldPromptForPlanChoice({ mode: "planning", hasUI: true, pendingPlanChoicePath: "docs/plan/task/README.md" }), true);
-		assert.equal(shouldPromptForPlanChoice({ mode: "planning", hasUI: true }), false);
-		assert.equal(shouldPromptForPlanChoice({ mode: "executing", hasUI: true, pendingPlanChoicePath: "docs/plan/task/README.md" }), false);
-		assert.equal(shouldPromptForPlanChoice({ mode: "reviewing", hasUI: true, pendingPlanChoicePath: "docs/plan/task/README.md" }), false);
-		assert.equal(shouldPromptForPlanChoice({ mode: "planning", hasUI: false, pendingPlanChoicePath: "docs/plan/task/README.md" }), false);
-	});
-
-	it("suppresses the chooser for inline planning follow-up turns", () => {
-		assert.equal(
-			shouldPromptForPlanChoice({
-				mode: "planning",
-				hasUI: true,
-				pendingPlanChoicePath: "docs/plan/task/README.md",
-				suppressPlanChoice: true,
-			}),
-			false,
-		);
-	});
-
 });
 
 describe("plan-mode todo extraction", () => {

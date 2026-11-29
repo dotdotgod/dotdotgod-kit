@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveChatProposal, type ChatProposalIdentity } from "../chat-proposal.ts";
 import { extractPlanVerificationContract, type ReviewSnapshotResult } from "../execution-evidence.ts";
@@ -8,6 +9,22 @@ import { resolveValidatedPlanPath } from "./plan-artifact.ts";
 
 export type ReviewSnapshot = Extract<ReviewSnapshotResult, { ok: true }>;
 export const savedReviewSources = new WeakMap<ReviewSnapshot, { bytes: Buffer; target: string }>();
+
+export type ReviewIdentity = ({ kind: "chat" } & ChatProposalIdentity)
+	| { kind: "saved"; planPath: string; target: string; digest: string };
+
+export function captureReviewIdentity(snapshot: ReviewSnapshot): ReviewIdentity {
+	if (snapshot.chatProposal) return { kind: "chat", ...snapshot.chatProposal };
+	const { target, bytes } = savedReviewSources.get(snapshot)!;
+	return { kind: "saved", planPath: snapshot.planPath!, target, digest: createHash("sha256").update(bytes).digest("hex") };
+}
+
+export function matchesReviewIdentity(snapshot: ReviewSnapshot, identity: ReviewIdentity): boolean {
+	const actual = captureReviewIdentity(snapshot);
+	return actual.kind === "saved" && identity.kind === "saved"
+		? actual.planPath === identity.planPath && actual.target === identity.target && actual.digest === identity.digest
+		: actual.kind === "chat" && identity.kind === "chat" && actual.entryId === identity.entryId && actual.digest === identity.digest;
+}
 
 export function loadReviewSnapshot(cwd: string, candidate?: string): ReviewSnapshotResult {
 	const file = resolveValidatedPlanPath(cwd, candidate);

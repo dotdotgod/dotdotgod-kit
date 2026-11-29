@@ -11,8 +11,7 @@ This README is a navigation and authoring guide. Detailed behavior contracts liv
 - `pi --dd-plan`: start Pi with dotdotgod Plan Mode enabled. The extension does not register the generic `--plan` flag.
 - `/dd:plan`: toggle plan mode when no request text is provided.
 - `/dd:plan <request>`: enable Plan Mode if needed and send `<request>` as the first or next planning request without toggling Plan Mode off.
-- `/dd:plan <path>`: when `<path>` resolves to `docs/plan/<task>/README.md` or `docs/plan/<task>`, load the existing plan for review. If another attempt was approved, selecting a candidate does not replace the approved plan, progress, or debt until Execute commits.
-- `/dd:review [plan-path]`: review an exact active README or choose from saved plans and eligible chat proposals while idle. Only the Execute action approves implementation.
+- `/dd:plan <saved-README-path>`: present the exact active README for review immediately when idle. If another attempt was approved, selecting a candidate does not replace the approved plan, progress, or debt until Execute commits.
 - `/impact-check`: request shared MCP impact review of pending and git-changed source/config paths, in batches of at most twenty. Pending is advisory, not an execution gate.
 - `mcp__dotdotgod_context__project_impact`: shared MCP tool for changed-file impact review; no native impact/status wrapper is registered.
 - `Ctrl+Alt+P`: toggle plan mode.
@@ -33,7 +32,7 @@ Pi has no built-in plan mode; this package provides the workflow as an extension
 
 The first planning turn uses full instructions and refreshes advisory impact and references without auto-validation; later turns use a compact reminder. Pi owns compaction. Independent scheduling keeps a pending `project_memory_load` tool available. A non-empty focus uses a query plus depth-three map; empty focus uses a depth-five map. Before presenting a saved plan, investigate verifiable facts in the code, docs, callers, and impact review. Reserve the Discussion Queue for product, UX, or policy decisions the user owns.
 
-Advisory prose or “run tests” alone is not execution intent. For a valid saved plan, unresolved or new questions reopen the wizard until resolved. Selecting another plan only makes it a candidate if a prior attempt is approved. Discussion, Refine, and Execute use explicit follow-up delivery; Refine queues the plan path, extracted steps, and feedback. `dotdotgod validate` checks docs, not code or feature behavior.
+A finished plan or chat proposal can be [presented without a command](WORKFLOW.md#plan-review-choice). Ask in ordinary chat to revisit the last offer, even after an advisory reply. Recognized review intent can reopen it directly; otherwise the planning assistant can re-present it without the intent classifier. Advisory prose or “run tests” alone does not open review. For a valid saved plan, unresolved or new questions reopen the wizard until resolved. Selecting another plan only makes it a candidate if a prior attempt is approved. Confirmed decision answers and Execute use explicit follow-up delivery. Keep chatting or dismissing final review does not send a turn. `dotdotgod validate` checks docs, not code or feature behavior.
 
 ## Plan File Shape
 

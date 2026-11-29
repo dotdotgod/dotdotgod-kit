@@ -130,14 +130,15 @@ it("F4: continuation distinguishes strike-eligible failures, inherited debt, and
 it("F5: planning, execution, and recovery prompts explain the verification contract", () => {
 	const full = buildPlanModeContextPrompt(false, undefined, "project-memory");
 	const compact = buildPlanModeContextPrompt(true, undefined, "project-memory");
-	assert.ok(compact.length < full.length / 2);
+	assert.ok(compact.length < full.length * 0.6);
 	for (const prompt of [full, compact]) {
 		assert.match(prompt, /project-memory\/plan\/<task-slug>\/README\.md/);
 		assert.doesNotMatch(prompt, /docs\/plan\//);
 		assert.match(prompt, /## Verification.*\$[A-Z_]+.*no literal secrets/i);
 		assert.match(prompt, /## Re-plan If/);
 		assert.match(prompt, /concrete (?:changes in chat|chat proposal)/i);
-		assert.match(prompt, /\/dd:review/);
+		assert.match(prompt, /present_plan.*source saved.*source chat.*source previous.*Execute approves; Keep chatting/);
+		assert.doesNotMatch(prompt, /\/dd:review/);
 	}
 	assert.equal(buildPlanReplanHandoffBlock({ ...base, mode: "planning" }), undefined);
 	assert.equal(buildPlanReplanHandoffBlock(incomplete), undefined);
@@ -191,7 +192,7 @@ it("F6: review counts match across preview, RPC select, and clamped terminal wid
 	assert.equal(buildPlanReviewTitle(planPath, 1), buildPlanReviewTitle(planPath, 1, 0));
 });
 
-it("F7: advisory evidence fits narrow review widths with all four actions", () => {
+it("F7: advisory evidence fits narrow review widths with both final actions", () => {
 	initTheme("dark");
 	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 	const body = "## Evidence\n- E1 [Unverified] Caller scope | gap: inspect callers | affects: step 1";
@@ -207,16 +208,15 @@ it("F7: advisory evidence fits narrow review widths with all four actions", () =
 		assert.match(lines.join("\n"), /Evidence Summary/);
 		assert.match(stripVTControlCharacters(lines.join(" ")).replace(/\s+/g, " "), /gap: inspect callers \(affects: step 1\)/);
 		assert.doesNotMatch(lines.join("\n"), /Execute disabled|blocking/i);
-		for (const action of ["Execute", "Stay", "Refine", "Cancel"]) assert.ok(lines.at(-2)?.includes(action));
+		assert.match(lines.at(-2)!, /Execute.*Keep chatting/);
+		assert.doesNotMatch(lines.at(-2)!, /Stay|Refine|Cancel/);
 		if (safeWidth >= 75) {
 			assert.match(lines[0]!, /1 step · 1 check · 1 evidence \(1 unverified\)/);
-			assert.match(lines.at(-1)!, /e\/s\/r\/c shortcuts/);
+			assert.match(lines.at(-1)!, /Esc dismiss/);
 		}
 	}
 	assert.match(fallback, /1 step, 1 check, 1 evidence \(1 unverified\)/);
 	assert.match(fallback, /gap: inspect callers \(affects: step 1\)/);
-	for (const key of ["e", "E"]) component.handleInput(key);
-	assert.deepEqual(choices, ["execute", "execute"]);
-	for (const key of ["\r", "\t", "\r", "\t", "\r", "\t", "\r", "r", "s", "c"]) component.handleInput(key);
-	assert.deepEqual(choices, ["execute", "execute", "execute", "stay", "refine", "cancel", "refine", "stay", "cancel"]);
+	for (const key of ["e", "E", "\r", "\t", "\r", "\t", "\r", "r", "s", "c", "k", "K", "\x1b"]) component.handleInput(key);
+	assert.deepEqual(choices, ["execute", "execute", "execute", "keep-chatting", "execute", "keep-chatting", "keep-chatting", undefined]);
 });

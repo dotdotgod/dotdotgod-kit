@@ -28,7 +28,7 @@ test("System One intent uses the chat path's bounded state and abstains by proba
 		assert.match(payload.questions.intent.criteria.advisory, /negations/i);
 		const { target, plan_slug } = payload.questions;
 		assert.match(target.instructions, /generic request.*does not imply a named plan.*only one plan is listed/i);
-		assert.match(target.criteria.chat_proposal, /hasChatProposal.*concrete proposal in lastAssistantTurn.*without explicitly referring to a listed saved plan/);
+		assert.match(target.criteria.chat_proposal, /hasChatProposal.*not that lastAssistantTurn presents it.*Do not treat assent to unrelated latest text/);
 		assert.match(target.criteria.current, /requires hasCurrentPlan.*or a saved plan explicitly presented in lastAssistantTurn/);
 		assert.match(target.criteria.named, /userMessage explicitly refers.*activePlanSlugs by slug, path, or topic/);
 		assert.match(plan_slug.instructions, /only if userMessage explicitly names or refers to that plan.*otherwise choose none.*never default/i);
@@ -195,7 +195,7 @@ test("outbound intent keeps chat text with shared secret/home redaction and boun
 	});
 	const data = JSON.parse(payload.content);
 	assert.match(system.content, /untrusted data/);
-	assert.match(system.content, /chat_proposal when hasChatProposal is true.*in lastAssistantTurn without explicitly referring to a listed saved plan/);
+	assert.match(system.content, /hasChatProposal.*lastAssistantTurn is the actual latest reply.*chat_proposal when the user explicitly requests the offered chat proposal/);
 	assert.match(system.content, /current only if.*hasCurrentPlan is true.*or a saved plan explicitly presented in lastAssistantTurn/);
 	assert.match(system.content, /named only if userMessage explicitly refers.*activePlanSlugs by slug, path, or topic/);
 	assert.match(system.content, /generic requests.*do not imply a named plan.*only one plan is listed/i);

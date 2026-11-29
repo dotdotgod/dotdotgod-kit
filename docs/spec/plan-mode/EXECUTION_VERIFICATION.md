@@ -10,7 +10,7 @@ Under `## Re-plan If`, list concrete invalidating conditions. Use `[REPLAN: <rea
 
 ## Review and Approval
 
-One saved README read supplies preview, queue, steps and checks; unreadable or escaped paths never fall back to chat. Only Execute rechecks the canonical path and bytes, or the exact branch entry and SHA-256 of canonical chat text. Stale reviews or changed sources do not approve. Persist the marker and executing checkpoint before handoff; write failure keeps planning restricted. Only re-approval of the same path or chat entry/digest carries debt.
+One saved README read supplies preview, queue, steps and checks; unreadable or escaped paths never fall back to chat. [Reopening an offer](WORKFLOW.md#plan-review-choice) validates the same source again and starts a fresh review without carrying approval. Only a fresh Execute choice can approve: it rechecks the canonical path and bytes, or the exact branch entry and SHA-256 of canonical chat text. Stale reviews or changed sources do not approve. Persist the marker and executing checkpoint before handoff; write failure keeps planning restricted. Only re-approval of the same path or chat entry/digest carries debt.
 
 ## Observed Evidence
 
@@ -49,7 +49,7 @@ TUI/RPC use UI notifications. The three non-UI channels all require `!hasUI && m
 
 1. Settle stop/re-plan notices stage in `agent_before_settle` and flush once in `agent_settled`. A late abort suppresses a stop notice, not an already committed re-plan.
 2. Idle recovery emits after its restricted-planning checkpoint; ordinary `/tree` freshness warnings need no write.
-3. The pending-decision notice is emitted at `agent_end` for a pending review.
+3. A saved-plan review can report pending-decision status without opening a dialog or granting execution.
 
 Print mode sends none of these custom messages, preserving the final assistant message on stdout. The `context` hook always strips execution-status messages; planning instructions survive only in planning/reviewing. Execution prompts require the current `attemptId`; continuation prompts also require a positive current `activeRunId` matching their `runId`.
 

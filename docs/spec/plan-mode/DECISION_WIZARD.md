@@ -16,11 +16,11 @@ After the last question, an editable answer summary offers Confirm answers. The 
 
 Cancel discards the unsubmitted batch and returns to planning. Drafts are not persisted across sessions. Deferral, research, and plan revision are requested in planning rather than questionnaire shortcuts.
 
-The next review re-reads durable markdown. New or still-unresolved questions reopen the wizard; only a cleared queue proceeds to the separate execute/stay/refine/cancel UI described in [WORKFLOW.md](WORKFLOW.md).
+The next review re-reads durable markdown. New or still-unresolved questions reopen the wizard; only a cleared queue proceeds to the separate Execute / Keep chatting review described in [WORKFLOW.md](WORKFLOW.md).
 
 ## Fallback and Stale Results
 
-Explicit intent and `/dd:review` use decision-first ordering for saved plans. Chat with open decisions must be saved as a README so answers can be recorded. Chat execution review reuses the pager below. When custom UI is unavailable, sequential select/editor dialogs use the same immediate answer advancement and retain Back/Next, summary editing, and explicit batch confirmation; no first-item-only fallback remains. Without UI, Plan Mode stays in planning. At `agent_end` a pending review emits a `plan-decisions-pending` notice only when `!hasUI && mode !== "print"`; it does not trigger a turn.
+Every saved-plan [presentation or review request](WORKFLOW.md#plan-review-choice) uses decision-first ordering, including immediate presentation by exact path and reopening a previous offer. Chat with open decisions must be saved as a README so answers can be recorded. Chat execution review reuses the pager below. When custom UI is unavailable, sequential select/editor dialogs use the same immediate answer advancement and retain Back/Next, summary editing, and explicit batch confirmation; no first-item-only fallback remains. Without UI, Plan Mode stays in planning. A saved-plan review can emit a `plan-decisions-pending` status only when `!hasUI && mode !== "print"`; it does not trigger a turn.
 
 Fallback selectors paginate full question/context/option text and answer summaries before offering actions. Read more/Previous page traverses content; Continue unlocks bounded action pages with More actions/Previous actions and Read again. Confirm answers is available only after all summary content pages have been presented. Resizing restarts content review before accepting a choice. Native selector framing requires at least 40 columns and 18 rows; smaller terminals return to planning with a resize notice. RPC without terminal dimensions uses an 80×24 budget.
 

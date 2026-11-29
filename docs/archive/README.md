@@ -19,6 +19,8 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 
 ### Local Investigations
 
+- [Pi commandless execution](report/2026-11-29/pi-commandless-execution/README.md) — planning findings, Q1 A implementation and installed-host verification.
+
 - `report/2026-11-26/pi-plan-mode-execution-verification-loop/`: `/ddg-planning` (`PLANNING.md`) and implementation/verification closeout (`FINAL.md`) reports for Pi Plan Mode execution verification loop (`docs/archive/plan/pi-plan-mode-execution-verification-loop/`).
 
 - `report/2026-11-26/unified-runtime-installer/`: `/ddg-planning` final planning report (`PLANNING.md`) for Option C single-runtime installer consolidation (`docs/plan/unified-runtime-installer/`).

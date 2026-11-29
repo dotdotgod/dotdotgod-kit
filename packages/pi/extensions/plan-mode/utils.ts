@@ -39,13 +39,12 @@ export {
 	shouldTrackImpactPath,
 } from "./impact.ts";
 
-export type { PlanChoiceTriggerState, PlanningContextShapeTriggerState } from "./prompts.ts";
+export type { PlanningContextShapeTriggerState } from "./prompts.ts";
 export {
 	parsePlanModeExtraTools,
 	resolvePlanModeTools,
 	buildPlanModeContextPrompt,
 	shouldShapePlanningContextOnAgentStart,
-	shouldPromptForPlanChoice,
 } from "./prompts.ts";
 
 export type { LatestPlanningRequestSelection, LatestPlanningRequestSelectionInput, PlanModeRequestKind } from "./context.ts";
@@ -57,7 +56,7 @@ export {
 
 export { parsePlanExecutionIntentResponse, buildPlanExecutionIntentMessages } from "./execution-intent.ts";
 
-export type { DiscussionQueueItem, DiscussionQueueItemState, DiscussionQueueOption, DiscussionQueueSummary, PlanExecutionDecision, PlanExecutionTargetBindingInput, PlanExecutionTargetResolution, PlanModeUserMessageDeliveryOptions, PlanRefinementPromptOptions, PlanReviewAction, PlanReviewChoice, PlanReviewDisplayMarkdownOptions, PlanReviewFileReader, PlanReviewMarkdown, PlanReviewScrollState } from "./plans.ts";
+export type { DiscussionQueueItem, DiscussionQueueItemState, DiscussionQueueOption, DiscussionQueueSummary, PlanExecutionDecision, PlanExecutionTargetBindingInput, PlanExecutionTargetResolution, PlanModeUserMessageDeliveryOptions, PlanReviewAction, PlanReviewChoice, PlanReviewDisplayMarkdownOptions, PlanReviewFileReader, PlanReviewMarkdown, PlanReviewScrollState } from "./plans.ts";
 export {
 	PLAN_REVIEW_ACTIONS,
 	PLAN_REVIEW_MIN_BODY_LINES,
@@ -67,11 +66,7 @@ export {
 	buildPlanReviewDisplayMarkdown,
 	buildPlanReviewMarkdown,
 	buildPlanReviewTitle,
-	buildPlanReviewRefinePrompt,
 	extractDiscussionQueueItems,
-	mapPlanReviewFallbackChoice,
-	buildPlanReviewFallbackOptions,
-	resolvePlanReviewFallbackChoice,
 	getNextPlanReviewActionIndex,
 	getPlanReviewActionChoice,
 	getPlanReviewBodyViewportLines,

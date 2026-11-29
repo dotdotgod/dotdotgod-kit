@@ -10,6 +10,7 @@ export async function selectWizardPage<T>(
 	choices: readonly T[],
 	isCurrent: () => boolean,
 	labelOf: (choice: T) => string = String,
+	onReviewPreview?: () => void,
 ): Promise<T | undefined> {
 	let offset = 0;
 	let choiceOffset = 0;
@@ -42,14 +43,15 @@ export async function selectWizardPage<T>(
 			reading = false;
 			const batch = choices.slice(choiceOffset, choiceOffset + 3);
 			batch.forEach((choice, index) => offered.set(
-				truncateToWidth(`${choiceOffset + index + 1}. ${labelOf(choice).replace(/\s+/g, " ")}`, width - 4),
+				truncateToWidth(`${onReviewPreview ? "" : `${choiceOffset + index + 1}. `}${labelOf(choice).replace(/\s+/g, " ")}`, width - 4),
 				{ kind: "item", choice },
 			));
 			if (choiceOffset + batch.length < choices.length) offered.set("More actions", { kind: "moreActions" });
 			if (choiceOffset > 0) offered.set("Previous actions", { kind: "previousActions" });
 			if (offset > 0) offered.set("Read again", { kind: "again" });
-			if (!batch.some(choice => labelOf(choice) === "Cancel")) offered.set("Cancel", { kind: "cancel" });
+			if (!onReviewPreview && !batch.some(choice => labelOf(choice) === "Cancel")) offered.set("Cancel", { kind: "cancel" });
 		}
+		onReviewPreview?.();
 		const selected = await ctx.ui.select(title, [...offered.keys()]);
 		const action = selected === undefined ? undefined : offered.get(selected);
 		if (!isCurrent() || !action || action.kind === "cancel") return undefined;

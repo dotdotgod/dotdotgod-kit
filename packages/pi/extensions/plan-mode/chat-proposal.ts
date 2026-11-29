@@ -28,7 +28,7 @@ export function findChatProposalCandidates(entries: readonly unknown[], entryId?
 	candidate?: ChatProposal; reason?: ChatProposalFailure; lastAssistantTurn?: string;
 } {
 	// Pi's getBranch retains summarized history; only the latest compaction's kept tail is eligible.
-	type Entry = { type?: string; id?: unknown; message?: AgentMessage; firstKeptEntryId?: unknown };
+	type Entry = { type?: string; id?: unknown; message?: AgentMessage; firstKeptEntryId?: unknown; targetId?: unknown };
 	const branch = entries as readonly Entry[];
 	let compacted = branch.length - 1;
 	while (compacted >= 0 && branch[compacted]?.type !== "compaction") compacted--;
@@ -37,6 +37,7 @@ export function findChatProposalCandidates(entries: readonly unknown[], entryId?
 		const entry = branch[i];
 		if (entry?.type !== "message" || entry.message?.role !== "assistant"
 			|| (entryId !== undefined && entry.id !== entryId)) continue;
+		if (isChatEntryId(entry.id) && branch.slice(i + 1).some(later => later.type === "context_edit" && later.targetId === entry.id)) return {};
 		// The newest assistant reply is the only implicit candidate, even if ineligible.
 		if (!isAssistantMessage(entry.message)) return {};
 		const { stopReason } = entry.message;

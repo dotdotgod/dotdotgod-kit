@@ -29,9 +29,6 @@ export {
 	getPlanReviewBodyViewportLines,
 	getPlanReviewScrollState,
 	getPlanReviewVisibleBodyLines,
-	mapPlanReviewFallbackChoice,
-	buildPlanReviewFallbackOptions,
-	resolvePlanReviewFallbackChoice,
 	planModeFollowUpDeliveryOptions,
 } from "./plan-review.ts";
 
@@ -61,12 +58,6 @@ export interface DiscussionQueueSummary {
 	items: DiscussionQueueItem[];
 	unresolved: DiscussionQueueItem[];
 	blocksExecutionReview: boolean;
-}
-
-export interface PlanRefinementPromptOptions {
-	planPath?: string | undefined;
-	userFeedback?: string | undefined;
-	context?: string | undefined;
 }
 
 export interface PlanExecutionTargetBindingInput {
@@ -185,19 +176,6 @@ export function summarizeDiscussionQueue(markdown: string): DiscussionQueueSumma
 	const items = extractDiscussionQueueItems(markdown);
 	const unresolved = items.filter((item) => !isDiscussionQueueResolved(item));
 	return { items, unresolved, blocksExecutionReview: unresolved.length > 0 };
-}
-
-
-export function buildPlanReviewRefinePrompt(options: PlanRefinementPromptOptions): string {
-	const target = options.planPath ?? "the active plan";
-	const feedback = options.userFeedback?.trim() || "Refine the plan based on the user's review choice.";
-	const context = options.context?.trim();
-	return [
-		`Refine ${target} before execution.`,
-		context ? `Current plan context:\n${context}` : undefined,
-		`User refinement feedback:\n${feedback}`,
-		"Update the durable plan markdown and keep Plan Mode active until execution approval.",
-	].filter((section): section is string => Boolean(section)).join("\n\n");
 }
 
 export function getCurrentPlanReadmePath(path: string): string | undefined {

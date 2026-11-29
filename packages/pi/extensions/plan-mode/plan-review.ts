@@ -2,7 +2,7 @@ import { formatPlanEvidenceCount, formatPlanEvidenceSummary, type PlanEvidenceSu
 import type { TodoItem } from "./todos.ts";
 import { fenceChatProposal } from "./chat-proposal.ts";
 
-export type PlanReviewChoice = "execute" | "stay" | "refine" | "cancel";
+export type PlanReviewChoice = "execute" | "keep-chatting";
 
 export interface PlanReviewAction {
 	choice: PlanReviewChoice;
@@ -12,9 +12,7 @@ export interface PlanReviewAction {
 
 export const PLAN_REVIEW_ACTIONS: readonly PlanReviewAction[] = [
 	{ choice: "execute", label: "Execute", shortcut: "e" },
-	{ choice: "stay", label: "Stay in plan", shortcut: "s" },
-	{ choice: "refine", label: "Refine", shortcut: "r" },
-	{ choice: "cancel", label: "Cancel", shortcut: "c/Esc" },
+	{ choice: "keep-chatting", label: "Keep chatting", shortcut: "k" },
 ];
 
 export interface PlanReviewMarkdown {
@@ -108,28 +106,6 @@ export function buildPlanReviewDisplayMarkdown(options: PlanReviewDisplayMarkdow
 		: `Full ${chat ? "chat proposal" : "saved plan"} preview. Choose an action only after reviewing it.`;
 	const summary = options.evidence && formatPlanEvidenceSummary(options.evidence, "tui");
 	return `# ${title}\n\n> ${note}\n\n${summary ? `${summary}\n\n` : ""}${chat ? fenceChatProposal(options.review.markdown) : options.review.markdown}`;
-}
-
-export interface PlanReviewFallbackOption {
-	id: PlanReviewChoice;
-	label: string;
-}
-
-export function buildPlanReviewFallbackOptions(todoCount: number): PlanReviewFallbackOption[] {
-	return [
-		{ id: "execute", label: todoCount > 0 ? "Execute the plan (track progress)" : "Execute the plan" },
-		{ id: "stay", label: "Stay in plan mode" },
-		{ id: "refine", label: "Refine the plan" },
-		{ id: "cancel", label: "Cancel" },
-	];
-}
-
-export function resolvePlanReviewFallbackChoice(selected: string | undefined, offered: readonly PlanReviewFallbackOption[]): PlanReviewChoice {
-	return offered.find(option => option.label === selected)?.id ?? "cancel";
-}
-
-export function mapPlanReviewFallbackChoice(choice: string | undefined): PlanReviewChoice {
-	return resolvePlanReviewFallbackChoice(choice, [...buildPlanReviewFallbackOptions(0), ...buildPlanReviewFallbackOptions(1)]);
 }
 
 export function getPlanReviewVisibleBodyLines(terminalRows: number | undefined): number {

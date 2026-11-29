@@ -5,9 +5,9 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 ## Changes
 
 - `pi --dd-plan` starts Pi with dotdotgod Plan Mode enabled without claiming the generic `--plan` flag.
-- `/dd:plan <request>` enables Plan Mode if needed and queues the request as the first or next planning turn with explicit follow-up delivery; `/dd:plan <docs/plan/<task>/README.md>` loads an existing plan for review without replacing prior approved progress or debt; `/dd:plan` without args still toggles.
+- `/dd:plan <request>` enables Plan Mode if needed and queues the request as the first or next planning turn with explicit follow-up delivery; `/dd:plan <docs/plan/<task>/README.md>` immediately presents that exact active saved plan when idle without replacing prior approved progress or debt; `/dd:plan` without args still toggles.
 - `execution-evidence.ts` parses contracts, normalizes receipts, and evaluates the gate. `controllers/execution-evidence.ts` owns the branch ledger and run state; `presentation.ts` formats status and notices. Shared MCP owns impact review, with records separate from plan snapshots.
-- `/dd:review [plan-path]` reviews a saved plan or a concrete assistant proposal while Plan Mode is idle. A named README must match exactly; without an argument, choose among eligible targets. Plain chat prose does not need a saved file or numbered steps.
+- The planning-only `present_plan` tool presents a finished chat proposal (`chat`), an exact active README (`saved`), or the last actually offered plan or proposal (`previous`). A deliberately presented chat proposal can be plain prose; ordinary prose, investigations and draft/file edits alone do not open review.
 - Plan mode can use `pi-web-access` tools when installed:
   - `web_search`
   - `code_search`
@@ -18,11 +18,11 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 - A separate mode-neutral project-memory extension assesses baseline coverage and, when needed, activates `project_memory_load` before substantive work in ordinary or Plan Mode. It calls MCP `project_load` while retaining compact UI and exactly-once completion. Plan Mode itself owns only planning-specific context shaping. Its first planning request refreshes bounded advisory impact/reference context without automatic project-wide validation. Compaction remains owned by Pi and its settings.
 - Active plan tasks are managed as kebab-case directories under `docs/plan/<task-slug>/` for projects initialized with `project-initializer`.
 - Under `docs/`, all directories use kebab-case and all markdown file names use UPPER_SNAKE_CASE, including `README.md`.
-- Interactive Plan Mode checks the active plan README for unresolved `Discussion Queue` items before execution review. If queued user-discussion items remain, Pi opens the Plan Decision Wizard first and suppresses execute/stay/refine/cancel until the queue is resolved or the user returns to planning.
+- Interactive Plan Mode checks the active plan README for unresolved `Discussion Queue` items before execution review. If queued user-discussion items remain, Pi opens the Plan Decision Wizard first and suppresses final execution review until the queue is resolved or the user returns to planning.
 - The Plan Decision Wizard shows one question at a time with options and Other / custom answer. Back/Next preserves local drafts; an editable summary confirms all answers in one batch, without agent turns between questions. Cancel discards drafts. Required deferred decisions still block review. The agent records confirmed answers and updates the plan before separate execution approval; new questions reopen the wizard. Custom-UI fallback follows the same sequential/batch flow.
-- Interactive review offers Execute, Stay in plan, Refine, and Cancel. The TUI has a scrollable preview and action bar; RPC/native fallback pages through the full chat proposal before offering Execute. Chat with unresolved decisions needs a saved README for the wizard.
-- Extension-generated planning, refinement, discussion-queue and execution-handoff user messages are sent with explicit `deliverAs: "followUp"` delivery so hook-time messages queue safely while the agent is active.
-- Idle Plan Mode chat uses the configured `decision` model in `model` mode, or Pi’s active model in `advisory`/`always`, to recognize requests such as “run this plan,” “실행하자,” or a contextual “응.” `manual` disables automatic classification. A failed provider is not retried: a non-blocking notice suggests `/dd:review` and keeps the pre-error reply available, even if an advisory reply follows.
+- Final review of saved plans and chat proposals offers **Execute** and **Keep chatting** in TUI and RPC/native UI. Keep chatting or dismissing (Esc in TUI) returns to restricted planning without sending a message; request revisions in ordinary chat. The TUI has a scrollable preview and action bar; RPC/native fallback pages through the full chat proposal before offering the two choices. Chat with unresolved decisions needs a saved README for the wizard.
+- Extension-generated planning, discussion-queue and execution-handoff user messages are sent with explicit `deliverAs: "followUp"` delivery so hook-time messages queue safely while the agent is active.
+- Idle Plan Mode chat uses the configured `decision` model in `model` mode, or Pi’s active model in `advisory`/`always`, to recognize requests such as “run this plan,” “실행하자,” or a contextual “응.” `manual` disables automatic classification. A failed provider is not retried and does not itself open review. A recognized review request can reopen the last offer directly. With classification disabled, inconclusive, or unavailable, ask the planning assistant to re-present it in ordinary chat, even after an advisory reply. Both paths revalidate the retained source without substituting another target.
 - When the latest planning request contains explicit `[[...]]` refs, Plan Mode adds bounded `dotdotgod expand` results to planning context before broad search.
 - When the request contains high-signal natural refs such as `PLAN_MODE`, path-like mentions, or quoted doc names, Plan Mode may add bounded `dotdotgod expand --fuzzy` results before broad search; fuzzy low-signal suppression follows the resolved dotdotgod CLI config.
 - Completed saved task directories should be moved to `docs/archive/plan/<task-slug>/` after execution and verification.
@@ -34,8 +34,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 - `pi --dd-plan` - Start Pi with dotdotgod Plan Mode enabled
 - `/dd:plan` - Toggle plan mode
 - `/dd:plan <request>` - Enable Plan Mode if needed and send `<request>` as a planning request without toggling off an active Plan Mode session
-- `/dd:plan <path>` - Load an existing `docs/plan/<task>/README.md` or `docs/plan/<task>` for review
-- `/dd:review [plan-path]` - Review chat or an exact active README before choosing Execute
+- `/dd:plan <saved-README-path>` - Immediately present that exact active plan when idle
 - `/impact-check` - Request shared MCP impact review of pending and git-changed source/config paths in batches of twenty
 - `Ctrl+Alt+P` - Toggle plan mode
 
@@ -47,9 +46,9 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 4. Use runnable checks in `## Verification` in either source. Plain prose has no tracked steps or explicit checks; source edits still require passing substantive verification.
 5. Plan Mode refreshes focused advisory context; run explicit documentation validation when the work requires it.
 6. If the plan contains unresolved `Discussion Queue` items, answer them in the decision wizard: `↑`/`↓` or Tab selects a control, Enter applies it, `←`/`→` goes Back/Next, and PgUp/PgDn scrolls long text. Other opens the native multiline editor. Review/edit all answers and choose Confirm answers, or Esc/Cancel to return to planning without submission.
-7. When a target has no open decisions, review its preview and choose an action. Refine revises the selected source; chat Refine doesn't require a README.
+7. When a target has no open decisions, review its preview and choose Execute once to start implementation or Keep chatting to continue planning.
 8. Write concrete numbered steps in `Plan:`. Extraction preserves verbs and concise multilingual steps, including inline-code wording; it ignores fenced examples and structural placeholders.
-9. A recognized proceed request opens review or asks you to pick a target. If it does not, run `/dd:review`. Only Execute in a fresh interactive review grants execution authority.
+9. A recognized proceed request may open review or ask you to pick a target. To revisit a dismissed offer, ask to see the choice again in ordinary chat. Only Execute in a fresh interactive review grants execution authority.
 10. During execution, the agent must mark every completed step in the same response with `[DONE:n]` tags.
 11. Before source changes for implementation tasks, run the plan's `dotdotgod graph impact` refinement step and update target files, risks, or verification if needed.
 12. After source/config edits, run `/impact-check` or MCP `project_impact` and review related docs/tests/files before broad verification or commit. Pending reminders are advisory, not command gates.

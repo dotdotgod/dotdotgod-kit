@@ -77,10 +77,11 @@ export class PlanReviewComponent {
 		if (matchesKey(data, Key.left) || matchesKey(data, Key.shift("tab"))) this.selectedActionIndex = getNextPlanReviewActionIndex(this.selectedActionIndex, -1);
 		else if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) this.selectedActionIndex = getNextPlanReviewActionIndex(this.selectedActionIndex, 1);
 		else if (matchesKey(data, Key.enter) || matchesKey(data, Key.return)) this.done(getPlanReviewActionChoice(this.selectedActionIndex));
-		else if (data === "e" || data === "E") this.done("execute");
-		else if (data === "s" || data === "S") this.done("stay");
-		else if (data === "r" || data === "R") this.done("refine");
-		else if (data === "c" || data === "C" || matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) this.done("cancel");
+		else if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) this.done(undefined);
+		else {
+			const action = PLAN_REVIEW_ACTIONS.find(action => action.shortcut === data.toLowerCase());
+			if (action) this.done(action.choice);
+		}
 		this.invalidate();
 	}
 
@@ -95,7 +96,7 @@ export class PlanReviewComponent {
 		const th = this.theme;
 		const title = th.fg("borderAccent", "──") + th.fg("accent", ` Plan Mode Review${this.counts ? ` (${this.counts})` : ""} `);
 		const titleWidth = visibleWidth(title);
-		const controls = `↑/↓ PgUp/PgDn Home/End scroll · ←/→ Tab select · Enter confirm · e/s/r/c shortcuts`;
+		const controls = `Esc dismiss · ↑/↓ PgUp/PgDn Home/End scroll · ←/→ Tab select · Enter apply`;
 		const status = `${scroll.offset + Math.min(bodyLines.length, 1)}-${Math.min(bodyLines.length, scroll.offset + visibleLines)} / ${bodyLines.length}`;
 		const lines = [
 			titleWidth <= safeWidth ? title + th.fg("borderAccent", "─".repeat(safeWidth - titleWidth)) : truncateToWidth(title, safeWidth),
@@ -125,7 +126,7 @@ export class PlanReviewComponent {
 		if (visibleWidth(full) <= width) return [full];
 		const compact = PLAN_REVIEW_ACTIONS.map((action, index) => {
 			const marker = index === this.selectedActionIndex ? "▶ " : "";
-			return style(marker + (action.choice === "stay" ? "Stay" : action.label), index);
+			return style(marker + action.label, index);
 		}).join(" · ");
 		return wrapTextWithAnsi(compact, width);
 	}

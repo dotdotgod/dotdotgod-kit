@@ -1,11 +1,9 @@
 import type { AgentBeforeSettleEvent, AgentSettledEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { clearTimeout, setTimeout } from "node:timers";
-import type { ChatProposalIdentity } from "../chat-proposal.ts";
 import { recordContextMetric } from "../../context-metrics/utils.ts";
 import { computeExecutionProgressFingerprint, evaluateExecutionSettleGate, type ExecutionReplanTrigger, type ReviewSnapshotResult } from "../execution-evidence.ts";
 import { buildPlanExecutionHandoff, planModeFollowUpDeliveryOptions, type PlanReviewChoice } from "../plan-review.ts";
 import { isReviewSourceFresh } from "./review-snapshot.ts";
-import { buildPlanReviewRefinePrompt } from "../plans.ts";
 import { formatExecutionNotice, formatPlanReviewFailureNotice } from "../presentation.ts";
 import { buildExecutionContinueMessage } from "../prompts.ts";
 import type { ContextShapingController } from "./context-shaping.ts";
@@ -21,7 +19,7 @@ export function canSendNonUiStatus(ctx: ExtensionContext): boolean {
 interface ExecutionFlowOptions {
 	getFlag: (name: string) => unknown;
 	appendEntry: (customType: string, data: unknown) => void;
-	sendUserMessage: (message: string, options: ReturnType<typeof planModeFollowUpDeliveryOptions>, refineChat?: ChatProposalIdentity) => void;
+	sendUserMessage: (message: string, options: ReturnType<typeof planModeFollowUpDeliveryOptions>) => void;
 	sendStatus: (content: string) => void;
 	setNormalTools: () => void;
 	setPlanningTools: () => void;
@@ -78,7 +76,7 @@ export class ExecutionFlowController {
 		if (choice === "execute" && !isReviewSourceFresh(ctx, snapshot)) {
 			const notice = formatPlanReviewFailureNotice("changed_during_review");
 			ctx.ui.notify(notice.message, notice.level);
-			choice = "cancel";
+			choice = undefined;
 		}
 		const priorMode = modeLifecycle.snapshot();
 		planArtifact.pendingReviewPath = undefined;
@@ -139,22 +137,8 @@ export class ExecutionFlowController {
 			return;
 		}
 		modeLifecycle.returnToPlanning();
-		const generation = modeLifecycle.currentGeneration;
 		options.updateStatus(ctx);
 		options.persistState();
-		if (choice !== "refine") return;
-		const refinement = await ctx.ui.editor("What should the agent change before execution?", "");
-		if (generation !== modeLifecycle.currentGeneration || !refinement?.trim()) return;
-		if (chatProposal && (!isCurrentInput() || !isReviewSourceFresh(ctx, snapshot))) {
-			const notice = formatPlanReviewFailureNotice("changed_during_review");
-			ctx.ui.notify(notice.message, notice.level);
-			return;
-		}
-		const feedback = refinement.trim();
-		options.sendUserMessage(chatProposal ? `Refine the chat proposal included in the review context. Keep Plan Mode active.\n\nUser refinement feedback:\n${feedback}` : buildPlanReviewRefinePrompt({
-			planPath, userFeedback: feedback,
-			context: todos.length ? `Extracted execution steps: ${todos.map(todo => `${todo.step}. ${todo.text}`).join("; ")}` : undefined,
-		}), planModeFollowUpDeliveryOptions(), chatProposal);
 	}
 
 	async handleBeforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext) {

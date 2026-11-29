@@ -39,7 +39,7 @@ export function formatExecutionNotice(kind: ExecutionNoticeKind, summary: SafeEx
 	const progress = todoTotal > 0 ? `${todoCompleted}/${todoTotal} steps` : undefined;
 	const reviewAction = planPath
 		? `Run /dd:plan ${planPath} or revise ${planPath} to review and re-approve Execute.`
-		: "Run /dd:review to review and re-approve Execute.";
+		: "Ask for a fresh chat proposal and choose Execute in review.";
 	let message: string;
 	switch (kind) {
 		case "blocked":

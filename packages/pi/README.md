@@ -35,7 +35,7 @@ A good first run:
 
 ## What Changes
 
-- **Planning becomes an enforceable working state.** Pi limits active tools and implementation mutations until a durable plan is ready for the user's execute, stay, or refine decision.
+- **Planning becomes an enforceable working state.** Pi limits active tools and implementation mutations until the user chooses Execute for a saved plan or chat proposal.
 - **Intent survives the conversation.** Plan steps and `[DONE:n]` progress markers persist under `docs/plan/` and move to the archive after completion.
 - **Prompts connect to project evidence.** Explicit `[[...]]` references and high-signal natural-language references can expand into focused context and related impact evidence.
 - **Project memory follows session lineage.** Automatic assessment reuses completed reachable loads while forks and abandoned sibling work retain correct isolation.
@@ -74,7 +74,7 @@ The package includes `@dotdotgod/cli` as a runtime dependency. Pi extensions pre
 
 ### `/dd:plan`
 
-Use `/dd:plan` when a request may lead to source or config changes. Plan Mode keeps implementation mutations blocked until there is a durable plan under `docs/plan/<task-slug>/README.md` and the user chooses to execute it.
+Use `/dd:plan` when a request may lead to source or config changes. When the assistant presents a finished saved plan or chat proposal, choose **Execute** to start implementation or **Keep chatting** to stay in restricted planning. No command is needed. Ask in ordinary chat to see the last offer again, or use `/dd:plan <saved-README-path>` to present an exact active plan immediately when idle. See the [Plan Mode workflow](../../docs/spec/plan-mode/WORKFLOW.md#plan-review-choice).
 
 To start Pi with dotdotgod Plan Mode already enabled, run `pi --dd-plan`. The namespaced flag allows other extensions to register the generic `--plan` flag without an extension-loader conflict.
 

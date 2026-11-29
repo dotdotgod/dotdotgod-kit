@@ -17,6 +17,7 @@ const plan = `# Task\n## Discussion Queue\n- [ ] Q1 scope blocks-execute-review:
 async function harness(run: (h: {
 	ctx: ExtensionContext;
 	emit: (name: string, event?: unknown) => Promise<unknown>;
+	review: () => Promise<void>;
 	write: (text: string) => void;
 	messages: string[];
 	entries: Array<{ customType: string; data: unknown }>;
@@ -27,6 +28,7 @@ async function harness(run: (h: {
 	mkdirSync(join(cwd, "docs/plan/task"), { recursive: true });
 	writeFileSync(join(cwd, planPath), plan);
 	const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
+	const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
 	const messages: string[] = [];
 	const entries: Array<{ customType: string; data: unknown }> = [];
 	let activeTools: string[] = [];
@@ -34,9 +36,9 @@ async function harness(run: (h: {
 	const displays: Array<{ key: string; value: unknown }> = [];
 	install({
 		on: (name: string, handler: (event: never, ctx: ExtensionContext) => unknown) => handlers.set(name, handler),
-		registerFlag() {}, registerTool(tool: any) { tools.set(tool.name, tool); }, registerCommand() {}, registerShortcut() {},
+		registerFlag() {}, registerTool(tool: any) { tools.set(tool.name, tool); }, registerCommand(name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) { commands.set(name, command); }, registerShortcut() {},
 		getFlag: () => false,
-		getAllTools: () => ["read", "write", "edit", "bash"].map((name) => ({ name })),
+		getAllTools: () => [...new Set(["read", "write", "edit", "bash", ...tools.keys()])].map((name) => ({ name })),
 		getActiveTools: () => activeTools,
 		setActiveTools: (tools: string[]) => { activeTools = tools; },
 		appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
@@ -47,7 +49,7 @@ async function harness(run: (h: {
 		sendMessage() {},
 	} as unknown as ExtensionAPI);
 	const ctx = {
-		cwd, mode: "rpc", hasUI: true, isProjectTrusted: () => false,
+		cwd, mode: "rpc", hasUI: true, isIdle: () => true, isProjectTrusted: () => false,
 		ui: { theme: { fg: (_: string, text: string) => text }, notify() {}, setStatus(key: string, value: unknown) { displays.push({ key, value }); }, setWidget(key: string, value: unknown) { displays.push({ key, value }); }, select: async () => "Cancel" },
 		sessionManager: { getSessionId: () => "wizard-fixture", getEntries() { return this.getBranch(); }, getBranch: () => [{ type: "custom", customType: "plan-mode", data: {
 			version: 2, mode: { mode: "planning", activeTools: ["read", "write"] },
@@ -58,11 +60,11 @@ async function harness(run: (h: {
 	const emit = async (name: string, event: unknown = {}) => handlers.get(name)!(event as never, ctx);
 	try {
 		await emit("session_start");
-		await run({ ctx, emit, write: (text) => writeFileSync(join(cwd, planPath), text), messages, entries, tools, displays });
+		await run({ ctx, emit, review: () => commands.get("dd:plan")!.handler(planPath, ctx), write: (text) => writeFileSync(join(cwd, planPath), text), messages, entries, tools, displays });
 	} finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
-it("submits one answer batch, reopens new decisions, then requires separate execute approval", () => harness(async ({ ctx, emit, write, messages, entries }) => {
+it("submits one answer batch, reopens new decisions, then requires separate execute approval", () => harness(async ({ ctx, emit, review, write, messages, entries }) => {
 	const choices = ["1. A: Markdown", "Confirm answers"];
 	ctx.ui.select = async (_title, options) => {
 		assert.equal(messages.length, 0);
@@ -73,7 +75,7 @@ it("submits one answer batch, reopens new decisions, then requires separate exec
 		choices.shift();
 		return label;
 	};
-	await emit("agent_end", { messages: [] });
+	await review();
 	assert.equal(messages.length, 1);
 	assert.match(messages[0]!, /confirmed answers/);
 	assert.ok(messages[0]!.endsWith("## Confirmed answers\n\n### Q1: Pick storage?\n- Selected option: A\n- Answer:\n  > Markdown"));
@@ -84,42 +86,42 @@ it("submits one answer batch, reopens new decisions, then requires separate exec
 	await emit("tool_call", { toolName: "write", input: { path: planPath } });
 	let title = "";
 	ctx.ui.select = async (value) => { title = value; return "Cancel"; };
-	await emit("agent_end", { messages: [] });
+	await review();
 	assert.match(title, /Question 1\/1/);
 	assert.equal(messages.length, 1);
 
 	write(plan.replace("[ ]", "[x]").replace("Status: open", "Status: answered"));
 	await emit("tool_call", { toolName: "write", input: { path: planPath } });
 	ctx.ui.select = async (_title, choices) => choices[0];
-	await emit("agent_end", { messages: [] });
+	await review();
 	await new Promise((resolve) => setTimeout(resolve, 5));
 	assert.equal(entries.filter((entry) => entry.customType === "plan-mode-execute").length, 1);
 	assert.equal(messages.length, 2);
 }));
 
-it("rejects a wizard label not offered by the current page", () => harness(async ({ ctx, emit, entries, messages }) => {
+it("rejects a wizard label not offered by the current page", () => harness(async ({ ctx, review, entries, messages }) => {
 	let dialogs = 0;
 	ctx.ui.select = async (_title, offered) => {
 		dialogs++;
 		assert.ok(!offered.includes("Confirm answers"));
 		return "Confirm answers";
 	};
-	await emit("agent_end", { messages: [] });
+	await review();
 	assert.equal(dialogs, 1);
 	assert.equal(messages.length, 0);
 	assert.ok(!entries.some(entry => entry.customType === "plan-mode-execute"));
 }));
 
-it("rejects execute when the plan changes during execution review", () => harness(async ({ ctx, emit, write, entries }) => {
+it("rejects execute when the plan changes during execution review", () => harness(async ({ ctx, review, write, entries }) => {
 	write("# Task\n## Plan:\n1. Implement it");
 	ctx.ui.select = async (_title, choices) => { write(plan); return choices[0]; };
-	await emit("agent_end", { messages: [] });
+	await review();
 	assert.ok(!entries.some((entry) => entry.customType === "plan-mode-execute"));
 }));
 
-it("keeps pending impact UI hidden with only the policy-aware bash override", () => harness(async ({ ctx, emit, tools, displays }) => {
+it("keeps pending impact UI hidden with the policy-aware bash override and presentation tool", () => harness(async ({ ctx, emit, tools, displays }) => {
 	await emit("tool_result", { toolName: "write", input: { path: "src/example.ts" }, isError: false });
-	assert.deepEqual([...tools.keys()], ["bash"]);
+	assert.deepEqual([...tools.keys()], ["bash", "present_plan"]);
 	const state = new ImpactState(ctx.cwd, ctx.sessionManager.getSessionId());
 	assert.equal(state.status().count, 1);
 	assert.equal(state.status().pending[0]?.path, "src/example.ts");
@@ -132,7 +134,7 @@ it("keeps pending impact UI hidden with only the policy-aware bash override", ()
 
 it("invalidates pending answer batches on shutdown and branch changes", async () => {
 	for (const event of ["session_shutdown", "session_tree"]) {
-		await harness(async ({ ctx, emit, messages }) => {
+		await harness(async ({ ctx, emit, review, messages }) => {
 			const choices = ["1. A: Markdown", "Confirm answers"];
 			ctx.ui.select = async (_title, options) => {
 				if (options.includes("Read more")) return "Read more";
@@ -142,7 +144,7 @@ it("invalidates pending answer batches on shutdown and branch changes", async ()
 				if (choices.shift() === "Confirm answers") await emit(event);
 				return label;
 			};
-			await emit("agent_end", { messages: [] });
+			await review();
 			assert.equal(messages.length, 0);
 		});
 	}

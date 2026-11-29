@@ -106,7 +106,7 @@ test("B2-B3b rejects non-plan paths and reports fixed safe errors; snapshots con
 	t.after(() => { reads.mock.restore(); syncBuiltinESMExports(); });
 	for (const candidate of ["../outside/README.md", "docs/plan/../../outside/README.md", "docs/plan/task/../../outside/README.md", "docs/plan/../../../outside/README.md", outside, "docs/plan/BadSlug/README.md", "docs/plan/a/b/README.md", "docs/plan/my-task/NOTES.md", `${plan}\n`, "docs/plan/escape-file/README.md", "docs/plan/escape-dir/README.md"]) {
 		assert.equal(validatePlanPath(cwd, candidate), undefined, candidate);
-		if (candidate !== "docs/plan/my-task/NOTES.md") assert.equal(artifact.loadExistingPlanPath(cwd, candidate), undefined, candidate);
+		assert.equal(artifact.loadExistingPlanPath(cwd, candidate), undefined, candidate);
 		assert.equal(describePendingPlanDecisions(cwd, candidate), "Plan Mode remains active. Cannot read the saved plan; restore it before review.");
 		assert.deepEqual(loadReviewSnapshot(cwd, candidate), { ok: false, reason: "invalid_path" });
 	}
@@ -132,6 +132,8 @@ test("B2-B3b rejects non-plan paths and reports fixed safe errors; snapshots con
 	assert.equal(advisory.ok, true);
 	assert.deepEqual(advisory.evidence, { ...result.evidence, unparsedCount: 1 });
 	assert.deepEqual(loadReviewSnapshot(cwd, "docs/plan/missing/README.md"), { ok: false, reason: "unreadable" });
+	assert.equal(artifact.loadExistingPlanPath(cwd, "docs/plan/my-task/NOTES.md"), undefined);
+	write("docs/plan/my-task/NOTES.md");
 	assert.equal(artifact.loadExistingPlanPath(cwd, "docs/plan/my-task/NOTES.md"), plan);
 });
 test("B4-B8 distinguishes source debt, stale-only docs, excluded targets and path escapes", t => {

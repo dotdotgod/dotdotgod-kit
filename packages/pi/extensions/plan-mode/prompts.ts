@@ -2,6 +2,7 @@ import { mcpTool } from "../shared/mcp.ts";
 import { fenceChatProposal } from "./chat-proposal.ts";
 import { MAX_CONSECUTIVE_CHECK_FAILURES, type SafeExecutionUxSummary } from "./execution-evidence.ts";
 import { formatRemainingItemsSummary, formatSafeCheckRef } from "./presentation.ts";
+import { PRESENT_PLAN_TOOL } from "./runtime/constants.ts";
 import type { TodoItem } from "./todos.ts";
 
 const DEFAULT_PLAN_MODE_TOOLS = [
@@ -15,6 +16,7 @@ const DEFAULT_PLAN_MODE_TOOLS = [
 	"find",
 	"ls",
 	"questionnaire",
+	PRESENT_PLAN_TOOL,
 	"web_search",
 	"code_search",
 	"fetch_content",
@@ -50,6 +52,8 @@ export function resolvePlanModeTools(extraTools: unknown, availableTools?: reado
 
 const PLAN_INVESTIGATION_GUIDANCE = "Complete all verifiable codebase, docs, caller, and impact investigation before presenting the saved plan for review. Reserve the ## Discussion Queue for user-owned product, UX, or policy decisions, not facts you can verify in the repository.";
 
+const PLAN_REVIEW_GUIDANCE = `To present a finished plan, call ${PRESENT_PLAN_TOOL} last: source saved with its exact README planPath, or source chat then give the complete proposal in the final reply. For requests to see the same offer again, use source previous and a brief final reply. Do not signal for drafts, research or questions. Execute approves; Keep chatting or dismissal stays in Plan Mode.`;
+
 const PLAN_DECISION_GUIDANCE = `For saved plans, put user-owned open decisions under a ## Discussion Queue heading. Use rows like - [ ] Q1 scope blocks-execute-review: <question>, with indented - Why:, - Affects:, - Options: (nested - A: <choice> rows), - Recommended: A, - Verification impact:, and - Status: open fields. IDs must be unique. Required decisions use blocks-execute-review; deferring them does not authorize execution. The decision wizard collects options or custom answers and confirms them together before a single follow-up. Record confirmed answers with Status: answered and revise affected plan steps; preserve new or unresolved questions. Answer confirmation is not execution approval. Without interactive UI, surface unresolved questions in the final response and remain in planning.`;
 
 const PLAN_EVIDENCE_GUIDANCE = `Use ## Evidence only if a saved-plan claim, if wrong, changes scope, safety, compatibility, or checks (no N/A stub). One row per unique ID: - E1 [Confirmed] <claim> | source: <rev:repo-relative-path:symbol-or-lines> | affects: <step/check>. Verdicts: Confirmed, Ruled out, Unverified. For Unverified verdicts, use gap: <missing fact, consequence, next check> instead of source. Evidence is advisory and never blocks approval. Ruling out B does not prove A; Discussion Queue answers are not technical proof. No invented citations, raw logs, literal secrets, or machine-local paths.
@@ -72,7 +76,7 @@ Workflow:
 3. Inspect the source needed to confirm targets and constraints.
 4. Run impact review on likely changed files and refine targets, risks, and verification.
 5. For durable work, write and present ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates. For small tasks, propose concrete changes in chat; plain prose works, and explicit Verification checks are enforced. Save a plan README if decisions still need answers.
-6. Resolve blocking decisions and stop until the user chooses Execute in review. If review does not open, tell them to run /dd:review, not to disable Plan Mode.
+6. Resolve blocking decisions and stop until the user chooses Execute in review. ${PLAN_REVIEW_GUIDANCE} Do not ask the user for another confirmation, to type a review command, or to disable Plan Mode.
 
 Saved plan structure:
 - ## Plan: concrete executable numbered steps only; do not include template headings or placeholders here.
@@ -87,7 +91,7 @@ Use questionnaire for clarification before a saved plan exists and web tools onl
 
 function buildPlanModeCompactContextPrompt(documentationRoot: string): string {
 	return `[PLAN MODE ACTIVE]
-Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work or proposals with unresolved decisions in ${documentationRoot}/plan/<task-slug>/README.md; otherwise present a concrete chat proposal. Tell users to run /dd:review if review does not open; do not tell them to disable Plan Mode. Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
+Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work or proposals with unresolved decisions in ${documentationRoot}/plan/<task-slug>/README.md; otherwise present a concrete chat proposal. ${PLAN_REVIEW_GUIDANCE} Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
 }
 
 export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
@@ -180,15 +184,4 @@ export interface PlanningContextShapeTriggerState {
 
 export function shouldShapePlanningContextOnAgentStart(state: PlanningContextShapeTriggerState): boolean {
 	return state.mode === "planning" && state.planningContextShapePending;
-}
-
-export interface PlanChoiceTriggerState {
-	mode: "off" | "planning" | "reviewing" | "executing";
-	hasUI: boolean;
-	pendingPlanChoicePath?: string | undefined;
-	suppressPlanChoice?: boolean | undefined;
-}
-
-export function shouldPromptForPlanChoice(state: PlanChoiceTriggerState): boolean {
-	return state.mode === "planning" && state.hasUI && !state.suppressPlanChoice && Boolean(state.pendingPlanChoicePath);
 }

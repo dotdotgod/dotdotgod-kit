@@ -1,5 +1,7 @@
 import { mcpTool } from "../../shared/mcp.ts";
 
+export const PRESENT_PLAN_TOOL = "present_plan";
+
 export const NORMAL_MODE_TOOLS = [
 	"read",
 	"bash",

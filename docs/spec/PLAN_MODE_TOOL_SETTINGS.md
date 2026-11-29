@@ -54,7 +54,7 @@ The full Plan Mode prompt renders the resolved active tool list; prompts disting
 
 The managed loadout does not discover custom-provider extensions. A selected model requiring one may fail startup/readiness: deliver no task, report failure and clean up the run. Never silently substitute another model or unrestricted launch.
 
-The prompt must not contradict Plan Mode permissions. It should clearly distinguish forbidden source/code/config mutation from allowed durable plan/archive markdown updates.
+The prompt must not contradict Plan Mode permissions. It should clearly distinguish forbidden source/code/config mutation from allowed durable plan/archive markdown updates. The planning-only `present_plan` tool signals a finished chat proposal, an exact active README, or reopening the last offer; it does not grant mutation or execution authority. Draft writes and advisory replies are not presentation signals. See [Plan Review Choice](plan-mode/WORKFLOW.md#plan-review-choice).
 
 The prompt should prefer already-loaded project memory and documentation maps before asking the agent to re-read baseline docs.
 

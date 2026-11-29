@@ -40,10 +40,20 @@ function existingPlanPath(cwd: string, candidate?: string): string | undefined {
 	return file && existsSync(file.target) ? file.planPath : undefined;
 }
 
+export function findExistingPlanReadme(cwd: string, candidate: string): string | undefined {
+	if (/[\x00-\x1f\x7f-\x9f]/.test(candidate)) return;
+	const path = candidate.trim().replace(/^@/, "").replaceAll("\\", "/").replace(/^\.\//, "");
+	const prefix = `${PLAN_DIRECTORY}/`;
+	const slug = path.startsWith(prefix) ? path.slice(prefix.length).match(/^([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/)?.[1] : undefined;
+	if (slug) return existingPlanPath(cwd, `${prefix}${slug}/README.md`);
+	const planPath = getCurrentPlanReadmePath(path);
+	if (path !== planPath && (!isValidTouchedPlanPath(cwd, path) || !existsSync(resolve(cwd, path)))) return;
+	return existingPlanPath(cwd, planPath);
+}
+
 export interface PlanArtifactSnapshot {
 	currentPlanPath?: string;
 	pendingReviewPath?: string;
-	suppressChoiceForInlineRequest: boolean;
 	lastPlanningRequest?: string;
 	pendingInlinePlanningRequest?: string;
 	touchedPlanPaths: string[];
@@ -52,7 +62,6 @@ export interface PlanArtifactSnapshot {
 export class PlanArtifactController {
 	currentPlanPath: string | undefined;
 	pendingReviewPath: string | undefined;
-	suppressChoiceForInlineRequest = false;
 	lastPlanningRequest: string | undefined;
 	pendingInlinePlanningRequest: string | undefined;
 	touchedPlanPaths: string[] = [];
@@ -61,13 +70,11 @@ export class PlanArtifactController {
 		this.lastPlanningRequest = request;
 		this.pendingInlinePlanningRequest = request;
 		this.pendingReviewPath = undefined;
-		this.suppressChoiceForInlineRequest = true;
 	}
 
 	resetForFreshPlanning(): void {
 		this.currentPlanPath = undefined;
 		this.pendingReviewPath = undefined;
-		this.suppressChoiceForInlineRequest = false;
 		this.pendingInlinePlanningRequest = undefined;
 	}
 
@@ -107,17 +114,10 @@ export class PlanArtifactController {
 		}
 	}
 
-	loadExistingPlanPath(cwd: string, requestOrPath: string, preserveApproved = false): string | undefined {
-		if (/[\x00-\x1f\x7f-\x9f]/.test(requestOrPath)) return undefined;
-		const normalized = requestOrPath.trim().replace(/^@/, "").replace(/\\/g, "/").replace(/^\.\//, "");
-		const planPrefix = `${PLAN_DIRECTORY}/`;
-		const directoryMatch = normalized.startsWith(planPrefix) ? normalized.slice(planPrefix.length).match(/^([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/) : null;
-		const planPath = existingPlanPath(cwd, directoryMatch?.[1]
-			? `${PLAN_DIRECTORY}/${directoryMatch[1]}/README.md`
-			: getCurrentPlanReadmePath(normalized));
+	loadExistingPlanPath(cwd: string, candidate: string, preserveApproved = false): string | undefined {
+		const planPath = findExistingPlanReadme(cwd, candidate);
 		if (!planPath) return undefined;
 		this.setActivePlan(planPath, preserveApproved);
-		this.suppressChoiceForInlineRequest = false;
 		return planPath;
 	}
 
@@ -125,7 +125,6 @@ export class PlanArtifactController {
 		return {
 			...(this.currentPlanPath ? { currentPlanPath: this.currentPlanPath } : {}),
 			...(this.pendingReviewPath ? { pendingReviewPath: this.pendingReviewPath } : {}),
-			suppressChoiceForInlineRequest: this.suppressChoiceForInlineRequest,
 			...(this.lastPlanningRequest ? { lastPlanningRequest: this.lastPlanningRequest } : {}),
 			...(this.pendingInlinePlanningRequest ? { pendingInlinePlanningRequest: this.pendingInlinePlanningRequest } : {}),
 			touchedPlanPaths: [...this.touchedPlanPaths],
@@ -136,7 +135,6 @@ export class PlanArtifactController {
 		if (!snapshot) return;
 		this.currentPlanPath = snapshot.currentPlanPath;
 		this.pendingReviewPath = snapshot.pendingReviewPath;
-		this.suppressChoiceForInlineRequest = snapshot.suppressChoiceForInlineRequest;
 		this.lastPlanningRequest = snapshot.lastPlanningRequest;
 		this.pendingInlinePlanningRequest = snapshot.pendingInlinePlanningRequest;
 		this.touchedPlanPaths = [...snapshot.touchedPlanPaths];

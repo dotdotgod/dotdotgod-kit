@@ -30,16 +30,16 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 1. Run `/dd:plan`.
 2. Ask the agent to write or update `docs/plan/<task-slug>/README.md`.
 3. From normal mode, run `/dd:plan add inline request support` and confirm Plan Mode is enabled before the request is handled.
-4. While still in Plan Mode, run `/dd:plan refine this plan` and confirm it sends a planning request without disabling Plan Mode and without opening `Which active plan should be executed?`, even when active plans already exist or the turn updates `docs/plan/` markdown.
-5. Run `/dd:plan` without args and confirm it still toggles Plan Mode off. Confirm `/plan` and `/todos` are absent from command discovery and are not compatibility aliases.
-6. With no unresolved `Discussion Queue`, confirm full-page saved-plan review precedes execution. Test scrolling, action navigation (`←`/`→`, `Tab`, `Enter`), execute/stay/refine/cancel shortcuts, and iTerm2 wheel behavior.
+4. While still in Plan Mode, run `/dd:plan refine this plan`. Confirm draft writes do not open a chooser or review, even with existing active plans. Ask for a finished presentation from an inline request as well as from ordinary chat; both can offer the choice.
+5. Confirm `/dd:plan` without args and `Ctrl+Alt+P` still toggle. Confirm `/plan`, `/todos`, and any dedicated execution-review command are absent from discovery and are not compatibility aliases. Classifier failure and execution recovery must not suggest a removed command.
+6. With no unresolved `Discussion Queue`, confirm full-page saved-plan review precedes execution. Test scrolling, action navigation (`←`/`→`, `Tab`, `Enter`), `e` (Execute), `k` (Keep chatting), `Esc` (dismiss), and iTerm2 wheel behavior.
 7. Run the [Plan Decision Wizard smoke tests](PLAN_DECISION_WIZARD.md): sequential choices/custom answers, Back/Next drafts, editable batch summary, native editor IME/paste, and cancellation.
 8. Confirm exactly one batch follow-up updates the plan before separate execution approval. New unresolved questions reopen the wizard; required deferred items remain blocking.
 9. Verify equivalent fallback, noninteractive safety, duplicate IDs, and stale-result rejection using the focused wizard smoke tests.
-12. While active plans exist, ask to design or create a plan from scratch with phrasing such as `설계부터 진행하자` or `계획을 만들어보자`; confirm Pi does not open `Which active plan should be executed?`. Then ask to execute a named existing plan and confirm the chooser/review path still works.
-15. Trigger explicit execution review and choose stay/refine/cancel; confirm the same plan execution UI does not appear a second time at agent end.
-16. Resize narrow/short terminals with long Korean content. Wizard wrapping, PgUp/PgDn and all keyboard actions must work; saved-plan review stays unchanged.
-17. Confirm explanatory replies that do not touch `docs/plan/` do not show the action prompt or extract todos.
+12. While active plans exist, ask to start designing (`설계부터 진행하자`). Expect no review chooser. Interrupt a staged presentation before its final reply; expect no offer.
+15. For saved and chat targets, confirm TUI and RPC/native final review offers only Execute and Keep chatting (chat paging still has navigation). Choose Keep chatting or dismiss; confirm tools stay restricted, no follow-up is sent, and review does not reappear on its own. Reopen the review and select Execute once; expect exactly one execution handoff without another confirmation.
+16. Resize narrow/short terminals with long Korean content. Wizard wrapping, PgUp/PgDn and all keyboard actions must work; saved-plan review still scrolls and supports both final choices.
+17. Explain an investigation, ask a clarifying question, write a draft README or edit a support file without presenting it. Expect zero execution offers or handoffs, even with active plans on disk.
 18. Confirm no persistent `[plan-todo-list]` widget or dedicated todo command appears; extracted todo state remains available to review and execution flows.
 19. Verify external cwd reads; default-root Markdown writes succeed, while extra eligible targets require exact once/session approval. Check deny precedence and symlink escape rejection. Shell moves/deletions require execution mode everywhere.
 20. Block source/config, host instruction Markdown and implementation writes; these are trusted workflow guards, not an OS sandbox.
@@ -51,10 +51,10 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 26. Confirm later planning turns do not automatically repeat the one-shot planning advisory context refresh; global project-memory assessment remains independently owned.
 27. Confirm first-turn and later-turn hidden prompts use full and compact forms respectively while source/config mutation stays blocked.
 28. Confirm `pi --dd-plan --plan-extra-tools ctx_search,ctx_execute_file` adds only installed tools and renders the resolved tool list.
-29. Choose execute with and without extracted todos; confirm normal tools, execution guidance, and a queued follow-up naming the plan path.
+29. Choose Execute with and without extracted todos; confirm normal tools, execution guidance, and one handoff. Force a checkpoint write failure; expect restricted tools and no handoff.
 30. With extracted todos, confirm execution context includes the active plan path.
-31. In idle Plan Mode, try `실행하자`, `run this plan`, and `응` or `dmd` after a saved-plan presentation. Confirm immediate queue-first review without another agent turn. Try an affirmation after an unrelated question, an advisory question, and `run tests`; none should open review. Confirm only an explicit Execute choice starts execution.
-32. With multiple plans and none selected, confirm a review request offers a plan picker and Cancel; a missing named plan must not select another. Repeat with a configured `model` provider, then `decision.mode: "manual"` and confirm chat no longer auto-opens review while `/dd:plan <saved-path>` still loads the plan.
+31. With classification enabled, reopen a dismissed offer via recognized review intent; expect the same target without a planning turn. Verify named targets are exact and ambiguity opens a picker. Picker cancellation, missing names, and unrelated chat open no final offer.
+32. In TUI and interactive RPC, test with `decision.mode: "manual"` and with a failing classifier. Present an active README and a plain-prose chat proposal without a command. Dismiss each, get an advisory reply, then ask in chat to see the choice again. Expect the same offer, not the later reply. Delete/change the README, drop the chat entry, or change branch/mode before reopening: expect no stale offer, substitute, or execution. Idle `/dd:plan <saved-README-path>` presents the exact active README without a model turn; missing or escaping paths do not substitute.
 33. Confirm advisory questions remain lightweight and implementation-looking requests become durable plans first.
 34. Start without baseline docs in ordinary mode and `pi --dd-plan`. Confirm global state persists, the initial input remains unchanged, the read-only load tool is lifecycle-gated to the hidden instruction, and the original task resumes once.
 35. Plans require `dotdotgod graph impact` for intended files before source edits.

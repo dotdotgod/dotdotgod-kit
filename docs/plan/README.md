@@ -26,6 +26,8 @@ Prefer pausing or archiving stale work over leaving every possible future idea a
 
 ## Active Plans
 
+- [Pi commandless execution](pi-commandless-execution/README.md) — implemented: finished saved/chat plans open review; dismissed offers can be reopened in ordinary conversation (Q1 A).
+
 - `decision-classifier-support/` — active: add direct System One and Pi host classifiers for memory triage and Plan Mode review intent.
 
 - `plan-mode-chat-proposal-review/` — active: approve an exact chat proposal in Pi Plan Mode, with explicit review available when intent detection fails.
