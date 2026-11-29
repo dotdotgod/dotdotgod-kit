@@ -70,11 +70,11 @@ Prefetch consults the shared map, keyword-only `query --no-write --scope shared`
 
 Idle Pi Plan Mode checks intent when a saved plan or eligible chat reply exists. `model` uses its provider and deadline without retries; `advisory`/`always` use the active model (8–15 s); `manual` or invalid config makes no call. On failure, use `/dd:review`.
 
-Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. `chat_proposal` targets a concrete reply; verdicts only open review. See [classifier abstention and target binding](plan-mode/WORKFLOW.md#plan-review-choice). Chat host intent requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
+Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. Verdicts only open review. A reply to an eligible concrete chat proposal targets `chat_proposal` unless it explicitly refers to a listed saved plan. `named` requires an explicit reference to a specific listed plan by slug, path, or topic; a generic request to proceed does not select a slug. `current` requires a current saved plan or a saved plan explicitly presented in the latest reply. See [classifier abstention and target binding](plan-mode/WORKFLOW.md#plan-review-choice). Chat host intent requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
 
 ## Fail-Open Diagnostics
 
-Decision diagnostics contain only `dotdotgod decision: <error_code>` (a branch entry in Pi). Codes: `config_invalid`, `provider_unsupported_on_host`, `host_auth_unavailable`, `request_timeout`, `request_failed`, `response_invalid`, `prefetch_failed`, and `state_error`. Explicit Load and host approval remain available.
+Decision diagnostics contain only `dotdotgod decision: <error_code>` (a branch entry in Pi). Codes: `config_invalid`, `provider_unsupported_on_host`, `host_auth_unavailable`, `missing_api_key`, `request_timeout`, `request_failed`, `response_invalid`, `prefetch_failed`, and `state_error`. `missing_api_key` means the configured `apiKeyEnv` is unset or empty; no request is sent. Diagnostics do not include the variable name, its value, or raw provider errors. Explicit Load and host approval remain available.
 
 ## Traceability
 

@@ -89,7 +89,7 @@ import {
 export default function planModeExtension(pi: ExtensionAPI, options: { classifyExecutionIntent?: typeof classifyPlanExecutionIntent } = {}): void {
   let inputGeneration = 0;
   let lastClassifierErrorCandidateEntryId: string | undefined;
-  let skipAdvisoryReview = false;
+  let intentErrorReview: "suppressed" | "saved" | undefined;
   let chatRefinement: { identity: ChatProposalIdentity; pendingPrompt?: string } | undefined;
   let turnInput: { source: PlanningInputSource; text: string; executionFraming: boolean } | undefined;
   const modeLifecycle = new ModeLifecycleController();
@@ -249,7 +249,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
 
   function clearExecutionAuthority(): void {
     lastClassifierErrorCandidateEntryId = undefined;
-    skipAdvisoryReview = false;
+    intentErrorReview = undefined;
     chatRefinement = undefined;
     executionFlow.cancelPendingHandoff();
     pendingAdmissions.clear();
@@ -517,7 +517,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
       if (!planArtifact.touchedPlanPaths.includes(normalizedPath)) {
         planArtifact.markTouched(normalizedPath);
       }
-      if (path && isActivePlanMarkdownPath(ctx.cwd, path)) {
+      if (!intentErrorReview && path && isActivePlanMarkdownPath(ctx.cwd, path)) {
         const candidate = validatePlanPath(ctx.cwd, getCurrentPlanReadmePath(relative(ctx.cwd, resolve(ctx.cwd, normalizeToolPath(path)))));
         if (candidate) planArtifact.setActivePlan(candidate, executionEvidence.attemptId !== undefined);
       }
@@ -533,6 +533,15 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
     if (event.toolName === "edit" || event.toolName === "write") {
       const path = getToolPath(event.input);
       if (event.isError || !path) return;
+      if (intentErrorReview && modeLifecycle.mode === "planning") {
+        // After an intent error, only a successful README save can replace the pending review.
+        const target = resolve(ctx.cwd, normalizeToolPath(path));
+        const candidate = validatePlanPath(ctx.cwd, relative(ctx.cwd, target));
+        if (candidate && resolve(ctx.cwd, candidate) === target) {
+          planArtifact.setActivePlan(candidate, executionEvidence.attemptId !== undefined);
+          intentErrorReview = "saved";
+        }
+      }
       trackPendingImpact(ctx, path);
       if (modeLifecycle.executing && executionEvidence.recordObservedEdit(ctx.cwd, path)) updateStatus(ctx);
       persistState();
@@ -611,7 +620,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
     if (verdict.errorCode) {
       if (ctx.hasUI) {
         if (candidate) lastClassifierErrorCandidateEntryId = candidate.entryId;
-        skipAdvisoryReview = true;
+        intentErrorReview = "suppressed";
         ctx.ui.notify(`Plan intent check failed (${verdict.errorCode}). Run /dd:review to review and execute without toggling Plan Mode.`, "warning");
       }
       pi.appendEntry("plan-mode-intent-error", { errorCode: verdict.errorCode, source: verdict.source });
@@ -833,10 +842,9 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
 
   pi.on("agent_end", async (_event, ctx) => {
     if (modeLifecycle.mode !== "planning") return;
-    if (skipAdvisoryReview) {
-      skipAdvisoryReview = false;
-      return;
-    }
+    const skipAdvisoryReview = intentErrorReview === "suppressed";
+    intentErrorReview = undefined;
+    if (skipAdvisoryReview) return;
     if (planArtifact.suppressChoiceForInlineRequest) {
       planArtifact.suppressChoiceForInlineRequest = false;
       planArtifact.pendingReviewPath = undefined;
@@ -913,7 +921,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
     const reviewGeneration = modeLifecycle.beginReview();
     if (reviewGeneration === undefined) return;
     lastClassifierErrorCandidateEntryId = undefined;
-    skipAdvisoryReview = false;
+    intentErrorReview = undefined;
     planArtifact.suppressChoiceForInlineRequest = false;
     if (inferredPlanPath) planArtifact.pendingReviewPath = inferredPlanPath;
     const inputId = inputGeneration;

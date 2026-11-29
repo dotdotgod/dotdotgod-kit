@@ -6,8 +6,20 @@ import { test, type TestContext } from "node:test";
 import projectMemory from "../extensions/project-memory/index.ts";
 import { PROJECT_MEMORY_EXPLICIT_LOAD_MARKER, PROJECT_MEMORY_LOAD_TOOL } from "../extensions/project-memory/context.ts";
 
+const isolatedHome = new WeakSet<TestContext>();
+
 function fixture(t: TestContext, decision?: object, initialized = true) {
 	const cwd = mkdtempSync(join(tmpdir(), "dotdotgod-pi-memory-"));
+	// A test may create several fixtures; restore only the original HOME.
+	if (!isolatedHome.has(t)) {
+		const previousHome = process.env.HOME;
+		t.after(() => {
+			if (previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = previousHome;
+		});
+		isolatedHome.add(t);
+	}
+	process.env.HOME = cwd;
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	if (initialized) writeFileSync(join(cwd, "dotdotgod.config.json"), JSON.stringify({ decision }));
 	mkdirSync(join(cwd, "docs"));

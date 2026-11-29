@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { SYSTEM_ONE_BASE_URL } from './config.mjs';
 
 export const DECISION_ERROR_CODES = Object.freeze([
-  'config_invalid', 'provider_unsupported_on_host', 'host_auth_unavailable', 'request_timeout',
+  'config_invalid', 'provider_unsupported_on_host', 'host_auth_unavailable', 'missing_api_key', 'request_timeout',
   'request_failed', 'response_invalid', 'prefetch_failed', 'state_error',
 ]);
 export function formatDecisionError(errorCode) {
@@ -60,7 +60,7 @@ async function readProviderResponse(response) {
 async function postDecision(profile, url, payload, signal) {
   const { apiKeyEnv } = profile;
   const apiKey = apiKeyEnv ? process.env[apiKeyEnv] : profile.apiKey;
-  if (apiKeyEnv && !apiKey) throw new DecisionError('request_failed');
+  if (apiKeyEnv && !apiKey) throw new DecisionError('missing_api_key');
   const response = await fetch(url, {
     method: 'POST', redirect: 'error', signal,
     headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },

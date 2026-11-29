@@ -163,7 +163,7 @@ test('decision short-circuits uninitialized/global, inline opt-out, explicit loa
 });
 
 test('C-06: fixed error codes, invalid/symlink/oversized config fail open without global fallback', async (t) => {
-  const codes = ['config_invalid', 'provider_unsupported_on_host', 'host_auth_unavailable', 'request_timeout', 'request_failed', 'response_invalid', 'prefetch_failed', 'state_error'];
+  const codes = ['config_invalid', 'provider_unsupported_on_host', 'host_auth_unavailable', 'missing_api_key', 'request_timeout', 'request_failed', 'response_invalid', 'prefetch_failed', 'state_error'];
   assert.deepEqual(DECISION_ERROR_CODES, codes);
   for (const code of codes) assert.equal(formatDecisionError(code), `dotdotgod decision: ${code}`);
   assert.equal(formatDecisionError('SECRET\nraw URL'), 'dotdotgod decision: state_error');
@@ -188,6 +188,17 @@ test('C-06: fixed error codes, invalid/symlink/oversized config fail open withou
   assert.deepEqual(auth, { kind: 'advice', action: 'full', refs: [], errorCode: 'host_auth_unavailable' });
   const broken = await evaluate({ state: { getLoadState: () => { throw Error('raw sqlite error'); } } });
   assert.deepEqual(broken, { kind: 'advice', action: 'full', refs: [], errorCode: 'state_error' });
+});
+
+test('missing apiKeyEnv fails open with only the canonical diagnostic', async t => {
+  const apiKeyEnv = 'DDG_TEST_MISSING_DECISION_API_KEY';
+  const previous = process.env[apiKeyEnv];
+  delete process.env[apiKeyEnv];
+  if (previous !== undefined) t.after(() => { process.env[apiKeyEnv] = previous; });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'));
+  const { evaluate } = fixture(t, { mode: 'model', provider: 'system-one', model: 'stub', apiKeyEnv });
+  assert.deepEqual(await evaluate(), { kind: 'advisory', errorCode: 'missing_api_key' });
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('S-08: excerpt redacts before 2000-character cut including secrets straddling the boundary', () => {

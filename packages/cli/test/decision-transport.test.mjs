@@ -41,9 +41,23 @@ test('System One HTTP sends only the golden typed payload, refuses redirects, an
   await assert.rejects(direct(), /^Error: response_invalid$/);
   next = () => new Response('```json\n{}\n```');
   await assert.rejects(direct(), /^Error: response_invalid$/);
-  await assert.rejects(direct({ profile: { ...classifier, provider: 'system-one', apiKeyEnv: 'DDG_UNSET_TEST_SYSTEM_ONE_KEY' } }), /^Error: request_failed$/);
   await assert.rejects(direct({ signal: AbortSignal.abort('FIXTURE_SECRET') }), /^Error: request_timeout$/);
   assert.equal(fetch.mock.callCount(), 5);
+});
+
+test('missing apiKeyEnv fails both direct transports before fetch', async t => {
+  const apiKeyEnv = 'DDG_TEST_MISSING_DECISION_API_KEY';
+  const previous = process.env[apiKeyEnv];
+  delete process.env[apiKeyEnv];
+  if (previous !== undefined) t.after(() => { process.env[apiKeyEnv] = previous; });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'));
+  await assert.rejects(classifyDecisionState({
+    profile: { ...classifier, provider: 'system-one', apiKeyEnv }, state, questions,
+  }), /^Error: missing_api_key$/);
+  await assert.rejects(complete({
+    profile: { ...classifier, provider: 'openai-compatible', apiKeyEnv },
+  }), /^Error: missing_api_key$/);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('shared strict classifier validation rejects missing, invalid, and inconsistent answers on both transports', async t => {

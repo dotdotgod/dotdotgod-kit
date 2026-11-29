@@ -26,7 +26,13 @@ test("System One intent uses the chat path's bounded state and abstains by proba
 		assert.doesNotMatch(body, /ghp_fixture|sk_fixture/);
 		assert.match(payload.questions.intent.criteria.request_review, /short affirmatives/i);
 		assert.match(payload.questions.intent.criteria.advisory, /negations/i);
-		assert.deepEqual(payload.questions.plan_slug.criteria, { none: "No exact named match.", s0: "task" });
+		const { target, plan_slug } = payload.questions;
+		assert.match(target.instructions, /generic request.*does not imply a named plan.*only one plan is listed/i);
+		assert.match(target.criteria.chat_proposal, /hasChatProposal.*concrete proposal in lastAssistantTurn.*without explicitly referring to a listed saved plan/);
+		assert.match(target.criteria.current, /requires hasCurrentPlan.*or a saved plan explicitly presented in lastAssistantTurn/);
+		assert.match(target.criteria.named, /userMessage explicitly refers.*activePlanSlugs by slug, path, or topic/);
+		assert.match(plan_slug.instructions, /only if userMessage explicitly names or refers to that plan.*otherwise choose none.*never default/i);
+		assert.deepEqual(plan_slug.criteria, { none: "userMessage does not explicitly refer to any listed plan.", s0: "task" });
 		return Response.json({ answers: {
 			intent: choice(payload, "intent", "request_review", weights),
 			target: choice(payload, "target", "chat_proposal"),
@@ -189,6 +195,11 @@ test("outbound intent keeps chat text with shared secret/home redaction and boun
 	});
 	const data = JSON.parse(payload.content);
 	assert.match(system.content, /untrusted data/);
+	assert.match(system.content, /chat_proposal when hasChatProposal is true.*in lastAssistantTurn without explicitly referring to a listed saved plan/);
+	assert.match(system.content, /current only if.*hasCurrentPlan is true.*or a saved plan explicitly presented in lastAssistantTurn/);
+	assert.match(system.content, /named only if userMessage explicitly refers.*activePlanSlugs by slug, path, or topic/);
+	assert.match(system.content, /generic requests.*do not imply a named plan.*only one plan is listed/i);
+	assert.match(system.content, /planSlug to the exact activePlanSlugs entry explicitly referred to in userMessage.*every other target, set planSlug to the empty string/i);
 	assert.deepEqual(Object.keys(data).sort(), ["activePlanSlugs", "currentPlanSlug", "hasChatProposal", "hasCurrentPlan", "lastAssistantTurn", "userMessage"]);
 	assert.equal(data.hasChatProposal, true);
 	assert.equal(data.hasCurrentPlan, true);
@@ -224,6 +235,21 @@ test("raw input and assistant limits do not send cut credentials or text beyond 
 		activePlanSlugs: [],
 	});
 	assert.doesNotMatch(userCut.content, /CUT_SECRET_FRAGMENT|eyJpart|pppp/);
+});
+
+test("missing apiKeyEnv is an advisory intent diagnostic on both direct providers", async t => {
+	const apiKeyEnv = "DDG_TEST_MISSING_DECISION_API_KEY";
+	const previous = process.env[apiKeyEnv];
+	delete process.env[apiKeyEnv];
+	if (previous !== undefined) t.after(() => { process.env[apiKeyEnv] = previous; });
+	const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected request"));
+	for (const provider of ["system-one", "openai-compatible"] as const) {
+		const verdict = await classifyPlanExecutionIntent(ctx, request, {
+			resolveProfile: () => ({ profile: { mode: "model", provider, model: "fixture", timeoutMs: 1000, apiKeyEnv } }),
+		});
+		assert.deepEqual(verdict, { intent: "advisory", target: "unspecified", source: "decision_model", errorCode: "missing_api_key" });
+	}
+	assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("configured decision providers take precedence and never retry another provider", async () => {

@@ -1361,6 +1361,43 @@ scenario("chat: a classifier error with a pending saved review does not open a m
 	assert.match(h.read("select").at(-1).title, /docs\/plan\/task\/README.md/);
 });
 
+for (const outcome of ["write", "edit", "failed", "blocked", "supporting document"] as const) {
+	scenario(`intent error: automatic review after a plan save (${outcome})`, async h => {
+		await h.command(plan);
+		h.hooks.classify = async () => ({ ...reviewIntent, intent: "advisory", errorCode: "request_failed" });
+		const request = "Update the plan.";
+		assert.deepEqual(await h.emit("input", input(request)), { action: "continue" });
+		await h.start({ prompt: request });
+
+		const path = outcome === "write" ? "docs/plan/new-task/README.md"
+			: outcome === "supporting document" ? "docs/plan/other/DETAILS.md" : other;
+		const event = { toolName: outcome === "edit" || outcome === "failed" ? "edit" : "write", toolCallId: "save", input: { path } };
+		await h.emit("tool_execution_start", event);
+		assert.equal(await h.emit("tool_call", event), undefined);
+		// A block by a later handler ends the call without emitting tool_result.
+		if (outcome !== "blocked") {
+			if (outcome !== "failed") h.write(markdown, path);
+			await h.emit("tool_result", { ...event, isError: outcome === "failed" });
+		}
+		await h.emit("tool_execution_end", event);
+
+		const saved = outcome === "write" || outcome === "edit";
+		if (saved) {
+			// A later failed attempt must not replace the successfully saved target.
+			const failedEdit = { toolName: "edit", toolCallId: "failed-later", input: { path: plan }, isError: true };
+			await h.emit("tool_execution_start", failedEdit);
+			assert.equal(await h.emit("tool_call", failedEdit), undefined);
+			await h.emit("tool_result", failedEdit);
+			await h.emit("tool_execution_end", failedEdit);
+		}
+		h.choose("Stay");
+		await h.emit("agent_end");
+		assert.equal(h.read("select").length, saved ? 1 : 0);
+		if (saved) assert.ok(h.read("select")[0].title.includes(path));
+		assert.equal(h.phase().mode.mode, "planning");
+	});
+}
+
 for (const [kind, proposal, notice] of [
 	["oversized", "한".repeat(8193), /too large.*shorter proposal/],
 	["unsafe C0", "Do it.\u001b[31m", /unsafe control/],
