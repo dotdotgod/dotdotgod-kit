@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_13_2.md`: hard-deny GNU-prefixed destructive commands, multicall wrappers, and symlinked destructive command names in Pi Plan Mode.
+
 - `RELEASE_0_13_1.md`: preserve Plan Mode review after intent errors, clarify intent targets, and report missing decision API keys.
 
 - `RELEASE_0_13_0.md`: classifier-based memory triage and Plan Mode review for saved plans and chat proposals.
