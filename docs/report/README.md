@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_13_0.md`: classifier-based memory triage and Plan Mode review for saved plans and chat proposals.
+
 - `RELEASE_0_12_1.md`: decouple Load from index builds, unify index storage on SQLite WAL with HNSW, and add MCP background indexing.
 
 - `RELEASE_0_12_0.md`: consolidate adapters and context runtime into unified `@dotdotgod/cli` (`0.12.0`), unify advisory project-memory loading, and add the Pi Plan Mode execution verification loop.
