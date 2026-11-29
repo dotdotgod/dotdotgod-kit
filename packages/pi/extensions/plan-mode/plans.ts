@@ -71,7 +71,7 @@ export interface PlanExecutionTargetBindingInput {
 export type ReviewTarget = { kind: "saved"; planPath: string } | ({ kind: "chat" } & ChatProposalIdentity);
 export type PlanExecutionTargetResolution =
 	| { status: "resolved"; target: ReviewTarget }
-	| { status: "ambiguous"; candidates: ReviewTarget[] }
+	| { status: "ambiguous" }
 	| { status: "missing"; missingNamedTarget?: true };
 
 const DISCUSSION_QUEUE_RESOLVED_STATES = new Set<DiscussionQueueItemState>(["answered", "deferred", "accepted_risk"]);
@@ -203,12 +203,12 @@ export function bindPlanExecutionTarget(input: PlanExecutionTargetBindingInput):
 	const bound = [input.pendingPlanChoicePath, input.currentPlanPath].find(path => path && active.includes(path));
 	if (target === "chat_proposal") {
 		if (!chat) return missing;
-		return bound ? { status: "ambiguous", candidates: [saved(bound), chat] } : resolved(chat);
+		return resolved(chat);
 	}
 	if (target !== "ambiguous" && bound) return resolved(saved(bound));
 	const candidates = [...(chat ? [chat] : []), ...active.map(saved)];
 	if (!candidates.length) return missing;
-	return candidates.length === 1 && target !== "ambiguous" ? resolved(candidates[0]!) : { status: "ambiguous", candidates };
+	return { status: "ambiguous" };
 }
 
 export function extractPathMentions(text: string): string[] {

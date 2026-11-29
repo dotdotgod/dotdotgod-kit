@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,7 +21,6 @@ const { ChildManager } = await jiti.import(modulePath("children/manager.ts")) as
 const { ExecutionEvidenceController } = await jiti.import(modulePath("controllers/execution-evidence.ts")) as typeof import("../extensions/plan-mode/controllers/execution-evidence.ts");
 const plan = "docs/plan/task/README.md";
 const other = "docs/plan/other/README.md";
-const otherLabel = `Saved plan: ${other}`;
 const markdown = "# Task\n## Plan:\n1. Implement it\n2. Verify behavior\n";
 const checks = "## Verification\n```sh\npnpm test\ngit status --short\n```\n";
 const queue = "## Discussion Queue\n- [ ] Q1 scope blocks-execute-review: Pick storage?\n  - Options:\n    - A: Markdown\n  - Status: open\n";
@@ -240,25 +239,77 @@ scenario("negative verdicts preserve pending review and extension inputs preserv
 	assert.equal(h.read("select").length, 0);
 });
 
-scenario("intent picker binds exact offered targets and does not substitute for a missing named plan", async h => {
+for (const hasUI of [true, false]) scenario(`ambiguous review saves one bound plan (UI=${hasUI})`, async h => {
+	h.ctx.hasUI = hasUI;
+	h.ctx.mode = hasUI ? "rpc" : "print";
+	await h.command();
+	h.hooks.classify = async () => ({ ...reviewIntent, target: "ambiguous" });
+	const prompt = "Review the deployment plan";
+	const existing = [plan, other].map(path => readFileSync(join(h.cwd, path), "utf8"));
+	assert.deepEqual(await h.emit("input", input(prompt)), { action: "continue" });
+	const fresh = h.phase().artifact.freshPlan.path as string;
+	assert.match(fresh, /^docs\/plan\/review-[a-f0-9-]+\/README\.md$/);
+	assert.equal(existsSync(join(h.cwd, fresh)), false);
+	assert.match((await h.start({ prompt })).content, /did not identify a plan/);
+	const call = { toolName: "write", toolCallId: "fresh-write", input: { path: fresh } };
+	const wrong = await h.emit("tool_call", { ...call, input: { path: plan } });
+	assert.equal(wrong.block, true);
+	assert.equal((await h.emit("tool_call", { toolName: "present_plan", input: { source: "chat" } })).block, true);
+	assert.equal(await h.emit("tool_call", call), undefined);
+	assert.equal((await h.emit("tool_call", { ...call, toolCallId: "duplicate-write" })).block, true);
+	await h.emit("tool_result", { ...call, isError: true });
+	await h.settled();
+	assert.equal(h.phase().artifact.freshPlan.saved, false);
+	assert.equal(existsSync(join(h.cwd, fresh)), false);
+	assert.deepEqual(await h.emit("input", input(prompt)), { action: "continue" });
+	assert.equal(h.phase().artifact.freshPlan.path, fresh);
+	await h.start({ prompt });
+	assert.equal(await h.emit("tool_call", call), undefined);
+	h.write("# New deployment plan", fresh);
+	const receipt = await h.emit("tool_result", { ...call, isError: false, content: [] });
+	assert.equal(receipt.content.at(-1).text, `Created plan: ${fresh}`);
+	assert.equal(h.phase().artifact.currentPlanPath, fresh);
+	await h.settled();
+	h.hooks.classify = async () => ({ ...reviewIntent, intent: "advisory" });
+	const followup = "Add verification";
+	assert.deepEqual(await h.emit("input", input(followup)), { action: "continue" });
+	assert.ok((await h.start({ prompt: followup })).content.includes(`bound plan ${fresh}`));
+	const edit = { ...call, toolName: "edit", toolCallId: "follow-up-edit" };
+	assert.equal((await h.emit("tool_call", { ...edit, input: { path: other } })).block, true);
+	assert.equal(await h.emit("tool_call", edit), undefined);
+	h.write("# New deployment plan\n## Verification", fresh);
+	await h.emit("tool_result", { ...edit, isError: false });
+	assert.deepEqual(readdirSync(join(h.cwd, "docs/plan")).sort(), ["other", fresh.split("/")[2], "task"].sort());
+	assert.deepEqual([plan, other].map(path => readFileSync(join(h.cwd, path), "utf8")), existing);
+	assert.equal(h.read("select").length, 0);
+	assert.equal(h.phase().mode.mode, "planning");
+});
+
+scenario("fresh review refuses a pre-existing destination; named misses do not create a plan", async h => {
 	await h.command();
 	h.hooks.classify = async (_ctx, { userMessage }) => ({
-		...reviewIntent, target: userMessage === "missing-plan 실행해줘" ? "missing_named" : "ambiguous",
+		...reviewIntent, target: userMessage.startsWith("Missing") ? "missing_named" : "ambiguous",
 	});
-	h.choose("Cancel");
-	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
-	assert.equal(h.read("select").length, 1);
-	assert.deepEqual(await h.emit("input", input("missing-plan 실행해줘")), { action: "handled" });
+	assert.deepEqual(await h.emit("input", input("Missing plan")), { action: "handled" });
 	assert.match(h.read("notify").at(-1).message, /No other plan/);
-	assert.equal(h.read("select").length, 1);
-	h.hooks.select = async (_title, labels) => labels.includes(otherLabel) ? otherLabel : "Execute the plan";
-	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
-	assert.match(h.read("select").at(-1).title, /other/);
-	assert.equal(h.phase().mode.mode, "planning"); // Unoffered zero-todo Execute label rejected.
-	h.hooks.select = async (_title, labels) => labels.includes(otherLabel) ? otherLabel : labels.find(label => label.startsWith("Execute"));
-	assert.deepEqual(await h.emit("input", input("실행하자")), { action: "handled" });
-	assert.equal(h.phase().mode.mode, "executing");
-	assert.equal(h.phase().artifact.currentPlanPath, other);
+	assert.equal(h.phase().artifact.freshPlan, undefined);
+	const prompt = "Review a plan";
+	await h.emit("input", input(prompt));
+	const path = h.phase().artifact.freshPlan.path;
+	await h.start({ prompt });
+	h.write("existing content", path);
+	const result = await h.emit("tool_call", { toolName: "write", toolCallId: "collision", input: { path } });
+	assert.match(result.reason, /already exists/);
+	assert.equal(readFileSync(join(h.cwd, path), "utf8"), "existing content");
+	assert.equal(h.phase().artifact.freshPlan.saved, false);
+});
+
+scenario("a read in a trusted project with custom roots requests no policy confirmation", async h => {
+	h.ctx.isProjectTrusted = () => true;
+	writeFileSync(join(h.cwd, "dotdotgod.config.json"), JSON.stringify({ documentation: { root: "knowledge" } }));
+	await h.command();
+	assert.equal(await h.emit("tool_call", { toolName: "read", input: { path: "screenshot.png" } }), undefined);
+	assert.equal(h.read("select").length, 0);
 });
 
 scenario("typed classifier rejects stale named plans and cannot grant execution without the offered Execute choice", async h => {
@@ -1250,12 +1301,11 @@ scenario("H9 tool end removes native admission and managed hc routing", async h 
 	const previousPath = process.env.PATH;
 	const bin = join(h.cwd, "bin");
 	mkdirSync(bin);
-	for (const name of ["inspect", "hc"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	writeFileSync(join(bin, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	process.env.PATH = `${bin}:${previousPath ?? ""}`;
 	try {
 		await h.command();
-		h.hooks.select = async () => "Allow same invocation this session";
-		for (const [id, command] of [["admission", join(bin, "inspect")], ["managed", `'${join(bin, "hc")}' send foreign 'preview only'`]]) {
+		for (const [id, command] of [["admission", "pwd"], ["managed", `'${join(bin, "hc")}' send foreign 'preview only'`]]) {
 			const event = { toolName: "bash", toolCallId: id, input: { command } };
 			assert.equal(await h.emit("tool_call", event), undefined);
 			await h.emit("tool_execution_end", event);
@@ -1495,7 +1545,7 @@ scenario("chat: finished zero-file plain prose opens full RPC review and settles
 	assert.equal(h.phase().mode.mode, "off");
 });
 
-scenario("chat: a bound saved plan forces a picker before its decision wizard", async h => {
+scenario("chat: a new presentation directly reviews the chat even with a bound saved plan", async h => {
 	unlinkSync(join(h.cwd, other));
 	await h.command();
 	h.chooseChat("Keep chatting");
@@ -1504,10 +1554,11 @@ scenario("chat: a bound saved plan forces a picker before its decision wizard", 
 
 	h.write(markdown + queue);
 	await h.bind(plan);
-	h.hooks.select = async (_title, choices) => choices.find(label => label.startsWith("Saved plan:")) ?? "Cancel";
+	const count = h.read("select").length;
+	h.chooseChat("Keep chatting");
 	await h.present("chat", undefined, chatEntry("Propose a different narrow chat change.", "different"));
-	assert.deepEqual(h.read("select").at(-2).choices, [`Saved plan: ${plan}`, "Chat proposal", "Cancel"]);
-	assert.match(h.read("select").at(-1).title, /Pick storage/);
+	assert.equal(h.read("select").length, count + 1);
+	assert.match(h.read("select").at(-1).title, /Propose a different narrow chat change/);
 	assert.equal(h.read("follow-up").length, 0);
 });
 
@@ -1799,7 +1850,10 @@ scenario("chat: ineligible latest assistant never auto-reviews an older reply", 
 		chatEntry(" \n ", "empty"), chatEntry("No stable id", ""), toolOnly,
 	]) {
 		await h.fork("latest", [h.active().find(e => e.customType === "plan-mode"), older, latest]);
-		h.hooks.classify = async () => assert.fail("no reviewable source");
+		h.hooks.classify = async (_ctx, payload) => {
+			assert.equal(payload.hasChatProposal, false);
+			return { ...reviewIntent, intent: "advisory" };
+		};
 		assert.deepEqual(await h.emit("input", input("go ahead")), { action: "continue" });
 		await h.offerChat();
 		assert.equal(h.read("select").length, 0);

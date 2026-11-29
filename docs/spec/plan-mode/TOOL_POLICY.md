@@ -4,41 +4,20 @@
 
 While the authoritative lifecycle is `planning` or `reviewing`:
 
-- Reading files and searching the project are allowed.
-- The default active tool list is conservative; see [`../PLAN_MODE_TOOL_SETTINGS.md`](../PLAN_MODE_TOOL_SETTINGS.md) for optional extra installed tools.
-- Verified argument-aware read commands are allowed. Unknown simple commands offer Deny, Allow once, or Allow same invocation this session; identifiable native targets also offer Always allow this project and Always allow all projects. Unavailable UI or cancellation denies. Shell operators, wrappers, destructive/implementation commands and unknown tool classes remain blocked. Direct MCP batches authorize every entry before any execution and revalidate context before dispatch.
-- `edit` and `write` allow Markdown planning documents under approved roots or exact extra targets, not implementation edits. Source/config and host instruction Markdown remain forbidden. See [policy settings](../PLAN_MODE_TOOL_SETTINGS.md).
-- Moving, deleting, or creating directories through shell commands requires execution mode everywhere, including plan/archive paths.
-- These planning workflow guards do not provide a filesystem sandbox.
+- Host-permitted read-only operations are available without Plan Mode approval, including outside the project. See [tool settings](../PLAN_MODE_TOOL_SETTINGS.md) for the default surface and optional tool exposure.
+- Shell and MCP execution admit verified reads only. Unknown commands and write/execute options are rejected without prompting. MCP batches check every entry before dispatch, including nested calls. Git disables external diff/text-conversion commands, fsmonitor, pagers and optional writes; ripgrep ignores inherited configuration.
+- Only `edit` and `write` of active plan Markdown under `<documentation.root>/plan/<task-slug>/` may author files. There are no project activation or command/file grant workflows. Reads and writes remain subject to independent host and filesystem controls. These guards are not a filesystem sandbox.
+- Use installed dotdotgod context tools for inspection. They may maintain derived cache metadata and do not authorize source, docs, or config mutation.
 
 The `executing` and `off` states do not apply these planning-only mutation restrictions. Todo presence or count never grants or revokes mutation permission; only the lifecycle state does.
 
-## Policy and Managed Children
+## Managed Children
 
-User/project `planMode` configuration remains manually edited; no general policy editor or `/dd:plan-policy` command is provided. Individual eligible command approvals may be remembered in the separate local-user store described in [policy settings](../PLAN_MODE_TOOL_SETTINGS.md), without modifying those configurations. In-context approval activates a trusted project's exact revision separately from generic once/session approvals. Configuration data is separate from runtime activation. Denies win; policy, root, environment, executable identity, mode or session changes invalidate relevant grants. Explicit environment overrides and non-default shell contexts are once-only. Unknown MCP execution is also once-only because Pi cannot attest the separate executor environment; verified built-in reads remain allowed. Git read execution disables external helpers/pagers, and rg ignores inherited config.
+The existing native `hc run --bg pi --dd-plan [task]` route still requires explicit launch approval and an audited Pi bootstrap. The child starts without the task; authenticated loaded-plugin readiness must precede delivery. Missing or failed bootstrap means no task and scoped cleanup, never unrestricted retry. There is no `/dd:plan-child` command or host patch.
 
-Use the existing native `bash` path: `hc run --bg pi --dd-plan [task]` routes internally through explicit launch approval, the audited Pi plugin/bootstrap loadout and inherited ceiling. The child starts without the task; authenticated loaded-plugin readiness must precede task delivery. Missing/failed bootstrap means no task and scoped cleanup, never unrestricted retry. There is no `/dd:plan-child` command or custom manager tool, and no Pi host patch is required.
+Existing `hc send/wait/get/read/interrupt/kill/rm` lifecycle operations require owned child IDs. Read-only `hc ls` inspection needs no command approval and grants no terminal ownership. Stateful hc calls through MCP execution remain denied. Remote launches, templates and custom launch flags are outside the managed route.
 
-Existing `hc send/wait/get/read/interrupt/kill/rm` lifecycle operations require an owned child ID; unrelated IDs are rejected. `hc ls` inspection uses generic command approval rather than granting ownership of listed terminals. Stateful hc calls through MCP execution are explicitly denied with guidance to use native `bash`; ordinary read inspections retain their normal policy. Remote launches, templates and custom launch flags are outside this supported Plan Mode route and rejected as scope limitations, not declarations that hc itself lacks those features.
-
-Children inherit activated manual-policy ceilings, not parent once/session or remembered command grants, nor new approval rights. Environment-mismatched persistent activations remain unavailable, never silently rebound. Reload, parent narrowing, disconnect or session change ends authority. Registry-bound cleanup and cancellation are best effort for in-flight operations: trusted plugin/tool controls are not an OS sandbox. Live-host acceptance must be checked separately.
-
-## Dotdotgod Commands
-
-Bounded dotdotgod context/status commands are auto-allowed when invoked directly as `dotdotgod ...` or through `node packages/cli/bin/dotdotgod.mjs ...`:
-
-- `status`
-- `query`
-- `resolve`
-- `expand`
-- `graph impact`
-- `graph communities`
-- read-only `config`
-- `index`
-
-`index`, `query`, `resolve`, `expand`, `graph impact`, and `graph communities` are project-content safe but may create or refresh ignored `.dotdotgod/` cache metadata. They must not modify source, docs, or config files.
-
-
+Children inherit the active plan directory and verified-read restrictions, not additional grants. Reload, parent narrowing, disconnect, or session change ends authority. Cleanup and in-flight cancellation are best effort. Live-host acceptance must be checked separately.
 
 ## Pending Impact Checks
 
@@ -72,10 +51,7 @@ For `docs/plan/` and `docs/archive/` housekeeping, impact checks are not require
   - [packages/pi/extensions/plan-mode/children/hc-command.ts](../../../packages/pi/extensions/plan-mode/children/hc-command.ts)
   - [packages/pi/extensions/plan-mode/children/manager.ts](../../../packages/pi/extensions/plan-mode/children/manager.ts)
   - [packages/pi/extensions/plan-mode/children/bootstrap.ts](../../../packages/pi/extensions/plan-mode/children/bootstrap.ts)
-  - [packages/pi/extensions/plan-mode/policy/durable.ts](../../../packages/pi/extensions/plan-mode/policy/durable.ts)
   - [packages/pi/extensions/plan-mode/policy/admission.ts](../../../packages/pi/extensions/plan-mode/policy/admission.ts)
-  - [packages/pi/extensions/plan-mode/policy/native-binary.ts](../../../packages/pi/extensions/plan-mode/policy/native-binary.ts)
-  - [packages/pi/extensions/plan-mode/policy/ui.ts](../../../packages/pi/extensions/plan-mode/policy/ui.ts)
 - Verified by:
   - [packages/pi/test/plan-mode-utils.test.ts](../../../packages/pi/test/plan-mode-utils.test.ts)
   - [packages/pi/test/context-execution-gates.test.ts](../../../packages/pi/test/context-execution-gates.test.ts)
@@ -84,8 +60,6 @@ For `docs/plan/` and `docs/archive/` housekeeping, impact checks are not require
   - [packages/pi/test/plan-mode-commands.test.ts](../../../packages/pi/test/plan-mode-commands.test.ts)
   - [packages/pi/test/plan-mode-children.test.ts](../../../packages/pi/test/plan-mode-children.test.ts)
   - [docs/test/README.md](../../test/README.md)
-  - [packages/pi/test/plan-mode-durable.test.ts](../../../packages/pi/test/plan-mode-durable.test.ts)
-  - [packages/pi/test/plan-mode-durable-boundaries.test.ts](../../../packages/pi/test/plan-mode-durable-boundaries.test.ts)
   - [packages/pi/test/plan-mode-admission-handlers.test.ts](../../../packages/pi/test/plan-mode-admission-handlers.test.ts)
 - Related docs:
   - [docs/spec/plan-mode/README.md](README.md)
@@ -98,5 +72,5 @@ For `docs/plan/` and `docs/archive/` housekeeping, impact checks are not require
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/pi/extensions/plan-mode/index.ts","packages/pi/extensions/plan-mode/utils.ts","packages/pi/extensions/plan-mode/policy/runtime.ts","packages/pi/extensions/plan-mode/policy/invocation.ts","packages/pi/extensions/plan-mode/policy/execution.ts","packages/pi/extensions/plan-mode/children/hc-command.ts","packages/pi/extensions/plan-mode/children/manager.ts","packages/pi/extensions/plan-mode/children/bootstrap.ts","packages/pi/extensions/plan-mode/policy/durable.ts","packages/pi/extensions/plan-mode/policy/admission.ts","packages/pi/extensions/plan-mode/policy/native-binary.ts","packages/pi/extensions/plan-mode/policy/ui.ts"],"verifiedBy":["packages/pi/test/plan-mode-utils.test.ts","packages/pi/test/context-execution-gates.test.ts","packages/pi/test/plan-mode-policy-review.test.ts","packages/pi/test/plan-mode-policy-runtime.test.ts","packages/pi/test/plan-mode-commands.test.ts","packages/pi/test/plan-mode-children.test.ts","docs/test/README.md","packages/pi/test/plan-mode-durable.test.ts","packages/pi/test/plan-mode-durable-boundaries.test.ts","packages/pi/test/plan-mode-admission-handlers.test.ts"],"relatedDocs":["docs/spec/plan-mode/README.md","docs/spec/PLAN_MODE_TOOL_SETTINGS.md","docs/spec/IMPACT_RANKING_CONFIG.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md","docs/arch/CODE_CONVENTIONS.md"]}
+{"kind":"spec","implementedBy":["packages/pi/extensions/plan-mode/index.ts","packages/pi/extensions/plan-mode/utils.ts","packages/pi/extensions/plan-mode/policy/runtime.ts","packages/pi/extensions/plan-mode/policy/invocation.ts","packages/pi/extensions/plan-mode/policy/execution.ts","packages/pi/extensions/plan-mode/children/hc-command.ts","packages/pi/extensions/plan-mode/children/manager.ts","packages/pi/extensions/plan-mode/children/bootstrap.ts","packages/pi/extensions/plan-mode/policy/admission.ts"],"verifiedBy":["packages/pi/test/plan-mode-utils.test.ts","packages/pi/test/context-execution-gates.test.ts","packages/pi/test/plan-mode-policy-review.test.ts","packages/pi/test/plan-mode-policy-runtime.test.ts","packages/pi/test/plan-mode-commands.test.ts","packages/pi/test/plan-mode-children.test.ts","docs/test/README.md","packages/pi/test/plan-mode-admission-handlers.test.ts"],"relatedDocs":["docs/spec/plan-mode/README.md","docs/spec/PLAN_MODE_TOOL_SETTINGS.md","docs/spec/IMPACT_RANKING_CONFIG.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md","docs/arch/CODE_CONVENTIONS.md"]}
 ```

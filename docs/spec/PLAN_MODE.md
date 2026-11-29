@@ -14,7 +14,7 @@ This file provides a stable route for links to the Plan Mode behavior contract w
 
 ## Compatibility Summary
 
-`plan-mode` is a Pi extension that provides safe planning before source changes. It allows read-only project inspection, local plan/archive markdown updates, conservative local-memory housekeeping, bounded dotdotgod context/status commands, `/dd:plan <request>` one-command planning entry, and user-approved execution with todo tracking and observed verification. Completing the checklist does not by itself complete execution. `pi --dd-plan` enables dotdotgod Plan Mode at startup; this extension does not register the generic `--plan` flag.
+`plan-mode` is a Pi extension that provides safe planning before source changes. It allows host-permitted read-only inspection, active plan Markdown writes, bounded dotdotgod context tools, `/dd:plan <request>` one-command planning entry, and user-approved execution with todo tracking and observed verification. Completing the checklist does not by itself complete execution. `pi --dd-plan` enables dotdotgod Plan Mode at startup; this extension does not register the generic `--plan` flag.
 
 ## Traceability
 

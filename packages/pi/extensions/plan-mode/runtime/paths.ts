@@ -52,11 +52,6 @@ function isMarkdownPathInside(cwd: string, path: string, directory: string): boo
 	return segments.slice(0, -1).every(isKebabCaseDirectory);
 }
 
-// Planning-document exception, not a filesystem permission boundary or sandbox.
-export function isManagedPlanMarkdownPath(_cwd: string, path: string): boolean {
-	return /\.md$/i.test(normalizeToolPath(path));
-}
-
 export function isActivePlanMarkdownPath(cwd: string, path: string): boolean {
 	return isMarkdownPathInside(cwd, path, PLAN_DIRECTORY);
 }

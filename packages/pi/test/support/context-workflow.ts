@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFauxCore, fauxAssistantMessage, fauxToolCall, type ToolCall } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type ToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, createCodemodeExtension, createMcpExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import contextTools from "../../extensions/context-tools/index.ts";
 import { isMcpTool } from "../../extensions/shared/mcp.ts";
 
 // Public SDK + deterministic stream: no model request, credentials, or ambient resources.
-export async function workflowSession(extra?: ExtensionFactory, additionalExtensionPaths: string[] = []) {
+export async function workflowSession(extra?: ExtensionFactory, additionalExtensionPaths: string[] = [], withImages = false) {
   const root = mkdtempSync(join(tmpdir(), "dotdotgod-workflow-"));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir);
@@ -42,7 +42,7 @@ export async function workflowSession(extra?: ExtensionFactory, additionalExtens
   try {
     await resourceLoader.reload();
     const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, modelsStorePath: join(agentDir, "models-cache.json"), refreshOnCreate: false });
-    modelRuntime.registerProvider("faux", { baseUrl: "https://fixture.invalid", api: faux.api, apiKey: "fixture-only-not-a-credential", streamSimple: faux.streamSimple, models: [{ id: "workflow-fixture", name: "Workflow fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 }] });
+    modelRuntime.registerProvider("faux", { baseUrl: "https://fixture.invalid", api: faux.api, apiKey: "fixture-only-not-a-credential", streamSimple: faux.streamSimple, models: [{ id: "workflow-fixture", name: "Workflow fixture", reasoning: false, input: withImages ? ["text", "image"] : ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 }] });
     ({ session } = await createAgentSession({ cwd: root, agentDir, model: modelRuntime.getModel("faux", "workflow-fixture")!, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(root) }));
     session.agent.streamFunction = faux.streamSimple;
     await session.bindExtensions({});
@@ -50,10 +50,13 @@ export async function workflowSession(extra?: ExtensionFactory, additionalExtens
   } catch (error) { session?.dispose(); rmSync(root, { recursive: true, force: true }); throw error; }
   const active = session;
   let requestedTool: string | undefined;
+  async function prompt(text: string, responses: FauxResponseStep[]) {
+    faux.setResponses(responses);
+    await active.prompt(text);
+  }
   async function call(name: string, args: ToolCall["arguments"] | string) {
     requestedTool = name;
-    faux.setResponses([fauxAssistantMessage(fauxToolCall(name, typeof args === "string" ? { code: args } : args)), fauxAssistantMessage("fixture complete")]);
-    await active.prompt("Run the deterministic fixture.");
+    await prompt("Run the deterministic fixture.", [fauxAssistantMessage(fauxToolCall(name, typeof args === "string" ? { code: args } : args)), fauxAssistantMessage("fixture complete")]);
     requestedTool = undefined;
     const message = [...active.messages].reverse().find((entry) => entry.role === "toolResult" && entry.toolName === name);
     assert.ok(message && message.role === "toolResult", `missing result for ${name}`);
@@ -62,7 +65,7 @@ export async function workflowSession(extra?: ExtensionFactory, additionalExtens
     return { ...message, structuredContent: structuredResults.get(message.toolCallId) as any };
   }
   return {
-    root, session: active, hooks, call,
+    root, session: active, hooks, call, prompt,
     async close() {
       try {
         await active.prompt("/fixture-close-mcp");

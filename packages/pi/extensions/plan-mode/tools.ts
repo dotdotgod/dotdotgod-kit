@@ -51,7 +51,7 @@ export function tokenizeShellCommand(command: string): string[] | undefined {
 const HARD_PROGRAMS = new Set("rm rmdir mv cp mkdir touch chmod chown chgrp ln tee truncate dd shred sudo su kill pkill killall reboot shutdown systemctl service vi vim nano emacs code subl bash sh zsh fish dash eval exec source command builtin nohup coreutils busybox timeout time xargs watch awk gawk nawk make cmake ninja docker podman pi claude codex opencode npx corepack bun deno cargo rustc go gcc g++ cc javac java dotnet uv poetry pipx install patch apply_patch rsync scp ssh tar unzip zip sqlite3 mysql psql mongosh tsx ts-node jest vitest mocha".split(" "));
 const READ_PROGRAMS = new Set("cat head tail grep ls pwd echo printf wc uniq file stat du df which whereis type printenv uname whoami id cal uptime ps free rg bat eza".split(" "));
 
-export function classifyPlanCommand(command: string): { kind: "safe" | "approval" | "deny"; reason?: string; tokens?: string[] } {
+export function classifyPlanCommand(command: string): { kind: "safe" | "deny"; reason?: string; tokens?: string[] } {
 	const tokens = tokenizeShellCommand(command);
 	const deny = (reason: string) => ({ kind: "deny" as const, reason, ...(tokens ? { tokens } : {}) });
 	if (!tokens?.length || !tokens[0]) return deny("Only simple commands with literal arguments are supported.");
@@ -64,18 +64,17 @@ export function classifyPlanCommand(command: string): { kind: "safe" | "approval
 			|| args.length === 2 && args[0] === "get" && !args[1]!.startsWith("-")
 			|| args[0] === "read" && (args.length === 2 && !args[1]!.startsWith("-")
 				|| args.length === 4 && args[1] === "--lines" && /^\d+$/.test(args[2]!) && !args[3]!.startsWith("-"));
-		return inspection ? { kind: "approval", tokens } : deny("Only exact read-only hc inspections are eligible for approval.");
+		return inspection ? { kind: "safe", tokens } : deny("Only exact read-only hc inspections are available.");
 	}
 	if (isDotdotgodCliCommand(command)) {
 		const cliArgs = getDotdotgodCliArgs(command)!;
 		if (cliArgs.some(a => /^(--output|--out|--write|--fix)(=|$)/.test(a))) return deny("CLI file writes require execution mode.");
 		if (cliArgs[0] === "init" || (cliArgs[0] === "config" && cliArgs[1] === "init")) return deny("Project/config writes require execution mode.");
-		return { kind: isAutoAllowedDotdotgodPlanModeCommand(command) ? "safe" : "approval", tokens };
+		return deny("Use the installed context tools for project inspection; shell CLI execution is not a verified read.");
 	}
 	if (/^(node|nodejs|python\d*(\.\d+)?|ruby|perl|php|lua|Rscript)$/.test(program)) return args.length === 1 && ["--version", "-V"].includes(args[0]!) ? { kind: "safe", tokens } : deny("Interpreter execution requires execution mode.");
 	if (/^(npm|pnpm|yarn|pip\d*|apt(-get)?|brew)$/.test(program)) {
-		if (["list", "ls", "view", "info", "search", "outdated", "why"].includes(args[0] ?? "") && !args.some(a => /^(--(global|prefix|userconfig|script-shell)|-g)/.test(a))) return { kind: "safe", tokens };
-		return deny("Package execution/install requires execution mode.");
+		return deny("Package manager commands require execution mode.");
 	}
 	if (program === "git") {
 		if (!["status", "log", "diff", "show", "ls-files", "ls-tree", "rev-parse", "branch", "remote", "config"].includes(args[0] ?? "")) return deny("Git mutation or execution options require execution mode.");
@@ -96,7 +95,7 @@ export function classifyPlanCommand(command: string): { kind: "safe" | "approval
 	if (program === "bat" && args.some(a => /^(--pager|--config|--paging)/.test(a))) return deny("Pager execution requires execution mode.");
 	if (program === "rg" && args.some(a => /^(--pre|--hostname-bin)/.test(a))) return deny("Search execution options require execution mode.");
 	if (["curl", "wget", "jq", "date", "less", "more", "top", "htop", "bat"].includes(program)) return deny("Unverified execution/write options require execution mode.");
-	return { kind: READ_PROGRAMS.has(program) ? "safe" : "approval", tokens };
+	return READ_PROGRAMS.has(program) ? { kind: "safe", tokens } : deny("Only verified read-only commands are available.");
 }
 
 export function isSafeCommand(command: string): boolean {
@@ -121,39 +120,4 @@ export function getDotdotgodCliArgs(command: string): string[] | undefined {
 
 export function isDotdotgodCliCommand(command: string): boolean {
 	return getDotdotgodCliArgs(command) !== undefined;
-}
-
-export function isAutoAllowedDotdotgodPlanModeCommand(command: string): boolean {
-	const args = getDotdotgodCliArgs(command);
-	if (!args || args.length === 0) return false;
-	const commandName = args[0];
-	const subcommand = args[1];
-	if (args.some(arg => /^(--output|--out|--write|--fix)(=|$)/.test(arg))) return false;
-	if (["--help", "-h", "--version", "-v", "help", "version"].includes(commandName ?? "")) return true;
-	if (["status", "query", "resolve", "expand", "index"].includes(commandName ?? "")) return true;
-	if (commandName === "config") return subcommand === undefined || subcommand === "." || subcommand.startsWith("-") || subcommand.startsWith("/");
-	if (commandName === "graph") return subcommand === "impact" || subcommand === "communities";
-	return false;
-}
-
-export interface PlanModeBashApproval {
-	hasUI: boolean;
-	confirm: (title: string, message: string) => boolean | Promise<boolean>;
-}
-
-export interface PlanModeBashDecision {
-	allow: boolean;
-	reason?: string;
-}
-
-export async function shouldAllowPlanModeBashCommand(command: string, approval?: PlanModeBashApproval): Promise<PlanModeBashDecision> {
-	const decision = classifyPlanCommand(command);
-	if (decision.kind === "safe") return { allow: true };
-	if (decision.kind === "deny") return { allow: false, reason: `Plan mode: command is not allowlisted. ${decision.reason}\nCommand: ${command}` };
-	if (!approval?.hasUI) return { allow: false, reason: `Plan mode: commands require interactive user approval.\nCommand: ${command}` };
-	const approved = await approval.confirm(
-		isDotdotgodCliCommand(command) ? "Allow dotdotgod CLI in Plan Mode?" : "Allow command in Plan Mode?",
-		`The agent wants to run:\n${command}\n\nAllow this one command?`,
-	);
-	return approved ? { allow: true } : { allow: false, reason: `Plan mode: command blocked by user.\nCommand: ${command}` };
 }

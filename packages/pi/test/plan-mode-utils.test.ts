@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,7 +9,7 @@ import { ExecutionProgressController } from "../extensions/plan-mode/controllers
 import { ModeLifecycleController } from "../extensions/plan-mode/controllers/mode-lifecycle.ts";
 import { PlanArtifactController } from "../extensions/plan-mode/controllers/plan-artifact.ts";
 import { buildPlanReviewFallbackPrompt, extractPlanEvidence, formatPlanReviewCounts } from "../extensions/plan-mode/plans.ts";
-import { markdownDecision } from "../extensions/plan-mode/policy/markdown.ts";
+import { planWriteTarget } from "../extensions/plan-mode/policy/markdown.ts";
 import { configureDocumentationPaths, isActivePlanMarkdownPath } from "../extensions/plan-mode/runtime/paths.ts";
 import { classifyPlanCommand } from "../extensions/plan-mode/tools.ts";
 import {
@@ -39,13 +39,11 @@ import {
 	normalizePlanCommandRequest,
 	parsePlanModeExtraTools,
 	planModeFollowUpDeliveryOptions,
-	isAutoAllowedDotdotgodPlanModeCommand,
 	isDotdotgodCliCommand,
 	isSafeCommand,
 	markCompletedSteps,
 	resolvePlanModeTools,
 	selectPlanImpactPaths,
-	shouldAllowPlanModeBashCommand,
 	summarizeDiscussionQueue,
 	shouldTrackImpactPath,
 	shouldShapePlanningContextOnAgentStart,
@@ -212,7 +210,7 @@ describe("plan-mode command safety", () => {
 	});
 
 	it("allows read-only commands", () => {
-		for (const command of ["ls", "pwd", "cat README.md", "rg foo README.md", "grep foo README.md", "find docs -name README.md", "git status --short", "npm view @dotdotgod/pi version", "sed -n '1,10p' README.md"]) {
+		for (const command of ["ls", "pwd", "cat README.md", "rg foo README.md", "grep foo README.md", "find docs -name README.md", "git status --short", "sed -n '1,10p' README.md"]) {
 			assert.equal(isSafeCommand(command), true, command);
 		}
 	});
@@ -235,7 +233,7 @@ describe("plan-mode command safety", () => {
         for (const command of ["rm -rf docs/plan/task", "mv docs/plan/task docs/archive/task", "rm /tmp/task.md", "mkdir -p /tmp/plan"]) assert.equal(isSafeCommand(command), false, command);
     });
 
-	it("detects dotdotgod CLI commands for explicit Plan Mode approval", () => {
+	it("detects dotdotgod CLI commands without trusting them as reads", () => {
 		for (const command of [
 			"dotdotgod validate .",
 			"node packages/cli/bin/dotdotgod.mjs validate .",
@@ -259,44 +257,9 @@ describe("plan-mode command safety", () => {
 		}
 	});
 
-	it("automatically allows bounded dotdotgod context and status commands in Plan Mode", async () => {
-		for (const command of [
-			"dotdotgod --version",
-			"dotdotgod --help",
-			"dotdotgod status . --json",
-			"dotdotgod query . 'Plan Mode tools' --json",
-			"dotdotgod resolve . PLAN_MODE --json",
-			"dotdotgod expand . 'Update [[PLAN_MODE]]' --json",
-			"dotdotgod graph impact . --changed packages/pi/index.ts --json",
-			"dotdotgod graph impact . --changed packages/pi/index.ts --compact",
-			"dotdotgod graph impact . --changed packages/pi/index.ts --yml",
-			"dotdotgod graph communities . --json",
-			"dotdotgod config . --json",
-			"dotdotgod index .",
-			"node packages/cli/bin/dotdotgod.mjs --version",
-			"node packages/cli/bin/dotdotgod.mjs status . --json",
-			"node packages/cli/bin/dotdotgod.mjs graph impact . --changed packages/pi/index.ts --yaml",
-			"node /opt/example/dotdotgod-kit/packages/cli/bin/dotdotgod.mjs graph impact . --changed packages/pi/index.ts --yml",
-			"node ./packages/cli/bin/dotdotgod.mjs expand . 'Update [[PLAN_MODE]]' --json",
-			"node packages/cli/bin/dotdotgod.mjs config . --json",
-			"node packages/cli/bin/dotdotgod.mjs index .",
-		]) {
-			assert.equal(isDotdotgodCliCommand(command), true, command);
-			assert.equal(isAutoAllowedDotdotgodPlanModeCommand(command), true, command);
-			assert.deepEqual(await shouldAllowPlanModeBashCommand(command), { allow: true }, command);
-		}
-
-		for (const command of [
-			"dotdotgod validate .",
-			"dotdotgod init .",
-			"dotdotgod impact . --changed packages/pi/index.ts",
-			"dotdotgod graph query .",
-			"dotdotgod unknown .",
-			"dotdotgod config init .",
-			"node packages/cli/bin/dotdotgod.mjs config init .",
-		]) {
-			assert.equal(isDotdotgodCliCommand(command), true, command);
-			assert.equal(isAutoAllowedDotdotgodPlanModeCommand(command), false, command);
+	it("uses installed context tools instead of executing project CLI code", () => {
+		for (const command of ["dotdotgod query . 'Plan Mode tools'", "node packages/cli/bin/dotdotgod.mjs status .", "dotdotgod index ."]) {
+			assert.equal(classifyPlanCommand(command).kind, "deny", command);
 		}
 	});
 
@@ -309,48 +272,18 @@ describe("plan-mode command safety", () => {
 		assert.equal(shouldTrackImpactPath(".dotdotgod/manifest.json"), false);
 	});
 
-	it("asks for one-command approval before allowing other dotdotgod CLI in Plan Mode", async () => {
-		let prompts = 0;
-		assert.deepEqual(await shouldAllowPlanModeBashCommand("grep foo README.md"), { allow: true });
-		assert.deepEqual(
-			await shouldAllowPlanModeBashCommand("node packages/cli/bin/dotdotgod.mjs validate .", {
-				hasUI: true,
-				confirm: (title, message) => {
-					prompts += 1;
-					assert.match(title, /Allow dotdotgod CLI/);
-					assert.match(message, /dotdotgod\.mjs validate/);
-					return true;
-				},
-			}),
-			{ allow: true },
-		);
-		assert.equal(prompts, 1);
-
-		const declined = await shouldAllowPlanModeBashCommand("dotdotgod validate .", { hasUI: true, confirm: () => false });
-		assert.equal(declined.allow, false);
-		assert.match(declined.reason ?? "", /blocked by user/);
-
-		const headless = await shouldAllowPlanModeBashCommand("dotdotgod validate .", { hasUI: false, confirm: () => true });
-		assert.equal(headless.allow, false);
-		assert.match(headless.reason ?? "", /interactive user approval/);
-
-		const unsafe = await shouldAllowPlanModeBashCommand("rm package.json");
-		assert.equal(unsafe.allow, false);
-		assert.match(unsafe.reason ?? "", /not allowlisted/);
-	});
 });
 
 describe("plan-mode request framing", () => {
 	it("uses only a precomputed execution classification", () => {
 		const text = "Execute the plan in docs/plan/foo/README.md";
-		assert.match(buildPlanModeRequestFraming(text), /advisory/);
+		assert.match(buildPlanModeRequestFraming(text), /answer read or explanation requests directly/);
 		assert.match(buildPlanModeRequestFraming("응", "explicit_execution"), /not execution approval/);
 	});
 
-	it("builds concise hidden framing for the latest request", () => {
-		assert.match(buildPlanModeRequestFraming("fix prompt behavior"), /advisory or planning work/);
-		assert.match(buildPlanModeRequestFraming("이 방식이 좋을까?"), /advisory or planning work/);
-		assert.match(buildPlanModeRequestFraming("Load the dotdotgod project memory."), /advisory or planning work/);
+	it("binds follow-up planning without asking for a plan on read questions", () => {
+		const path = "docs/plan/task/README.md";
+		assert.ok(buildPlanModeRequestFraming("Revise", "advisory", path).includes(`bound plan ${path}`));
 	});
 });
 
@@ -601,21 +534,21 @@ describe("plan-mode execution target binding", () => {
 		assert.deepEqual(resolve("missing_named"), { status: "missing", missingNamedTarget: true });
 	});
 
-	it("uses the requested target, current binding, or an explicit collision picker", () => {
+	it("binds explicit targets without guessing or offering a picker", () => {
 		const bound = { currentPlanPath: saved.planPath };
 		assert.deepEqual(resolve("chat_proposal"), { status: "resolved", target: chat });
 		assert.deepEqual(resolve("chat_proposal", { activePlanPaths: [other.planPath] }), { status: "resolved", target: chat });
-		assert.deepEqual(resolve("chat_proposal", bound), { status: "ambiguous", candidates: [saved, chat] });
-		assert.deepEqual(resolve("chat_proposal", { ...bound, pendingPlanChoicePath: other.planPath }), { status: "ambiguous", candidates: [other, chat] });
+		assert.deepEqual(resolve("chat_proposal", bound), { status: "resolved", target: chat });
+		assert.deepEqual(resolve("chat_proposal", { ...bound, pendingPlanChoicePath: other.planPath }), { status: "resolved", target: chat });
 		assert.deepEqual(resolve("chat_proposal", { chatCandidate: undefined }), { status: "missing" });
 		for (const target of ["current", "unspecified"] as const) {
 			assert.deepEqual(resolve(target, bound), { status: "resolved", target: saved });
 			assert.deepEqual(resolve(target, { ...bound, pendingPlanChoicePath: other.planPath }), { status: "resolved", target: other });
-			assert.deepEqual(resolve(target, { currentPlanPath: "stale" }), { status: "ambiguous", candidates: [chat, saved, other] });
-			assert.deepEqual(resolve(target, { activePlanPaths: [] }), { status: "resolved", target: chat });
-			assert.deepEqual(resolve(target, { chatCandidate: undefined, activePlanPaths: [other.planPath] }), { status: "resolved", target: other });
+			assert.deepEqual(resolve(target, { currentPlanPath: "stale" }), { status: "ambiguous" });
+			assert.deepEqual(resolve(target, { activePlanPaths: [] }), { status: "ambiguous" });
+			assert.deepEqual(resolve(target, { chatCandidate: undefined, activePlanPaths: [other.planPath] }), { status: "ambiguous" });
 		}
-		assert.deepEqual(resolve("ambiguous", { ...bound, activePlanPaths: [...activePlanPaths, other.planPath] }), { status: "ambiguous", candidates: [chat, saved, other] });
+		assert.deepEqual(resolve("ambiguous", { ...bound, activePlanPaths: [...activePlanPaths, other.planPath] }), { status: "ambiguous" });
 		assert.deepEqual(resolve("ambiguous", { activePlanPaths: [], chatCandidate: undefined }), { status: "missing" });
 	});
 });
@@ -723,10 +656,9 @@ describe("plan-mode tool settings", () => {
 	it("injects the resolved Plan Mode tool list into the full prompt", () => {
 		const prompt = buildPlanModeContextPrompt(false, ["read", "bash", "ctx_search"], "project-memory");
 		assert.match(prompt, /Allowed tools: read, bash, ctx_search/);
-		assert.match(prompt, /Markdown planning documents within approved plan\/report roots/);
-		assert.match(prompt, /Additional exact Markdown targets require explicit user approval/);
-		assert.match(prompt, /no UI means deny/);
-		assert.match(prompt, /Unknown simple commands require interactive once\/session approval/);
+		assert.match(prompt, /only for plan Markdown/);
+		assert.match(prompt, /outside the workspace/);
+		assert.match(prompt, /denied without an approval prompt/);
 		assert.match(prompt, /project-memory\/plan/);
 		assert.match(prompt, /questionnaire/);
 		assert.match(prompt, /focused query and README indexes/);
@@ -745,7 +677,7 @@ describe("plan-mode context reminders", () => {
 		const compactPrompt = buildPlanModeContextPrompt(true);
 
 		assert.match(fullPrompt, /You are in Plan Mode/);
-		assert.match(fullPrompt, /1\. Check for a matching active plan/);
+		assert.match(fullPrompt, /1\. Answer read and explanation requests/);
 		assert.match(fullPrompt, /2\. Reuse loaded memory and the documentation map/);
 		assert.match(fullPrompt, /4\. Run impact review/);
 		assert.doesNotMatch(fullPrompt, /Explore relevant files thoroughly/);
@@ -884,11 +816,11 @@ describe("plan-mode done markers", () => {
 describe("alternate documentation root Plan Mode policy", () => {
 	it("accepts safe configured-root markdown and renders the durable path", () => {
 		const root = mkdtempSync(join(tmpdir(), "dotdotgod-plan-root-"));
-		const policy = { commands: [], markdown: { allow: [], deny: [] } };
-		const roots = ["project-memory/plan/**", "project-memory/archive/report/**"];
-		assert.equal(markdownDecision(root, "project-memory/plan/task/README.md", roots, policy), "allow");
-		assert.equal(markdownDecision(root, "../project-memory/plan/task/README.md", roots, policy), "deny");
-		assert.equal(markdownDecision(root, "notes/README.md", roots, policy), "approval");
+		try {
+			assert.ok(planWriteTarget(root, "project-memory/plan/task/README.md", "project-memory/plan"));
+			assert.equal(planWriteTarget(root, "../project-memory/plan/task/README.md", "project-memory/plan"), undefined);
+			assert.equal(planWriteTarget(root, "notes/README.md", "project-memory/plan"), undefined);
+		} finally { rmSync(root, { recursive: true, force: true }); }
 		const prompt = buildPlanModeContextPrompt(false, undefined, "project-memory");
 		assert.match(prompt, /project-memory\/plan\/<task-slug>\/README\.md/);
 		assert.doesNotMatch(prompt, /docs\/plan\/<task-slug>/);

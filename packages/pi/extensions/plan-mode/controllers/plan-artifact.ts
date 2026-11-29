@@ -1,6 +1,7 @@
-import { existsSync, readdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { canonicalPath } from "../policy/markdown.ts";
+import { canonicalPath, planWriteTarget } from "../policy/markdown.ts";
 import { PLAN_DIRECTORY, isActivePlanPath, isActivePlanMarkdownPath } from "../runtime/paths.ts";
 import { getCurrentPlanReadmePath } from "../plans.ts";
 
@@ -51,7 +52,10 @@ export function findExistingPlanReadme(cwd: string, candidate: string): string |
 	return existingPlanPath(cwd, planPath);
 }
 
+export interface FreshPlan { requestKey: string; path: string; saved: boolean }
+
 export interface PlanArtifactSnapshot {
+	freshPlan?: FreshPlan;
 	currentPlanPath?: string;
 	pendingReviewPath?: string;
 	lastPlanningRequest?: string;
@@ -65,6 +69,22 @@ export class PlanArtifactController {
 	lastPlanningRequest: string | undefined;
 	pendingInlinePlanningRequest: string | undefined;
 	touchedPlanPaths: string[] = [];
+	freshPlan: FreshPlan | undefined;
+
+	reserveFreshPlan(cwd: string, request: string): FreshPlan {
+		const requestKey = createHash("sha256").update(request.trim()).digest("hex");
+		if (this.freshPlan?.requestKey === requestKey) return this.freshPlan;
+		for (;;) {
+			const path = `${PLAN_DIRECTORY}/review-${randomUUID()}/README.md`;
+			const target = planWriteTarget(cwd, path, PLAN_DIRECTORY);
+			if (!target) throw new Error(`Active plan root is not a writable plan destination: ${PLAN_DIRECTORY}`);
+			try { lstatSync(resolve(target, "..")); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				return this.freshPlan = { requestKey, path, saved: false };
+			}
+		}
+	}
 
 	resetForPlanningRequest(request?: string): void {
 		this.lastPlanningRequest = request;
@@ -73,6 +93,7 @@ export class PlanArtifactController {
 	}
 
 	resetForFreshPlanning(): void {
+		this.freshPlan = undefined;
 		this.currentPlanPath = undefined;
 		this.pendingReviewPath = undefined;
 		this.pendingInlinePlanningRequest = undefined;
@@ -93,10 +114,13 @@ export class PlanArtifactController {
 		this.setActivePlan(getCurrentPlanReadmePath(path) ?? this.currentPlanPath, preserveApproved);
 	}
 
+	get boundPlanPath(): string | undefined {
+		return this.pendingReviewPath ?? (this.freshPlan?.saved ? this.freshPlan.path : this.currentPlanPath);
+	}
+
 	inferPlanPath(): string | undefined {
 		return (
-			this.pendingReviewPath ??
-			this.currentPlanPath ??
+			this.boundPlanPath ??
 			getCurrentPlanReadmePath(
 				this.touchedPlanPaths.find(isActivePlanPath) ?? "",
 			)
@@ -117,12 +141,14 @@ export class PlanArtifactController {
 	loadExistingPlanPath(cwd: string, candidate: string, preserveApproved = false): string | undefined {
 		const planPath = findExistingPlanReadme(cwd, candidate);
 		if (!planPath) return undefined;
+		if (this.freshPlan?.path !== planPath) this.freshPlan = undefined;
 		this.setActivePlan(planPath, preserveApproved);
 		return planPath;
 	}
 
 	snapshot(): PlanArtifactSnapshot {
 		return {
+			...(this.freshPlan && { freshPlan: { ...this.freshPlan } }),
 			...(this.currentPlanPath ? { currentPlanPath: this.currentPlanPath } : {}),
 			...(this.pendingReviewPath ? { pendingReviewPath: this.pendingReviewPath } : {}),
 			...(this.lastPlanningRequest ? { lastPlanningRequest: this.lastPlanningRequest } : {}),
@@ -133,6 +159,7 @@ export class PlanArtifactController {
 
 	restore(snapshot: PlanArtifactSnapshot | undefined): void {
 		if (!snapshot) return;
+		this.freshPlan = snapshot.freshPlan && { ...snapshot.freshPlan };
 		this.currentPlanPath = snapshot.currentPlanPath;
 		this.pendingReviewPath = snapshot.pendingReviewPath;
 		this.lastPlanningRequest = snapshot.lastPlanningRequest;

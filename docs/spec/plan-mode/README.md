@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`plan-mode` is a Pi extension that provides a safe planning workflow before source changes. It lets the agent inspect the project, maintain markdown plan files, and switch into execution mode with tracked plan steps.
+`plan-mode` is a Pi extension that provides a safe planning workflow before source changes. It allows host-permitted reads without a Plan Mode prompt, writes only to active plan Markdown, and tracks plan steps after explicit execution approval.
 
 ## Commands and Shortcut Summary
 
@@ -32,7 +32,7 @@ Pi has no built-in plan mode; this package provides the workflow as an extension
 
 The first planning turn uses full instructions and refreshes advisory impact and references without auto-validation; later turns use a compact reminder. Pi owns compaction. Independent scheduling keeps a pending `project_memory_load` tool available. A non-empty focus uses a query plus depth-three map; empty focus uses a depth-five map. Before presenting a saved plan, investigate verifiable facts in the code, docs, callers, and impact review. Reserve the Discussion Queue for product, UX, or policy decisions the user owns.
 
-A finished plan or chat proposal can be [presented without a command](WORKFLOW.md#plan-review-choice). Ask in ordinary chat to revisit the last offer, even after an advisory reply. Recognized review intent can reopen it directly; otherwise the planning assistant can re-present it without the intent classifier. Advisory prose or “run tests” alone does not open review. For a valid saved plan, unresolved or new questions reopen the wizard until resolved. Selecting another plan only makes it a candidate if a prior attempt is approved. Confirmed decision answers and Execute use explicit follow-up delivery. Keep chatting or dismissing final review does not send a turn. `dotdotgod validate` checks docs, not code or feature behavior.
+A finished plan or chat proposal can be [presented without a command](WORKFLOW.md#plan-review-choice). Ask in ordinary chat to revisit the last offer, even after an advisory reply. Recognized review intent can reopen it directly; otherwise the planning assistant can re-present it without the intent classifier. Read questions and advisory prose do not open review or create plans. A recognized review request without a clear target saves one new plan and binds follow-up edits to it. For a valid saved plan, unresolved or new questions reopen the wizard until resolved. Selecting another plan only makes it a candidate if a prior attempt is approved. Confirmed decision answers and Execute use explicit follow-up delivery. Keep chatting or dismissing final review does not send a turn. `dotdotgod validate` checks docs, not code or feature behavior.
 
 ## Plan File Shape
 
@@ -45,7 +45,7 @@ docs/plan/<task-slug>/README.md
 Supporting files may live in the same task directory as UPPER_SNAKE_CASE markdown files, for example `RESEARCH_NOTES.md`, `PROGRESS.md`, `DECISIONS.md`, or `VERIFY.md`.
 
 
-Saved plans should include scope/status, target files and rationale, `Plan:` steps, `## Verification` with runnable required checks and expected outcomes, `## Re-plan If` with concrete invalidating conditions, and archive housekeeping. Small tasks can use a concrete chat proposal, with optional steps and required checks; save a README if decisions still need answers. Add [pre-approval evidence](WORKFLOW.md#pre-approval-evidence) only for material claims.
+Saved plans should include scope/status, target files and rationale, `Plan:` steps, `## Verification` with runnable required checks and expected outcomes, `## Re-plan If` with concrete invalidating conditions, and archive housekeeping. An explicitly offered chat proposal can still be reviewed; planning requests normally produce a plan document. Add [pre-approval evidence](WORKFLOW.md#pre-approval-evidence) only for material claims.
 
 Long-running tasks may keep progress, decision, and verification details as concise sections in the task README or in optional indexed support files. Small tasks should stay in a single README unless separate files improve resume quality.
 

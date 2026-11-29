@@ -26,6 +26,8 @@ Prefer pausing or archiving stale work over leaving every possible future idea a
 
 ## Active Plans
 
+- [Plan Mode interruptions](plan-mode-no-unnecessary-prompts/README.md) — read freely, write only plans, and create a fresh plan on ambiguous review.
+
 - [Pi commandless execution](pi-commandless-execution/README.md) — implemented: finished saved/chat plans open review; dismissed offers can be reopened in ordinary conversation (Q1 A).
 
 - `decision-classifier-support/` — active: add direct System One and Pi host classifiers for memory triage and Plan Mode review intent.

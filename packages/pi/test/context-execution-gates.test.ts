@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionFactory, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { PlanArtifactSnapshot } from "../extensions/plan-mode/controllers/plan-artifact.ts";
 import { textContent, workflowSession } from "./support/context-workflow.ts";
 import { ImpactState } from "@dotdotgod/cli/impact";
 import { mcpTool } from "../extensions/shared/mcp.ts";
 
-async function planWorkflowSession() {
-  const fixture = await workflowSession(undefined, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname]);
+async function planWorkflowSession(extra?: ExtensionFactory, withImages = false) {
+  const fixture = await workflowSession(extra, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname], withImages);
   // Queued faux completions belong to tool runs, not intent classification.
   writeFileSync(join(fixture.root, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "manual" } }));
   return fixture;
@@ -62,13 +64,13 @@ test("Plan Mode checks every execute entry, including nested codemode calls", as
   } finally { await f.close(); }
 });
 
-test("generic unknown hc inspection uses select, session reuse and hard denials without side effects", async () => {
+test("verified command reads run without prompts; unknown commands are never offered a grant", async () => {
   const f = await planWorkflowSession();
   try {
     const bin = join(f.root, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "hc"), "#!/bin/sh\nprintf 'hc manual fixture\\n'\n", { mode: 0o755 });
-    const command = `${join(bin, "hc")} --skill`;
+    const unknown = join(bin, "inspect");
+    writeFileSync(unknown, "#!/bin/sh\ntouch unauthorized\n", { mode: 0o755 });
     await f.session.prompt("/dd:plan");
     f.session.setActiveToolsByName(["bash", "write"]);
     let prompts = 0;
@@ -76,26 +78,17 @@ test("generic unknown hc inspection uses select, session reuse and hard denials 
     await f.session.bindExtensions({ uiContext: {
       theme: { fg: (_color: string, text: string) => text },
       notify() {}, setStatus() {}, setWidget() {},
-      select: async (title: string, choices: string[]) => {
-        prompts++;
-        assert.match(title, /command approval/);
-        assert.match(title, /--skill/);
-        assert.ok(choices.includes("Allow same invocation this session"));
-        return "Allow same invocation this session";
-      },
+      select: async () => { prompts++; return undefined; },
+      confirm: async () => { prompts++; return false; },
     } as unknown as ExtensionUIContext });
-    for (let i = 0; i < 2; i++) {
-      const result = await f.call("bash", { command });
-      assert.equal(result.isError, false, textContent(result));
-      assert.match(textContent(result), /hc manual|hc: programs/);
+    const result = await f.call("bash", { command: "pwd" });
+    assert.equal(result.isError, false, textContent(result));
+    for (const command of [unknown, "touch unauthorized"]) {
+      const denied = await f.call("bash", { command });
+      assert.equal(denied.isError, true, textContent(denied));
     }
-    assert.equal(prompts, 1, "session grant must avoid repeated UI");
-    const denied = await f.call("bash", { command: "touch denied-side-effect.md" });
-    assert.equal(denied.isError, true);
-    assert.equal(existsSync(join(f.root, "denied-side-effect.md")), false);
-    assert.equal(prompts, 1, "hard denial must not offer generic approval");
-    const defaultWrite = await f.call("write", { path: "docs/plan/task/README.md", content: "# Default plan" });
-    assert.equal(defaultWrite.isError, false, textContent(defaultWrite));
+    assert.equal(existsSync(join(f.root, "unauthorized")), false);
+    assert.equal(prompts, 0);
   } finally { await f.close(); }
 });
 
@@ -138,45 +131,96 @@ test("pending impact does not prompt or block safe commit/publish dry-runs", asy
   } finally { await f.close(); }
 });
 
-test("planning Markdown defaults require explicit once approval for an external target", async () => {
-  const external = mkdtempSync(join(tmpdir(), "dotdotgod-external-plan-"));
+test("disposable Pi session authors an ambiguous review and edits the same saved plan", async () => {
   const f = await planWorkflowSession();
   try {
+    writeFileSync(join(f.root, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "advisory" } }));
+    for (const slug of ["first", "second"]) {
+      const dir = join(f.root, "docs/plan", slug);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "README.md"), `# ${slug}`);
+    }
     await f.session.prompt("/dd:plan");
-    f.session.setActiveToolsByName(["write", "read", mcpTool("execute")]);
-    const path = join(external, "planning-notes.md");
-    const headless = await f.call("write", {path, content: "# Not approved"});
-    assert.equal(headless.isError, true);
-    assert.equal(existsSync(path), false);
-    const selections: string[] = [];
-    await f.session.prompt("/fixture-close-mcp");
-    await f.session.bindExtensions({ uiContext: {
-      theme: { fg: (_color: string, text: string) => text },
-      notify() {}, setStatus() {}, setWidget() {},
-      select: async (title: string, choices: string[]) => {
-        selections.push(title);
-        assert.match(title, /Additional planning Markdown/);
-        assert.ok(choices.includes("Allow once"));
-        return selections.length === 1 ? "Allow once" : "Deny";
-      },
-    } as unknown as ExtensionUIContext });
-    const written = await f.call("write", {path, content: "# Planning notes\nExplore only."});
-    assert.equal(written.isError, false, textContent(written));
-    assert.match(readFileSync(path, "utf8"), /Explore only/);
-    const repeated = await f.call("write", {path, content: "# Must not overwrite"});
-    assert.equal(repeated.isError, true);
-    assert.equal(selections.length, 2);
-    assert.match(readFileSync(path, "utf8"), /Explore only/);
-    const read = await f.call("read", {path});
+    const artifact = () => {
+      const entry = f.session.sessionManager.getBranch().filter(item => item.type === "custom" && item.customType === "plan-mode").at(-1);
+      return (entry?.type === "custom" ? entry.data as { artifact: PlanArtifactSnapshot } : undefined)?.artifact;
+    };
+    const classify = (intent: string, target: string) => fauxAssistantMessage(JSON.stringify({ intent, target, planSlug: "", reason: "fixture" }));
+    const content = "# New plan\n\n## Plan:\n1. Establish deployment requirements\n";
+    let path = "";
+    await f.prompt("Review the deployment plan", [classify("request_review", "ambiguous"), () => {
+      path = artifact()?.freshPlan?.path ?? "";
+      assert.match(path, /^docs\/plan\/review-[a-f0-9-]+\/README\.md$/);
+      return fauxAssistantMessage(fauxToolCall("write", { path, content }));
+    }, () => fauxAssistantMessage(`Created plan: ${path}`)]);
+    assert.equal(artifact()?.freshPlan?.saved, true);
+    assert.equal(artifact()?.currentPlanPath, path);
+    assert.equal(readFileSync(join(f.root, path), "utf8"), content);
+    await f.prompt("Revise those requirements", [classify("advisory", "unspecified"),
+      fauxAssistantMessage(fauxToolCall("edit", { path, edits: [{ oldText: "Establish deployment requirements", newText: "Verify deployment requirements" }] })),
+      fauxAssistantMessage(`Updated ${path}`)]);
+    assert.match(readFileSync(join(f.root, path), "utf8"), /Verify deployment requirements/);
+    assert.deepEqual(readdirSync(join(f.root, "docs/plan")).sort(), ["first", path.split("/")[2], "second"].sort());
+    for (const slug of ["first", "second"]) assert.equal(readFileSync(join(f.root, "docs/plan", slug, "README.md"), "utf8"), `# ${slug}`);
+  } finally { await f.close(); }
+});
+
+test("Plan Mode does not override an independent host read/write denial", async () => {
+  const f = await planWorkflowSession(pi => {
+    pi.on("tool_call", event => {
+      if (event.toolName === "read" || event.toolName === "write") return { block: true, reason: "Independent host denial" };
+    });
+  });
+  try {
+    writeFileSync(join(f.root, "note.txt"), "not returned");
+    await f.session.prompt("/dd:plan");
+    f.session.setActiveToolsByName(["read", "write"]);
+    const path = "docs/plan/task/README.md";
+    for (const result of [await f.call("read", { path: "note.txt" }), await f.call("write", { path, content: "not saved" })]) {
+      assert.equal(result.isError, true);
+      assert.match(textContent(result), /Independent host denial/);
+    }
+    assert.equal(existsSync(join(f.root, path)), false);
+  } finally { await f.close(); }
+});
+
+for (const hasUI of [true, false]) test(`external screenshot reads and plan-only writes (UI=${hasUI})`, async () => {
+  const external = mkdtempSync(join(tmpdir(), "dotdotgod-external-plan-"));
+  const f = await planWorkflowSession(undefined, true);
+  try {
+    const screenshot = join(external, "screenshot.png");
+    writeFileSync(screenshot, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64"));
+    let prompts = 0;
+    if (hasUI) {
+      await f.session.prompt("/fixture-close-mcp");
+      await f.session.bindExtensions({ uiContext: {
+        theme: { fg: (_color: string, text: string) => text },
+        notify() {}, setStatus() {}, setWidget() {},
+        select: async () => { prompts++; return undefined; },
+        confirm: async () => { prompts++; return false; },
+      } as unknown as ExtensionUIContext });
+    }
+    await f.session.prompt("/dd:plan");
+    f.session.setActiveToolsByName(["read", "write", "edit"]);
+    const read = await f.call("read", { path: screenshot });
     assert.equal(read.isError, false, textContent(read));
-    for (const name of ["source.ts", "config.json"]) {
-      const denied = await f.call("write", {path: join(external, name), content: "implementation"});
+    assert.equal(read.content.some(item => item.type === "image"), true, textContent(read));
+    assert.equal(existsSync(join(f.root, "docs", "plan")), false);
+    const missing = await f.call("read", { path: join(external, "missing.png") });
+    assert.equal(missing.isError, true);
+    const externalNote = join(external, "NOTES.md");
+    writeFileSync(externalNote, "existing");
+    for (const path of [externalNote, "source.ts", "docs/spec/FEATURE.md", "docs/archive/report/task/README.md"]) {
+      const denied = await f.call("write", { path, content: "do not save" });
       assert.equal(denied.isError, true);
-      assert.match(textContent(denied), /planning documents/);
+      assert.match(textContent(denied), /only plan documents/);
     }
-    for (const command of [`rm ${path}`, `mv ${path} ${path}.old`, "rm -rf docs/plan/task"]) {
-      const denied = await f.call(mcpTool("execute"), {commands: [{command, cwd: external}]});
-      assert.equal(denied.isError, true);
-    }
-  } finally { await f.close(); rmSync(external, {recursive:true, force:true}); }
+    assert.equal(readFileSync(externalNote, "utf8"), "existing");
+    assert.equal(existsSync(join(f.root, "source.ts")), false);
+    const path = "docs/plan/task/README.md";
+    const saved = await f.call("write", { path, content: "# A plan" });
+    assert.equal(saved.isError, false, textContent(saved));
+    assert.equal(readFileSync(join(f.root, path), "utf8"), "# A plan");
+    assert.equal(prompts, 0);
+  } finally { await f.close(); rmSync(external, { recursive: true, force: true }); }
 });

@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PlanReviewComponent } from "../components/plan-mode-components.js";
 import { PLAN_REVIEW_ACTIONS } from "../plan-review.ts";
-import { buildPlanReviewDisplayMarkdown, buildPlanReviewFallbackPrompt, type PlanReviewChoice, type ReviewTarget } from "../plans.ts";
+import { buildPlanReviewDisplayMarkdown, buildPlanReviewFallbackPrompt, type PlanReviewChoice } from "../plans.ts";
 import { promptForDecisionWizard } from "./decision-wizard.ts";
 import { selectWizardPage } from "./decision-wizard-pages.ts";
 import { savedReviewSources, type ReviewSnapshot } from "./review-snapshot.ts";
@@ -11,15 +11,6 @@ export { validatePlanPath } from "./plan-artifact.ts";
 export { loadChatReviewSnapshot, loadReviewSnapshot } from "./review-snapshot.ts";
 
 export class ReviewGateController {
-	async selectReviewTarget(ctx: ExtensionContext, targets: readonly ReviewTarget[]): Promise<ReviewTarget | undefined> {
-		const offered = new Map(targets.map(target => [
-			target.kind === "saved" ? `Saved plan: ${target.planPath}`
-				: "Chat proposal", target,
-		]));
-		const selected = await ctx.ui.select("Which target should be reviewed?", [...offered.keys(), "Cancel"]);
-		return selected === undefined ? undefined : offered.get(selected);
-	}
-
 	promptForDiscussionQueue(ctx: ExtensionContext, snapshot: ReviewSnapshot, isCurrent: () => boolean) {
 		if (!snapshot.planPath) return;
 		return promptForDecisionWizard(ctx, snapshot.planPath, isCurrent, {

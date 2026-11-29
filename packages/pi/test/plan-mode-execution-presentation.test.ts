@@ -136,7 +136,7 @@ it("F5: planning, execution, and recovery prompts explain the verification contr
 		assert.doesNotMatch(prompt, /docs\/plan\//);
 		assert.match(prompt, /## Verification.*\$[A-Z_]+.*no literal secrets/i);
 		assert.match(prompt, /## Re-plan If/);
-		assert.match(prompt, /concrete (?:changes in chat|chat proposal)/i);
+		assert.match(prompt, /read and explanation requests without writing or offering a plan/i);
 		assert.match(prompt, /present_plan.*source saved.*source chat.*source previous.*Execute approves; Keep chatting/);
 		assert.doesNotMatch(prompt, /\/dd:review/);
 	}

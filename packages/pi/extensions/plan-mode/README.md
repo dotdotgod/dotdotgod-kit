@@ -1,6 +1,6 @@
 # Plan Mode Extension
 
-A customized planning mode for Pi. Source changes are blocked during planning, while markdown plan/archive files under `docs/plan/` and `docs/archive/` may be created or updated.
+A customized planning mode for Pi. Planning permits host-allowed reads without approval and writes only to active plan Markdown.
 
 ## Changes
 
@@ -14,7 +14,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
   - `fetch_content`
   - `get_search_content`
 - The planning prompt stays generic across project types.
-- Plan Mode keeps advisory turns lightweight and saves durable implementation plans before execution. Request framing may ask to clarify a review target; it never grants execution authority.
+- Plan Mode answers read questions directly. A recognized review request without a clear target reserves one new plan document, reports the saved path, and binds follow-up edits without a target picker.
 - A separate mode-neutral project-memory extension assesses baseline coverage and, when needed, activates `project_memory_load` before substantive work in ordinary or Plan Mode. It calls MCP `project_load` while retaining compact UI and exactly-once completion. Plan Mode itself owns only planning-specific context shaping. Its first planning request refreshes bounded advisory impact/reference context without automatic project-wide validation. Compaction remains owned by Pi and its settings.
 - Active plan tasks are managed as kebab-case directories under `docs/plan/<task-slug>/` for projects initialized with `project-initializer`.
 - Under `docs/`, all directories use kebab-case and all markdown file names use UPPER_SNAKE_CASE, including `README.md`.
@@ -42,7 +42,7 @@ A customized planning mode for Pi. Source changes are blocked during planning, w
 
 1. Enable plan mode with `/dd:plan`, run `/dd:plan <request>` to enable Plan Mode and send the first planning request in one command, or run `/dd:plan docs/plan/<task>/README.md` to load an existing plan.
 2. Ask the agent to analyze the task and create a plan.
-3. Use a concrete assistant proposal in chat for small tasks. For durable work or unresolved decisions, create `docs/plan/<task-slug>/README.md` with overview, scope, status, and any supporting file links.
+3. For planning work, save `docs/plan/<task-slug>/README.md` with overview, scope, status and supporting file links. Report its path.
 4. Use runnable checks in `## Verification` in either source. Plain prose has no tracked steps or explicit checks; source edits still require passing substantive verification.
 5. Plan Mode refreshes focused advisory context; run explicit documentation validation when the work requires it.
 6. If the plan contains unresolved `Discussion Queue` items, answer them in the decision wizard: `↑`/`↓` or Tab selects a control, Enter applies it, `←`/`→` goes Back/Next, and PgUp/PgDn scrolls long text. Other opens the native multiline editor. Review/edit all answers and choose Confirm answers, or Esc/Cancel to return to planning without submission.
@@ -64,7 +64,7 @@ Execute rechecks saved paths and bytes or the chat entry and digest. Missing or 
 Allowed:
 
 - File/code reading: `read`, `grep`, `find`, `ls`
-- Plan/archive markdown updates under `docs/plan/` and `docs/archive/`: `edit`, `write`
+- Active plan Markdown under `<documentation.root>/plan/<task-slug>/`: `edit`, `write`
 - Directory names under `docs/` must be kebab-case; markdown file names must be UPPER_SNAKE_CASE.md
 - Read-only bash commands: `rg`, `git status`, `git diff`, `yarn info`, `npm view`, etc.
 - Persistent impact widgets are disabled. Read-only MCP `impact_status` exposes bounded session records without reviewing or clearing them. Reminders remain advisory; planning/user permission checks remain independent.
@@ -73,7 +73,7 @@ Allowed:
 
 Blocked:
 
-- Source/config edit and write; only Markdown planning documents are allowed, regardless of location
+- Source/config or non-plan writes; no path exceptions or grant prompts
 - Shell rm, mv, cp, mkdir and touch at any location, including plan/archive housekeeping
 - `git add`, `git commit`, `git push`, `git reset`, etc.
 - `npm install`, `yarn add`, `pnpm add`, etc.

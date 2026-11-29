@@ -27,8 +27,6 @@ export {
 	isSafeCommand,
 	getDotdotgodCliArgs,
 	isDotdotgodCliCommand,
-	isAutoAllowedDotdotgodPlanModeCommand,
-	shouldAllowPlanModeBashCommand,
 } from './tools.ts';
 
 export type { PendingImpactItem } from "./impact.ts";

@@ -57,10 +57,10 @@ export function selectLatestPlanningRequest(input: LatestPlanningRequestSelectio
 	return { request: currentRequest, pendingInlineRequest: undefined, changed: false };
 }
 
-export function buildPlanModeRequestFraming(_latestRequest: string | undefined, kind: PlanModeRequestKind = "advisory"): string {
+export function buildPlanModeRequestFraming(_latestRequest: string | undefined, kind: PlanModeRequestKind = "advisory", boundPlanPath?: string): string {
 	if (kind === "explicit_execution") {
 		return `Plan Mode request framing: the latest user request requests execution review of a saved plan, not execution approval. Confirm the target ${PLAN_DIRECTORY}/<task-slug>/README.md through the existing Plan Mode execution path before making source/code/config changes.`;
 	}
-	return `Plan Mode request framing: treat the latest user request as advisory or planning work. Answer without source/code/config changes. Create or update a ${PLAN_DIRECTORY}/<task-slug>/README.md file only when durable implementation steps are needed.`;
+	return `Plan Mode request framing: answer read or explanation requests directly, without writing or offering a plan. For planning work, ${boundPlanPath ? `make follow-up edits to the bound plan ${boundPlanPath} and report that path` : `save a plan document under ${PLAN_DIRECTORY}/<task-slug>/README.md`}. Never change source/code/config.`;
 }
 

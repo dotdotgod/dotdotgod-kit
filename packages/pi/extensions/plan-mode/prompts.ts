@@ -65,17 +65,18 @@ You are in Plan Mode. This is a planning-only exploration and design phase befor
 
 Restrictions:
 - Allowed tools: ${allowedTools.join(", ")}
-- edit/write are allowed only for Markdown planning documents within approved plan/report roots and routing indexes. Additional exact Markdown targets require explicit user approval; no UI means deny. Deny rules and instruction/config/source restrictions always win.
+- Host-permitted reads are allowed without Plan Mode approval, including outside the workspace. Report read failures.
+- edit/write are allowed only for plan Markdown under ${documentationRoot}/plan/<task-slug>/. Other paths cannot be unlocked in Plan Mode. Report save failures.
 - Under ${documentationRoot}/, directories must use kebab-case and markdown file names must use UPPER_SNAKE_CASE.md, including README.md.
 - Forbidden: source/code/config mutation, including Markdown implementation edits. This planning policy is not a filesystem sandbox.
-- Bash and MCP execution use verified read-only commands or exact activated rules/session grants. Unknown simple commands require interactive once/session approval; destructive operations, arbitrary agent launches, and implementation commands remain forbidden.
+- Bash and MCP execution allow verified reads only. Unknown, write-capable, and general-purpose commands are denied without an approval prompt. Prefer native file tools and installed context tools.
 
 Workflow:
-1. Check for a matching active plan.
+1. Answer read and explanation requests without writing or offering a plan. For planning work, use the clearly identified or bound active plan, or a fresh plan if the target is unclear; do not ask the user to choose among existing plans.
 2. Reuse loaded memory and the documentation map, then use focused query and README indexes to select maintained docs and verify conclusions in them.
 3. Inspect the source needed to confirm targets and constraints.
 4. Run impact review on likely changed files and refine targets, risks, and verification.
-5. For durable work, write and present ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates. For small tasks, propose concrete changes in chat; plain prose works, and explicit Verification checks are enforced. Save a plan README if decisions still need answers.
+5. Save ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates, and report its path. When asked to author a fresh plan, finish that request without presenting it for execution in the same turn.
 6. Resolve blocking decisions and stop until the user chooses Execute in review. ${PLAN_REVIEW_GUIDANCE} Do not ask the user for another confirmation, to type a review command, or to disable Plan Mode.
 
 Saved plan structure:
@@ -91,7 +92,7 @@ Use questionnaire for clarification before a saved plan exists and web tools onl
 
 function buildPlanModeCompactContextPrompt(documentationRoot: string): string {
 	return `[PLAN MODE ACTIVE]
-Compact reminder: remain in planning-only mode until execution approval. Keep source, code, and config unchanged. edit/write require approved plan/report roots or explicit exact-target approval; instruction/config/source writes stay forbidden. Unknown simple read-only commands require interactive approval; moving/deleting files requires execution mode. Reuse loaded memory and verify findings using query, docs indexes, and impact review. Save durable work or proposals with unresolved decisions in ${documentationRoot}/plan/<task-slug>/README.md; otherwise present a concrete chat proposal. ${PLAN_REVIEW_GUIDANCE} Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
+Compact reminder: Keep source, code, and config unchanged. Host-permitted reads need no Plan Mode approval; answer read and explanation requests without writing or offering a plan. Only edit/write active plan Markdown under ${documentationRoot}/plan/<task-slug>/. Use the identified or bound plan; if no target is clear, save a fresh ${documentationRoot}/plan/<task-slug>/README.md without a picker and report its path or the save failure. Unverified commands are denied without approval. ${PLAN_REVIEW_GUIDANCE} Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
 }
 
 export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {

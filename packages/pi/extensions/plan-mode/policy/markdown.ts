@@ -1,6 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
-import type { PlanPolicy } from './storage.ts';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 export function canonicalPath(cwd: string, path: string): string {
   let ancestor = resolve(cwd, path);
@@ -27,31 +26,28 @@ function inside(root: string, target: string): boolean {
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
 }
 
-function forbidden(path: string): boolean {
-  return extname(path).toLowerCase() !== '.md'
-    || /^(AGENTS|CLAUDE|CODEX)\.md$/i.test(basename(path))
-    || path.split(sep).some(part => ['.pi', '.git', 'node_modules'].includes(part));
-}
-
-export function markdownDecision(cwd: string, path: string, roots: string[], policy: PlanPolicy): 'allow' | 'approval' | 'deny' {
-  if (path.split(/[\\/]/).includes('..')) return 'deny';
-  const lexical = resolve(cwd, path);
-  try {
-    const target = canonicalPath(cwd, path);
-    if (forbidden(lexical) || forbidden(target)) return 'deny';
-    let escaped = false;
-    const matches = (entry: string, grant: boolean): boolean => {
-      const subtree = entry.endsWith('/**');
-      const root = resolve(cwd, subtree ? entry.slice(0, -3) : entry);
-      const canonical = canonicalPath(cwd, root);
-      const lexicalMatch = subtree ? inside(root, lexical) : root === lexical;
-      const canonicalMatch = subtree ? inside(canonical, target) : canonical === target;
-      if (grant && lexicalMatch && !canonicalMatch) escaped = true;
-      return canonicalMatch;
-    };
-    if (policy.markdown.deny.some(entry => matches(entry, false))) return 'deny';
-    // Evaluate every root so an escape cannot be hidden by an earlier broader grant.
-    const allowed = [...roots, ...policy.markdown.allow].map(entry => matches(entry, true)).some(Boolean);
-    return escaped ? 'deny' : allowed ? 'allow' : 'approval';
-  } catch { return 'deny'; }
+export function planWriteTarget(cwd: string, rawPath: string, planDirectory: string): string | undefined {
+  const path = rawPath.replace(/^@/, "");
+  // Reject aliases the host file tools would expand or normalize differently.
+  if (/^[~@]|^file:|[\x00-\x1f\x7f-\x9f\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(path) || path.includes("\\") || path.split("/").includes("..")) return;
+  const base = resolve(cwd, planDirectory);
+  const target = resolve(cwd, path);
+  if (!inside(cwd, base) || !inside(base, target)) return;
+  const parts = relative(base, target).split(sep);
+  const file = parts.pop()!;
+  if (!parts.length || !parts.every(part => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part))
+    || !/^[A-Z0-9]+(?:_[A-Z0-9]+)*\.md$/.test(file) || /^(AGENTS|CLAUDE|CODEX)\.md$/.test(file)) return;
+  const segments = relative(cwd, target).split(sep);
+  if (segments.some(part => [".pi", ".git", "node_modules"].includes(part))) return;
+  let canonical = canonicalPath(cwd, ".");
+  for (const [index, segment] of segments.entries()) {
+    canonical = resolve(canonical, segment);
+    try {
+      const stat = lstatSync(canonical);
+      if (index === segments.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return canonical;
 }

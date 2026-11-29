@@ -27,7 +27,7 @@ test("public SDK child authorizes native tools, rejects hard denies and revokes 
   const root = mkdtempSync(join(tmpdir(), "dd-bootstrap-"));
   const operations: any[] = [];
   const registry = createParentRegistry({ parentSessionId: "p", authorize: (_binding, operation) => { operations.push(operation); return { allow: true, reasonCode: "fixture" }; } });
-  const launch = await registry.createPendingLaunch({ root, policyGeneration: 1, ceiling: { policies: [{ markdown: { allow: [], deny: [] } }, { markdown: { allow: ["notes/**"], deny: ["plans/PRIVATE.md"] } }], roots: ["plans/**"] } });
+  const launch = await registry.createPendingLaunch({ root, policyGeneration: 1, ceiling: { planDirectory: "plans" } });
   launch.attachTerminal("fixture-terminal");
   const oldTerminal = process.env.HC_TERMINAL_ID;
   process.env.HC_TERMINAL_ID = "fixture-terminal";
@@ -58,13 +58,12 @@ test("public SDK child authorizes native tools, rejects hard denies and revokes 
     await call("bash", { command: "touch forbidden" });
     await call("write", { path: "source.ts", content: "bad" });
     assert.equal(operations.length, count);
-    await call("write", { path: "plans/PLAN.md", content: "plan" });
-    assert.equal(readFileSync(join(root, "plans/PLAN.md"), "utf8"), "plan");
-    assert.equal(operations.at(-1).input.path, join(realpathSync(root), "plans/PLAN.md"));
-    await call("write", { path: "notes/NOTE.md", content: "note" });
-    assert.equal(readFileSync(join(root, "notes/NOTE.md"), "utf8"), "note");
+    await call("write", { path: "plans/task/README.md", content: "plan" });
+    assert.equal(readFileSync(join(root, "plans/task/README.md"), "utf8"), "plan");
+    assert.equal(operations.at(-1).input.path, join(realpathSync(root), "plans/task/README.md"));
     const writes = operations.length;
-    await call("write", { path: "plans/PRIVATE.md", content: "denied" });
+    await call("write", { path: "notes/NOTE.md", content: "denied" });
+    await call("write", { path: "plans/task/AGENTS.md", content: "denied" });
     assert.equal(operations.length, writes);
     await launch.revoke("fixture-end");
     assert.equal(launch.signal.aborted, true);

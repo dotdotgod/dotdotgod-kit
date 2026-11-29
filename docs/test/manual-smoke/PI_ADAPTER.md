@@ -41,19 +41,19 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 16. Resize narrow/short terminals with long Korean content. Wizard wrapping, PgUp/PgDn and all keyboard actions must work; saved-plan review still scrolls and supports both final choices.
 17. Explain an investigation, ask a clarifying question, write a draft README or edit a support file without presenting it. Expect zero execution offers or handoffs, even with active plans on disk.
 18. Confirm no persistent `[plan-todo-list]` widget or dedicated todo command appears; extracted todo state remains available to review and execution flows.
-19. Verify external cwd reads; default-root Markdown writes succeed, while extra eligible targets require exact once/session approval. Check deny precedence and symlink escape rejection. Shell moves/deletions require execution mode everywhere.
+19. Read an external screenshot in TUI and headless sessions. Expect a read result (or a real read error), no approval prompt, and no plan. Write to the active plan task directory; reject a non-plan Markdown path, a symlink escape and external writes without an exception prompt.
 20. Block source/config, host instruction Markdown and implementation writes; these are trusted workflow guards, not an OS sandbox.
 21. Confirm high context usage does not cause Plan Mode to request compaction; Pi's own compaction settings remain unchanged.
 22. Submit request B immediately after request A; confirm advisory context uses B without a synthetic compaction-resume message or replay of A. Restore an old compaction snapshot and confirm planning is not blocked.
 23. With the CLI available, confirm first-turn context shaping adds bounded graph impact and reference expansion without running validate; without the CLI, Plan Mode continues.
-24. Confirm bounded dotdotgod context/status commands are allowed. Unknown simple inspection commands offer deny/once/session; cancellation/headless denies. `init`, `config init`, chaining, redirects, pipes, substitutions and package-runner wrappers remain blocked.
+24. Confirm installed context tools and verified shell reads are allowed without prompting. Unknown commands and project CLI code are denied without grants. `init`, `config init`, chaining, redirects, pipes, substitutions and package-runner wrappers remain blocked.
 25. Automatic load preserves initial text/images and injects only hidden `project-memory-context` (`display: false`), not user markers. After scheduling, `project_memory_load` succeeds with focused context; planning resumes once. Empty focus uses depth five. Plan Mode owns no load framing/classification.
 26. Confirm later planning turns do not automatically repeat the one-shot planning advisory context refresh; global project-memory assessment remains independently owned.
 27. Confirm first-turn and later-turn hidden prompts use full and compact forms respectively while source/config mutation stays blocked.
 28. Confirm `pi --dd-plan --plan-extra-tools ctx_search,ctx_execute_file` adds only installed tools and renders the resolved tool list.
 29. Choose Execute with and without extracted todos; confirm normal tools, execution guidance, and one handoff. Force a checkpoint write failure; expect restricted tools and no handoff.
 30. With extracted todos, confirm execution context includes the active plan path.
-31. With classification enabled, reopen a dismissed offer via recognized review intent; expect the same target without a planning turn. Verify named targets are exact and ambiguity opens a picker. Picker cancellation, missing names, and unrelated chat open no final offer.
+31. With classification enabled, reopen a dismissed offer and confirm exact named targets still work. With two plausible plans but no clear target, request review in TUI and headless mode. Expect one new README, the reported path, no chooser or implementation, and unchanged existing plans. Revise the new plan and verify no duplicate. A missing named target reports the miss.
 32. In TUI and interactive RPC, test with `decision.mode: "manual"` and with a failing classifier. Present an active README and a plain-prose chat proposal without a command. Dismiss each, get an advisory reply, then ask in chat to see the choice again. Expect the same offer, not the later reply. Delete/change the README, drop the chat entry, or change branch/mode before reopening: expect no stale offer, substitute, or execution. Idle `/dd:plan <saved-README-path>` presents the exact active README without a model turn; missing or escaping paths do not substitute.
 33. Confirm advisory questions remain lightweight and implementation-looking requests become durable plans first.
 34. Start without baseline docs in ordinary mode and `pi --dd-plan`. Confirm global state persists, the initial input remains unchanged, the read-only load tool is lifecycle-gated to the hidden instruction, and the original task resumes once.
@@ -63,17 +63,13 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 
 Not live-run evidence; record hc/Pi results. Follow [policy settings](../../spec/PLAN_MODE_TOOL_SETTINGS.md) and [tool policy](../../spec/plan-mode/TOOL_POLICY.md).
 
-1. No `/dd:plan-policy`, `/dd:plan-child` or general policy editor. Eligible command approval supports five scopes; existing `planMode` config remains manually edited. In-context activation binds its exact project revision separately from individual grants. Reject stale approvals; preserve unrelated settings. Invalid config blocks commands/writes, not reads.
-2. Verify once consumption, session reuse, policy/root/environment/executable invalidation including A/B/A; explicit env/non-default shell once-only. Denied MCP batch runs nothing; context changes during later prompts invalidate earlier entries. Test unknown/nested tool guards.
+1. No `/dd:plan-policy`, `/dd:plan-child`, or command/path grant UI. Legacy project policy entries do not change Plan Mode permissions; independent host restrictions still apply.
+2. A denied MCP batch runs nothing. Test nested calls, and change the native command or session between admission and execution to check stale denial.
 3. `pi --dd-plan` overrides restored off/executing state. Through native `bash`, run `hc run --bg pi --dd-plan [task]` with and without a task. Require user approval, audited explicit plugin and authenticated readiness BEFORE task delivery. Missing/failed plugin, forged readiness or timeout: no task, scoped cleanup.
-4. `hc send/wait/get/read/interrupt/kill/rm` require owned IDs; reject unrelated IDs. `hc ls` uses generic approval, not adoption. Parent narrowing/context change/reload/disconnect cancels pending calls and later delivery. Matching persistent rules work; environment mismatch stays unavailable. No inherited once/session grants or further delegation; permitted Markdown works.
+4. `hc send/wait/get/read/interrupt/kill/rm` require owned IDs; reject unrelated IDs. `hc ls` needs no command approval and does not adopt terminals. Parent narrowing/context change/reload/disconnect ends child authority. Verify the inherited plan directory and verified-read boundaries; no further delegation.
 5. Observe cleanup failures visibly. In-flight cancellation is best effort, not rollback/sandboxing. Ordinary plugin-less Pi is valid but unrestricted; readiness protects managed delivery, not all external input.
 6. MCP `execute`/`execute_file` stateful hc must deny with native `bash` guidance; mixed batches run nothing. Ordinary safe reads remain unchanged.
 7. Remote/templates/custom launch flags must report route scope limits, not universal hc restrictions. Record actual results, not assumed acceptance.
-
-## Remembered Command Acceptance
-
-Use isolated projects/user home. Verify five eligible scopes, restart/two-project matching, script/interpreter changes, deny/stale/batch/save failures, child isolation, native and user_bash admission, revocation and readable keyboard previews. Follow [policy settings](../../spec/PLAN_MODE_TOOL_SETTINGS.md); report actual host results separately from units.
 
 ## Pending Impact Checks
 

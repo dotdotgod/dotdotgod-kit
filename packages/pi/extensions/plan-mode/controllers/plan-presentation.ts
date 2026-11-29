@@ -4,7 +4,7 @@ import { PRESENT_PLAN_TOOL } from "../runtime/constants.ts";
 import { getMessageText, isAssistantMessage } from "../runtime/messages.ts";
 import type { ReviewIdentity } from "./review-snapshot.ts";
 
-type PresentationResult = { identity: ReviewIdentity; pickBoundSaved: boolean }
+type PresentationResult = { identity: ReviewIdentity }
 	| { noticePath: string }
 	| ChatProposalFailure;
 
@@ -55,10 +55,10 @@ export class PlanPresentation {
 		if (!signal) this.final = { entryId, result: { noticePath: this.savedUpdate! } };
 		else if (signal.source === "chat") {
 			const { candidate, reason } = findChatProposalCandidates(ctx.sessionManager.getBranch(), entryId);
-			if (candidate) this.final = { entryId, result: { identity: { kind: "chat", entryId, digest: candidate.digest }, pickBoundSaved: true } };
+			if (candidate) this.final = { entryId, result: { identity: { kind: "chat", entryId, digest: candidate.digest } } };
 			else if (reason) this.final = { entryId, result: reason };
 			else return false;
-		} else this.final = { entryId, result: { identity: signal.source, pickBoundSaved: false } };
+		} else this.final = { entryId, result: { identity: signal.source } };
 		return true;
 	}
 

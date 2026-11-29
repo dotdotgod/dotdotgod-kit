@@ -13,7 +13,7 @@ test("Git guard inserts execution protections before path separators", () => {
 		for (const subcommand of ["diff", "show", "log"]) {
 			const original = resolveInvocation({ executable: "git", args: [subcommand, "--", "file.txt"] }, root);
 			const guarded = guardGit(original);
-			assert.deepEqual(guarded.args, ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", subcommand, "--no-ext-diff", "--no-textconv", "--", "file.txt"]);
+			assert.deepEqual(guarded.args, ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "--no-optional-locks", subcommand, "--no-ext-diff", "--no-textconv", "--", "file.txt"]);
 			assert.equal(guarded.command, quoteArguments([guarded.executable, ...guarded.args]));
 			assert.deepEqual(original.args, [subcommand, "--", "file.txt"]);
 		}

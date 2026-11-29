@@ -1,11 +1,10 @@
 import { createBashToolDefinition, createReadToolDefinition, createEditToolDefinition, createWriteToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { connectChild, type ChildClient } from "./client.ts";
 import type { Json } from "./channel.ts";
-import { classifyPlanCommand } from "../tools.ts";
-import { canonicalPath, markdownDecision } from "../policy/markdown.ts";
+import { planWriteTarget } from "../policy/markdown.ts";
+import { readCommandDecision } from "../policy/runtime.ts";
 import { environmentFingerprint, resolveInvocation } from "../policy/invocation.ts";
 import { guardGit } from "../policy/execution.ts";
-import type { PlanPolicy } from "../policy/storage.ts";
 
 const NATIVE = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DENIED = "Inherited planning child: parent authority unavailable or operation denied.";
@@ -31,22 +30,23 @@ export default function bootstrap(pi: ExtensionAPI) {
       let target: string | undefined;
       const write = event.toolName === "edit" || event.toolName === "write";
       if (event.toolName === "bash") {
-        if (typeof input.command !== "string" || classifyPlanCommand(input.command).kind === "deny") return { block: true, reason: DENIED };
+        if (typeof input.command !== "string") return { block: true, reason: DENIED };
         invocation = resolveInvocation({ command: input.command }, ctx.cwd);
+        if (!readCommandDecision(invocation, ctx.cwd).allow) return { block: true, reason: DENIED };
       }
       if (write) {
         if (typeof input.path !== "string") return { block: true, reason: DENIED };
-        const ceiling = current.policy.ceiling as { policies: PlanPolicy[]; roots: string[] };
-        if (!Array.isArray(ceiling?.policies) || !Array.isArray(ceiling.roots)) return { block: true, reason: DENIED };
-        const markdown = { allow: ceiling.policies.flatMap((policy) => policy.markdown.allow), deny: ceiling.policies.flatMap((policy) => policy.markdown.deny) };
-        if (markdownDecision(ctx.cwd, input.path, ceiling.roots, { markdown } as PlanPolicy) !== "allow") return { block: true, reason: DENIED };
-        target = canonicalPath(ctx.cwd, input.path);
+        const ceiling = current.policy.ceiling as { planDirectory?: string };
+        if (typeof ceiling?.planDirectory !== "string") return { block: true, reason: DENIED };
+        target = planWriteTarget(ctx.cwd, input.path, ceiling.planDirectory);
+        if (!target) return { block: true, reason: DENIED };
       }
       const normalized = { ...input, ...(target ? { path: target } : {}) };
       const decision = await current.authorize({ toolName: event.toolName, input: normalized, ...(invocation ? { invocation: { ...invocation } } : {}) });
       if (!decision.allow || current.signal.aborted || current !== client) return { block: true, reason: DENIED };
       if (target) {
-        if (canonicalPath(ctx.cwd, input.path as string) !== target) return { block: true, reason: "Write target changed during authorization." };
+        const { planDirectory } = current.policy.ceiling as { planDirectory: string };
+        if (planWriteTarget(ctx.cwd, input.path as string, planDirectory) !== target) return { block: true, reason: "Write target changed during authorization." };
         input.path = target;
       }
       if (invocation) {

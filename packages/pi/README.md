@@ -85,7 +85,7 @@ The mode-neutral `project-memory` extension owns automatic assessment in both or
 - remind agents to run impact checks after source/config edits,
 - archive completed plans under `docs/archive/plan/`.
 
-Eligible native command approval offers Deny, once, same invocation this session, always this project, and always all projects. Remembered approval is personal local state, not shared project policy. Exact identified executable/script contents, arguments and relative working directory are checked; dynamic dependencies, external configuration and environment-dependent effects are not exhaustively verified. Existing prohibited commands and managed child ceilings still apply. See [Plan Mode tool settings](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/spec/PLAN_MODE_TOOL_SETTINGS.md) for storage, limitations and revocation.
+Read questions are answered without a plan or an approval prompt, including when inspecting a host-permitted file outside the project. Only active plan Markdown can be edited while planning; other writes and unverified commands are denied without an exception prompt. If a review request does not identify a plan, Pi reserves one new plan path, reports it after saving, and binds follow-up edits to it without showing a picker or starting implementation. See [Plan Mode tool settings](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/spec/PLAN_MODE_TOOL_SETTINGS.md).
 
 ## Loading and Impact Checks
 

@@ -6,7 +6,7 @@ Initial impact and references are advisory. [Use focused memory and review impac
 
 ## Plan Sizing
 
-[Save durable work](README.md#plan-file-shape). A concrete chat proposal can be plain prose; explicit checks still apply.
+Answer read and explanation requests directly; do not write a plan for them. [Save planning work](README.md#plan-file-shape) under the active plan root. An explicitly offered chat proposal can still be reviewed; explicit checks apply.
 
 ## Plan Review Choice
 
@@ -20,9 +20,9 @@ A valid presentation opens review once. Investigation results, explanations, que
 
 After Keep chatting or dismissal, ask in ordinary chat to see the choice again. Recognized review intent can reopen the retained offer directly. If classification is disabled, abstains, or fails, a functioning planning assistant can use `previous` to re-present the exact offer, even after an intervening advisory reply. Reopening revalidates the source and creates a fresh review, not a replay of the old choice. Missing, replaced or changed sources, an unavailable chat entry, or a stale branch, session or mode do not fall back to another proposal.
 
-Optional idle [intent detection](../DECISION_CONFIG.md#plan-mode-intent) can route a review request, never approve execution. A named intent matches only its exact active slug. If a new chat presentation competes with a bound active README, or review intent is otherwise ambiguous, ask which target before opening its review. A missing named plan must not select another. Abstention or failure does not itself open a modal.
+Optional idle [intent detection](../DECISION_CONFIG.md#plan-mode-intent) can route a review request, never approve execution. A named intent matches only its exact active slug. An explicitly offered chat presentation has its own review. A recognized review request with no clearly identified or bound target starts a fresh plan from that request, without listing or choosing existing plans. Plan Mode reserves one new README path, reuses it for a retry, and binds follow-up edits after a successful save. Report the new path (or actual save failure); do not present or execute it in that authoring turn. The path goes through Pi's normal file-write tool and its host checks. An existing destination is not reused or overwritten. A missing named plan reports the miss without substituting. Abstention or failure does not itself open review.
 
-Typed classifiers must select `request_review` with probability at least 0.55 and a lead of at least 0.10 over the runner-up, or no review opens. A target lead below 0.10 opens the picker. For `named`, only an offered active slug can bind: no match gives `missing_named`; a slug probability below 0.55 or lead below 0.10 gives `ambiguous`. The exact slug is matched again against active plans before review. A chat target without a proposal gives `ambiguous` if active plans exist, otherwise no review. Display confidence is not used.
+Typed classifiers must select `request_review` with probability at least 0.55 and a lead of at least 0.10 over the runner-up, or no review opens. A target lead below 0.10 leaves the target unresolved. For `named`, only an offered active slug can bind: no match gives `missing_named`; a slug probability below 0.55 or lead below 0.10 gives `ambiguous`. The exact slug is matched again against active plans before review. A chat target without a proposal gives `ambiguous` if active plans exist, otherwise no review. Display confidence is not used.
 
 Chat review binds the selected kept branch entry and canonical text; it does not infer readiness from visible prose. Successful visible text is newline-normalized and trimmed; C0/C1 controls and DEL (except LF/tab) and proposals over 24 KiB are rejected. The TUI shows the full canonical text; RPC/native fallback pages through it before offering the final choices. Open decisions require a saved plan and the [wizard](DECISION_WIZARD.md); malformed checks block review. Only fresh [Execute](EXECUTION_VERIFICATION.md#review-and-approval) grants authority. Headless cannot approve; print stays silent.
 
