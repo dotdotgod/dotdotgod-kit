@@ -26,6 +26,8 @@ Prefer pausing or archiving stale work over leaving every possible future idea a
 
 ## Active Plans
 
+- [decision-classifier-support/](decision-classifier-support/README.md) — active: add direct System One and Pi host classifiers for memory triage and Plan Mode review intent.
+
 - [plan-mode-chat-proposal-review/](plan-mode-chat-proposal-review/README.md) — active: approve an exact chat proposal in Pi Plan Mode, with explicit review available when intent detection fails.
 
 - `plan-mode-llm-decision-intent/` — active: replace Plan Mode regex/literal execution-intent classification with decision-model-first / active-LLM-fallback classification wired to immediate queue-first review UI, plus cleanup of `todos.ts`, fallback selector IDs, and evaluation script grading.

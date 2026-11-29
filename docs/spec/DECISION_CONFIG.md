@@ -17,16 +17,16 @@ Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > bui
 | Field | Contract |
 | --- | --- |
 | `mode` | `advisory` (default) gives non-forcing, local guidance; `manual` gives no automatic load guidance; `always` requests baseline loading (Pi retains its one-time forced-load prompt); `model` enables triage. |
-| `provider` | Required in `model` mode: `ollama`, `openai-compatible`, or `host`. `host` uses the Pi model registry; other adapters use `fallback`. |
-| `model` | Non-empty string; required for Ollama and OpenAI-compatible in `model` mode. Optional for Pi `host`, which can use the active model. |
-| `baseUrl` | Optional absolute HTTP(S) URL without userinfo, query, or fragment. Trailing slashes are removed. Defaults: `http://127.0.0.1:11434` for Ollama (`/api/chat`); `https://api.openai.com/v1` for OpenAI-compatible (`/chat/completions`). |
+| `provider` | Required in `model` mode: chat providers `ollama`, `openai-compatible`, `host`; classifier providers `system-one`, `host-classifier`. The two host providers require Pi; other adapters use `fallback` with `provider_unsupported_on_host`. |
+| `model` | Non-empty string; required for classifier profiles and for Ollama and OpenAI-compatible in `model` mode. Optional for Pi chat `host`, which can use the active model. |
+| `baseUrl` | Optional absolute HTTP(S) URL without userinfo, query, or fragment. Trailing slashes are removed. Defaults: `http://127.0.0.1:11434` for Ollama (`/api/chat`); `https://api.openai.com/v1` for OpenAI-compatible (`/chat/completions`); `https://openrouter.ai/api/v1` for System One (`/systemone`). |
 | `apiKey` | Optional non-empty literal bearer credential. Prefer `apiKeyEnv` for a trusted profile rather than storing the key in project config. |
 | `apiKeyEnv` | Optional environment variable name (`[A-Za-z_][A-Za-z0-9_]*`); mutually exclusive with `apiKey`. If set but unavailable at request time, the request fails open. |
 | `delivery` | `advice` (default) recommends a tool call; `prefetch` attaches bounded, read-only load context. Applies to model decisions to load. |
 | `fallback` | `advisory` (default), `manual`, or `always`; used on decision failures and at the skip limit. Does not inherit or call another model profile. |
 | `timeoutMs` | Integer from 200 to 15000; default 2000. Bounds the provider request; host hooks may impose a separate overall budget. |
 
-`host` rejects `baseUrl`, `apiKey`, and `apiKeyEnv` and uses Pi's `modelRegistry.streamSimple(...).result()`.
+Both host providers reject `baseUrl`, `apiKey`, and `apiKeyEnv`. Chat `host` uses Pi's `modelRegistry.streamSimple(...).result()`.
 
 ```json
 {
@@ -39,12 +39,18 @@ Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > bui
 }
 ```
 
+## Typed Classifiers
+
+- `system-one` posts `{ model, state, questions }` without chat options. Boolean questions use wire type `noul`; `{ type: "noul", noul }` becomes `{ type: "bool", probability }`. The default remote URL triggers the same project trust warning as an explicit remote URL.
+- `host-classifier` uses Pi's typed registry, not the active chat model. Pi tries the first slash as a provider separator (e.g. `openrouter/microsoft/microsoft-decision-1.1`). If that lookup finds a model, that exact model must be available. Otherwise the full ID, which may itself contain slashes, must match exactly one available classifier. No available match yields `host_auth_unavailable`; a bare-ID collision yields `config_invalid`. Availability and `classify` share the request deadline. The host transport is managed by Pi with zero retries; the CLI redirect refusal and byte cap apply only to direct HTTP.
+- Both routes require every requested answer, ignoring extra IDs. Choice answers must select an offered label and supply finite probabilities for every offered label and finite confidence, all in [0, 1]. The chosen probability must be within 1e-9 of the highest offered probability. Boolean answers require the route's type and a finite probability in [0, 1]. Invalid answers yield `response_invalid`; routing thresholds use probabilities, not display confidence.
+
 ## Remote Profile Threat Model (A2)
 
 Project profiles may send prompt excerpts and bearer values without per-turn approval. Trust both repository and endpoint; config's `decision.warning` is advisory. In untrusted projects use `manual` and keep secrets out of adapter environments.
 
 - Credentials are forbidden over non-loopback `http://`. URL validation blocks literal link-local/unspecified targets, including IP literals used for instance metadata (IMDS). The check is on the configured hostname, not a DNS or network sandbox; use egress controls where needed.
-- HTTP uses `redirect: "error"`, no retries, a request deadline, and a 64 KiB streaming response cap. Provider bodies and raw errors are not printed in decision diagnostics.
+- Direct HTTP uses `redirect: "error"`, no retries, a request deadline, and a 64 KiB streaming response cap. Provider bodies and raw errors are not printed in decision diagnostics.
 - Load triage sends a bounded excerpt and shared Markdown paths (depth 2, ≤100 paths and ≤4 KiB). The map excludes `plan`, `archive`, local memory, hidden and secret-like paths even when ordinary exclusions are cleared. No file bodies are sent.
 - The excerpt takes at most 4,096 characters before replacing the home directory and redacting recognizable secrets, then limits the result to 2,000 characters. Filtering does not guarantee that secrets pasted directly into a prompt will be detected.
 
@@ -52,7 +58,9 @@ Project profiles may send prompt excerpts and bearer values without per-turn app
 
 The model is not called for uninitialized repositories, already-loaded sessions, `manual`/`advisory`, an explicit load command, explicit `[[...]]` references, or request-local `/dd:no-load`, `dd:no-load`, or `/no-load`. Explicit workflow calls remain available. `always` does not call a decision model.
 
-The model returns JSON `{ "load": { "action": "skip|focused|full", "focus": "..." }, "refs": [], "reason": "..." }`. One outer code fence is accepted. `focused` needs a non-empty, sanitized focus; the model is asked for English domain keywords. `refs` keeps at most three distinct exact paths from the shared decision map and drops nonmatches. These are non-authoritative routing hints, not replacements for user references or traceability. `reason` is not injected into the agent context.
+Chat providers return JSON `{ "load": { "action": "skip|focused|full", "focus": "..." }, "refs": [], "reason": "..." }`. One outer code fence is accepted. `focused` needs a non-empty, sanitized focus; the model is asked for English domain keywords. `refs` keeps at most three distinct exact paths from the shared decision map and drops nonmatches. These are non-authoritative routing hints, not replacements for user references or traceability. `reason` is not injected into the agent context.
+
+Classifiers use [typed load triage](LOAD_PROJECT.md#automatic-triage), with the same delivery and session rules as chat.
 
 A `skip` leaves the session unloaded. It records the last prompt hash to suppress a repeat and allows later prompts to be assessed; the fifth recorded skip claims fallback once. `advice` recommends focused or baseline loading without marking it complete. Successful `prefetch` marks the session loaded; failed prefetch leaves explicit loading available.
 
@@ -62,7 +70,7 @@ Prefetch consults the shared map, keyword-only `query --no-write --scope shared`
 
 Idle Pi Plan Mode checks intent when a saved plan or eligible chat reply exists. `model` uses its provider and deadline without retries; `advisory`/`always` use the active model (8–15 s); `manual` or invalid config makes no call. On failure, use `/dd:review`.
 
-Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. `chat_proposal` targets a concrete reply; verdicts only open review. Intent host requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
+Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. `chat_proposal` targets a concrete reply; verdicts only open review. See [classifier abstention and target binding](plan-mode/WORKFLOW.md#plan-review-choice). Chat host intent requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
 
 ## Fail-Open Diagnostics
 
@@ -87,6 +95,7 @@ Decision diagnostics contain only `dotdotgod decision: <error_code>` (a branch e
   - [packages/cli/src/context/project.mjs](../../packages/cli/src/context/project.mjs)
   - [packages/cli/src/context/impact-state.mjs](../../packages/cli/src/context/impact-state.mjs)
   - [packages/cli/src/decision/transport.mjs](../../packages/cli/src/decision/transport.mjs)
+  - [packages/pi/extensions/shared/host-complete.ts](../../packages/pi/extensions/shared/host-complete.ts)
 - Verified by:
   - [packages/cli/test/decision-config.test.mjs](../../packages/cli/test/decision-config.test.mjs)
   - [packages/cli/test/decision-readonly.test.mjs](../../packages/cli/test/decision-readonly.test.mjs)
@@ -94,16 +103,18 @@ Decision diagnostics contain only `dotdotgod decision: <error_code>` (a branch e
   - [packages/cli/test/context/impact-state.test.mjs](../../packages/cli/test/context/impact-state.test.mjs)
   - [packages/pi/test/project-memory-extension.test.ts](../../packages/pi/test/project-memory-extension.test.ts)
   - [packages/cli/test/decision-transport.test.mjs](../../packages/cli/test/decision-transport.test.mjs)
+  - [packages/pi/test/plan-mode-execution-intent.test.ts](../../packages/pi/test/plan-mode-execution-intent.test.ts)
 - Related docs:
   - [docs/spec/LOAD_PROJECT.md](LOAD_PROJECT.md)
   - [docs/spec/CROSS_AGENT_SUPPORT.md](CROSS_AGENT_SUPPORT.md)
   - [docs/spec/REFERENCE_EXPANSION.md](REFERENCE_EXPANSION.md)
   - [docs/spec/EMBEDDING_CONFIG.md](EMBEDDING_CONFIG.md)
+  - [docs/spec/plan-mode/WORKFLOW.md](plan-mode/WORKFLOW.md)
 - Design decisions:
   - [docs/arch/NATURAL_LANGUAGE_BOUNDARIES.md](../arch/NATURAL_LANGUAGE_BOUNDARIES.md)
 
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/src/decision/config.mjs","packages/cli/src/commands/config.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/src/reference/resolve.mjs","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/impact-state.mjs","packages/cli/src/decision/transport.mjs"],"verifiedBy":["packages/cli/test/decision-config.test.mjs","packages/cli/test/decision-readonly.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/context/impact-state.test.mjs","packages/pi/test/project-memory-extension.test.ts","packages/cli/test/decision-transport.test.mjs"],"relatedDocs":["docs/spec/LOAD_PROJECT.md","docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/REFERENCE_EXPANSION.md","docs/spec/EMBEDDING_CONFIG.md"],"designDecisions":["docs/arch/NATURAL_LANGUAGE_BOUNDARIES.md"]}
+{"kind":"spec","implementedBy":["packages/cli/src/decision/config.mjs","packages/cli/src/commands/config.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/src/reference/resolve.mjs","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/impact-state.mjs","packages/cli/src/decision/transport.mjs","packages/pi/extensions/shared/host-complete.ts"],"verifiedBy":["packages/cli/test/decision-config.test.mjs","packages/cli/test/decision-readonly.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/context/impact-state.test.mjs","packages/pi/test/project-memory-extension.test.ts","packages/cli/test/decision-transport.test.mjs","packages/pi/test/plan-mode-execution-intent.test.ts"],"relatedDocs":["docs/spec/LOAD_PROJECT.md","docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/REFERENCE_EXPANSION.md","docs/spec/EMBEDDING_CONFIG.md","docs/spec/plan-mode/WORKFLOW.md"],"designDecisions":["docs/arch/NATURAL_LANGUAGE_BOUNDARIES.md"]}
 ```

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { evaluateLoadDecision, formatDecisionInjection } from '../src/context/decision.mjs';
 import { buildDecisionDocsMap } from '../src/memory/documentation-map.mjs';
 import { hasHelpToken } from '../src/cli/usage.mjs';
 import { queryProject } from '../src/commands/query.mjs';
@@ -85,6 +86,39 @@ test('decision map ignores configured load exclusions but hard-excludes private 
   assert.equal(map.depth, 2);
   assert.deepEqual(map.paths, ['guide/docs/README.md', 'guide/docs/spec/PUBLIC.md']);
   assert.doesNotMatch(map.tree, /not in the map/);
+});
+
+test('System One prefetch sends at most 16 ranked paths out of 100 and keeps repository files untouched', async t => {
+  const { root, config, write } = fixture(t);
+  config({ decision: { mode: 'model', provider: 'system-one', model: 'fixture', delivery: 'prefetch' } });
+  for (let i = 0; i < 99; i++) write(`docs/P${String(i).padStart(2, '0')}.md`, '# Common');
+  write('docs/ZAUTH.md', '# Zauth\n\nBODY_SENTINEL');
+  write('docs/plan/PRIVATE.md', '# Private');
+  assert.equal(buildDecisionDocsMap(root).paths.length, 100);
+  const before = snapshot(root);
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { state, questions } = JSON.parse(body);
+    assert.deepEqual(state.paths, ['docs/ZAUTH.md', ...Array.from({ length: 15 }, (_, i) => `docs/P${String(i).padStart(2, '0')}.md`)]);
+    assert.doesNotMatch(body, /BODY_SENTINEL|PRIVATE|ghp_fixture/);
+    const answer = (question, choice) => ({
+      type: 'choice', choice, confidence: 0, probabilities: Object.fromEntries(Object.keys(question.criteria).map(key => [key, Number(key === choice)])),
+    });
+    return Response.json({ answers: { action: answer(questions.action, 'focused'), primary_ref: answer(questions.primary_ref, 'p0') } });
+  });
+  let loaded = false;
+  const state = {
+    getLoadState: () => ({ loaded, notified: false }),
+    beginLoadAssessment: () => ({ token: 'fixture' }),
+    completeLoadPrefetch: () => (loaded = true),
+    completeLoadNotified: () => true,
+  };
+  const outcome = await evaluateLoadDecision({ root, home: root, rawPrompt: 'ZAUTH token=ghp_fixture', state });
+  assert.equal(outcome.kind, 'prefetch');
+  assert.equal(loaded, true);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.match(formatDecisionInjection(outcome), /UNTRUSTED DATA[\s\S]*BODY_SENTINEL/);
+  assert.doesNotMatch(outcome.text, /PRIVATE/);
+  assert.deepEqual(snapshot(root), before);
 });
 
 test('decision map caps both path count and UTF-8 output size', (t) => {

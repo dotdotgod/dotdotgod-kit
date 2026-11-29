@@ -44,6 +44,96 @@ async function listen(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+const classifierProfile = { mode: 'model', provider: 'host-classifier', model: 'openai/gpt-6-luna' };
+const pick = (question, choice, weights = {}) => ({
+  type: 'choice', choice, confidence: 0.01,
+  probabilities: Object.fromEntries(Object.keys(question.criteria).map(key => [key, weights[key] ?? Number(key === choice)])),
+});
+
+test('classifier memory advice ranks exact refs with stable ties and derives focus only from paths', async t => {
+  const { root, evaluate, state } = fixture(t, classifierProfile);
+  for (const name of ['CACHE', '검색_INDEX', 'ROUTE', 'TENANT']) writeFileSync(join(root, 'docs/spec', name + '.md'), 'BODY_SENTINEL');
+  let calls = 0;
+  const outcome = await evaluate({ rawPrompt: 'SEARCH_SENTINEL 검색 cache token=ghp_fixture', hostClassify: ({ state, questions }) => {
+    calls++;
+    assert.deepEqual(state.paths, ['docs/spec/CACHE.md', 'docs/spec/검색_INDEX.md', 'docs/spec/AUTH.md', 'docs/spec/ROUTE.md', 'docs/spec/TENANT.md']);
+    assert.doesNotMatch(JSON.stringify(state), /ghp_fixture|BODY_SENTINEL|PRIVATE/);
+    assert.match(state.excerpt, /token=\[redacted\]/);
+    return {
+      action: pick(questions.action, 'focused', { focused: 0.563, skip: 0.463 }),
+      primary_ref: pick(questions.primary_ref, 'p1', { p0: 0.2, p1: 0.45, p2: 0.2, p3: 0.2, p4: 0.19, unoffered: 0.99 }),
+    };
+  } });
+  assert.equal(calls, 1);
+  assert.deepEqual(outcome, { kind: 'advice', action: 'focused', focus: 'spec 검색 cache auth', refs: ['docs/spec/검색_INDEX.md', 'docs/spec/CACHE.md', 'docs/spec/AUTH.md'] });
+  assert.equal(state.getLoadState().notified, true);
+  assert.equal(state.getLoadState().loaded, false);
+});
+
+test('classifier memory abstention notifies once without recording skip or forcing prefetch', async t => {
+  const { evaluate, state } = fixture(t, { ...classifierProfile, delivery: 'prefetch', fallback: 'always' });
+  for (const [sessionId, weights] of [['test-session', { skip: 0.49 }], ['tied', { focused: 0.6, full: 0.6 }], ['below-margin', { focused: 0.563, full: 0.463001 }]]) {
+    const choice = 'skip' in weights ? 'skip' : 'focused';
+    const hostClassify = ({ questions }) => ({
+      action: pick(questions.action, choice, weights), primary_ref: pick(questions.primary_ref, 'p0'),
+    });
+    assert.deepEqual(await evaluate({ hostClassify, sessionId }), { kind: 'advice', action: 'full', refs: [] });
+    assert.deepEqual(await evaluate({ hostClassify, sessionId, rawPrompt: 'different' }), { kind: 'none' });
+  }
+  assert.equal(state.getLoadState().skipCount, 0);
+  assert.equal(state.getLoadState().loaded, false);
+  assert.equal(state.getLoadState().notified, true);
+  assert.deepEqual(await evaluate({ sessionId: 'unsupported' }), { kind: 'advice', action: 'full', refs: [], errorCode: 'provider_unsupported_on_host' });
+  assert.deepEqual(await evaluate({ sessionId: 'unsupported' }), { kind: 'none' });
+});
+
+test('classifier memory normalizes no paths, none, weak refs, and generic-only focus to full', async t => {
+  const { root, evaluate } = fixture(t, classifierProfile);
+  rmSync(join(root, 'docs/spec'), { recursive: true });
+  const hostClassify = primary => ({ state, questions }) => {
+    assert.equal(Object.hasOwn(questions, 'primary_ref'), state.paths.length > 0);
+    return {
+      action: pick(questions.action, 'focused'),
+      ...(primary && { primary_ref: pick(questions.primary_ref, primary, { none: 0, p0: primary === 'p0' ? 1 : 0.9 }) }),
+    };
+  };
+  assert.deepEqual(await evaluate({ hostClassify: hostClassify() }), { kind: 'advice', action: 'full', focus: '', refs: [] });
+  writeFileSync(join(root, 'docs/README.md'), 'generic');
+  assert.deepEqual(await evaluate({ sessionId: 'generic', hostClassify: hostClassify('p0') }),
+    { kind: 'advice', action: 'full', focus: '', refs: ['docs/README.md'] });
+  for (const [sessionId, choice, weights] of [['none', 'none', { p0: 0.8 }], ['weak', 'p0', { p0: 0.19, none: 0 }]]) {
+    assert.deepEqual(await evaluate({ sessionId, hostClassify: ({ questions }) => ({
+      action: pick(questions.action, 'focused'), primary_ref: pick(questions.primary_ref, choice, weights),
+    }) }), { kind: 'advice', action: 'full', focus: '', refs: [] });
+  }
+});
+
+test('classifier memory preserves no-call gates and fifth confident skip fallback', async t => {
+  const { config, evaluate, state } = fixture(t, classifierProfile);
+  let calls = 0;
+  const hostClassify = ({ questions }) => {
+    calls++;
+    return { action: pick(questions.action, 'skip'), primary_ref: pick(questions.primary_ref, 'none') };
+  };
+  for (const rawPrompt of ['hello /dd:no-load', 'see [[AUTH]]', '/dd:load']) {
+    assert.deepEqual(await evaluate({ rawPrompt, sessionId: 'explicit', hostClassify }), { kind: 'none' });
+  }
+  assert.deepEqual(await evaluate({ sessionId: 'explicit', hostClassify }), { kind: 'none' });
+  config({ ...classifierProfile, mode: 'manual' });
+  assert.deepEqual(await evaluate({ hostClassify }), { kind: 'none' });
+  config({ ...classifierProfile, model: '' });
+  assert.deepEqual(await evaluate({ hostClassify }), { kind: 'advisory', errorCode: 'config_invalid' });
+  assert.equal(calls, 0);
+  config(classifierProfile);
+  for (let i = 1; i <= 5; i++) {
+    const input = { rawPrompt: `self-contained ${i}`, hostClassify };
+    assert.equal((await evaluate(input)).kind, i === 5 ? 'advisory' : 'none');
+    assert.equal((await evaluate(input)).kind, 'none');
+    assert.equal(state.getLoadState().skipCount, i);
+  }
+  assert.equal(calls, 5);
+});
+
 test('decision short-circuits uninitialized/global, inline opt-out, explicit load/refs, loaded and manual with no provider calls', async (t) => {
   const { root, state, config, evaluate } = fixture(t);
   mkdirSync(join(root, '.dotdotgod'));

@@ -7,10 +7,11 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 const DEFAULT_PROFILE = Object.freeze({ mode: 'advisory', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 });
 const FALLBACK_MODES = ['advisory', 'manual', 'always'];
 const MODES = [...FALLBACK_MODES, 'model'];
-const PROVIDERS = ['ollama', 'openai-compatible', 'host'];
+const PROVIDERS = ['ollama', 'openai-compatible', 'host', 'system-one', 'host-classifier'];
 const CONNECTION_FIELDS = ['baseUrl', 'apiKey', 'apiKeyEnv'];
 const FIELDS = new Set([...Object.keys(DEFAULT_PROFILE), 'provider', 'model', ...CONNECTION_FIELDS]);
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+export const SYSTEM_ONE_BASE_URL = 'https://openrouter.ai/api/v1';
 
 export function readConfigJson(path) {
   let entry;
@@ -70,13 +71,16 @@ export function validateDecisionProfile(data) {
   if (!['advice', 'prefetch'].includes(profile.delivery)) throw new Error('decision.delivery must be advice or prefetch.');
   if (!FALLBACK_MODES.includes(profile.fallback)) throw new Error('decision.fallback must be advisory, manual, or always.');
   if (!Number.isInteger(profile.timeoutMs) || profile.timeoutMs < 200 || profile.timeoutMs > 15000) throw new Error('decision.timeoutMs must be an integer from 200 to 15000.');
-  if ((profile.mode === 'model' || profile.provider !== undefined) && !PROVIDERS.includes(profile.provider)) throw new Error('decision.provider must be ollama, openai-compatible, or host.');
-  const needsModel = profile.mode === 'model' && profile.provider !== 'host';
+  if ((profile.mode === 'model' || profile.provider !== undefined) && !PROVIDERS.includes(profile.provider)) throw new Error(`decision.provider must be one of: ${PROVIDERS.join(', ')}.`);
+  const needsModel = profile.provider === 'system-one' || profile.provider === 'host-classifier'
+    || (profile.mode === 'model' && profile.provider !== 'host');
   if (needsModel || profile.model !== undefined) {
     if (typeof profile.model !== 'string' || !profile.model.trim()) throw new Error('decision.model must be a non-empty string.');
     profile.model = profile.model.trim();
   }
-  if (profile.provider === 'host' && CONNECTION_FIELDS.some((key) => profile[key] !== undefined)) throw new Error('decision provider host does not accept baseUrl, apiKey, or apiKeyEnv.');
+  if ((profile.provider === 'host' || profile.provider === 'host-classifier') && CONNECTION_FIELDS.some((key) => profile[key] !== undefined)) {
+    throw new Error(`decision provider ${profile.provider} does not accept baseUrl, apiKey, or apiKeyEnv.`);
+  }
   for (const key of CONNECTION_FIELDS) {
     if (profile[key] !== undefined && (typeof profile[key] !== 'string' || !profile[key].trim())) throw new Error(`decision.${key} must be a non-empty string.`);
   }
@@ -104,7 +108,7 @@ export function sanitizeDecisionProfile(profile, source) {
   if (!profile) return null;
   const { apiKey, ...safe } = profile;
   if (apiKey !== undefined) safe.apiKey = '[redacted]';
-  const endpoint = profile.baseUrl ?? (profile.provider === 'openai-compatible' ? OPENAI_BASE_URL : null);
+  const endpoint = profile.baseUrl ?? (profile.provider === 'system-one' ? SYSTEM_ONE_BASE_URL : profile.provider === 'openai-compatible' ? OPENAI_BASE_URL : null);
   // Validation canonicalizes the endpoint; use its authority without parsing it again.
   const host = endpoint?.split('/')[2].replace(/:\d+$/, '');
   if (source === 'project' && host && !loopback(host)) {

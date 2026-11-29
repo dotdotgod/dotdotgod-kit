@@ -4,11 +4,161 @@ import test from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildPlanExecutionIntentMessages, classifyPlanExecutionIntent, parsePlanExecutionIntentResponse } from "../extensions/plan-mode/execution-intent.ts";
 
-import { hostComplete } from "../extensions/shared/host-complete.ts";
+import { hostClassify, hostComplete } from "../extensions/shared/host-complete.ts";
 
 const request = { userMessage: "응", activePlanSlugs: ["task"] };
 const positive = { intent: "request_review", target: "named", planSlug: "task", reason: "Never persist this" };
 const ctx = { cwd: ".", signal: new AbortController().signal } as ExtensionContext;
+
+type ClassifierRequest = Parameters<typeof hostClassify>[1];
+function choice(request: ClassifierRequest, id: string, winner: string, weights: Record<string, number> = {}) {
+	return { type: "choice", choice: winner, confidence: 0, probabilities: Object.fromEntries(
+		Object.keys(request.questions[id]!.criteria).map(key => [key, weights[key] ?? Number(key === winner)]),
+	) };
+}
+
+test("System One intent uses the chat path's bounded state and abstains by probability, not confidence", async t => {
+	const input = { ...request, userMessage: "응 token=ghp_fixture " + "x ".repeat(1000), lastAssistantTurn: "z ".repeat(400) + "token=sk_fixture", hasChatProposal: true };
+	let weights = { request_review: 0.563, unclear: 0.463 }; // 0.463 + 0.10 rounds just above 0.563.
+	const fetch = t.mock.method(globalThis, "fetch", async (_url: string, { body }: { body: string }) => {
+		const payload = JSON.parse(body);
+		assert.deepEqual(payload.state, JSON.parse(buildPlanExecutionIntentMessages(input)[1].content));
+		assert.doesNotMatch(body, /ghp_fixture|sk_fixture/);
+		assert.match(payload.questions.intent.criteria.request_review, /short affirmatives/i);
+		assert.match(payload.questions.intent.criteria.advisory, /negations/i);
+		assert.deepEqual(payload.questions.plan_slug.criteria, { none: "No exact named match.", s0: "task" });
+		return Response.json({ answers: {
+			intent: choice(payload, "intent", "request_review", weights),
+			target: choice(payload, "target", "chat_proposal"),
+			plan_slug: choice(payload, "plan_slug", "none"),
+		} });
+	});
+	const profile = { mode: "model", provider: "system-one", model: "microsoft/example", timeoutMs: 1000 } as const;
+	const classify = () => classifyPlanExecutionIntent(ctx, input, { resolveProfile: () => ({ profile }) });
+	const review = { intent: "request_review", target: "chat_proposal", source: "decision_model" };
+	assert.deepEqual(await classify(), review);
+	weights = { request_review: 0.55, unclear: 0.45 };
+	assert.deepEqual(await classify(), review);
+	for (weights of [{ request_review: 0.54, unclear: 0.1 }, { request_review: 0.6, unclear: 0.55 }, { request_review: 0.563, unclear: 0.463001 }]) {
+		assert.deepEqual(await classify(), { intent: "unclear", target: "unspecified", source: "decision_model" });
+	}
+	for (const disabled of [null, { ...profile, mode: "manual" } as const]) {
+		assert.equal((await classifyPlanExecutionIntent(ctx, input, { resolveProfile: () => ({ profile: disabled }) })).source, "disabled");
+	}
+	assert.equal(fetch.mock.callCount(), 5);
+});
+
+test("host intent decodes only the offered slug and handles unclear, missing, and unsafe targets", async () => {
+	const model = { provider: "openrouter", id: "microsoft/microsoft-decision-1.1" };
+	let target = "named", slug = "s0";
+	let targetWeights: Record<string, number> = {}, slugWeights: Record<string, number> = {};
+	const profile = { mode: "model", provider: "host-classifier", model: `${model.provider}/${model.id}`, timeoutMs: 1000 } as const;
+	const context = { ...ctx, model: { id: "must-not-use-chat" }, modelRegistry: {
+		getModelOfType: (...args: unknown[]) => { assert.deepEqual(args, ["classifier", model.provider, model.id]); return model; },
+		getAvailableOfType: async (type: string, provider: string, options: { signal: AbortSignal }) => {
+			assert.equal(type, "classifier");
+			assert.equal(provider, model.provider);
+			assert.equal(options.signal.aborted, false);
+			return [model];
+		},
+		classify: async (resolved: unknown, payload: ClassifierRequest, options: { signal: AbortSignal; maxRetries: number }) => {
+			assert.equal(resolved, model);
+			assert.equal(options.maxRetries, 0);
+			assert.equal(options.signal.aborted, false);
+			return { stopReason: "stop", answers: {
+				intent: choice(payload, "intent", "request_review"), target: choice(payload, "target", target, targetWeights),
+				...(payload.questions.plan_slug && { plan_slug: choice(payload, "plan_slug", slug, slugWeights) }),
+			} };
+		},
+	} } as unknown as ExtensionContext;
+	const classify = (activePlanSlugs = ["one", "two"]) => classifyPlanExecutionIntent(context, { ...request, activePlanSlugs }, { resolveProfile: () => ({ profile }) });
+	assert.equal((await classify()).planSlug, "one");
+	assert.equal((await classify(["two", "one"])).planSlug, "two");
+	slug = "none";
+	assert.equal((await classify()).target, "missing_named");
+	assert.equal((await classify([])).target, "missing_named");
+	slug = "s2";
+	assert.equal((await classify()).errorCode, "response_invalid");
+	slug = "s1";
+	for (slugWeights of [{ s1: 0.54 }, { s1: 0.7, s0: 0.68 }]) assert.equal((await classify()).target, "ambiguous");
+	slugWeights = {};
+	targetWeights = { named: 0.6, current: 0.55 };
+	assert.equal((await classify()).target, "ambiguous");
+	target = "chat_proposal";
+	targetWeights = {};
+	assert.equal((await classify()).target, "ambiguous");
+	assert.equal((await classify([])).intent, "unclear");
+});
+
+test("typed Pi classifiers require capability, exact availability, and a unique bare ID; no provider details escape", async () => {
+	const model = { provider: "openai", id: "gpt-6-luna" };
+	let available = [model], stopReason = "stop", calls = 0;
+	const registry = {
+		getModelOfType: (type: string, provider: string, id: string) => type === "classifier" && provider === model.provider && id === model.id ? model : undefined,
+		getAvailableOfType: async (_type: string, provider?: string) => available.filter(m => provider === undefined || m.provider === provider),
+		classify: async () => { calls++; return { stopReason, answers: {}, errorMessage: "FIXTURE_SECRET" }; },
+	};
+	const signal = new AbortController().signal;
+	const classify = (id: string, modelRegistry: object = registry) => hostClassify({ modelRegistry } as ExtensionContext, { model: id, state: {}, questions: {}, signal });
+	await assert.rejects(classify("openai/gpt-6-luna", {}), /^Error: provider_unsupported_on_host$/);
+	assert.deepEqual(await classify("openai/gpt-6-luna"), {});
+	assert.deepEqual(await classify("gpt-6-luna"), {});
+	available = [model, { ...model, provider: "another" }];
+	await assert.rejects(classify("gpt-6-luna"), /^Error: config_invalid$/);
+	stopReason = "error";
+	await assert.rejects(classify("openai/gpt-6-luna"), /^Error: request_failed$/);
+	available = [{ ...model, id: "similar-id" }];
+	await assert.rejects(classify("openai/gpt-6-luna"), /^Error: host_auth_unavailable$/);
+	await assert.rejects(classify("gpt-6-luna"), /^Error: host_auth_unavailable$/);
+	assert.equal(calls, 3);
+});
+
+test("nested bare classifier IDs resolve only when unique and never replace an unavailable qualified match", async () => {
+	const model = { provider: "openrouter", id: "microsoft/microsoft-decision-1.1" };
+	const bareDuplicate = { ...model, provider: "another" };
+	let available = [model];
+	const getAvailableOfType = test.mock.fn(async (_type: string, provider: string | undefined) =>
+		available.filter(candidate => provider === undefined || candidate.provider === provider));
+	const classify = test.mock.fn(async (resolved: unknown) => ({ stopReason: "stop", answers: { selected: resolved } }));
+	const context = { modelRegistry: {
+		getModelOfType: (_type: string, provider: string, id: string) => provider === model.provider && id === model.id ? model : undefined,
+		getAvailableOfType, classify,
+	} } as unknown as ExtensionContext;
+	const signal = new AbortController().signal;
+	const select = (id: string) => hostClassify(context, { model: id, state: {}, questions: {}, signal });
+	assert.deepEqual(await select(model.id), { selected: model });
+	assert.deepEqual(getAvailableOfType.mock.calls[0]?.arguments, ["classifier", undefined, { signal }]);
+	available = [model, bareDuplicate];
+	await assert.rejects(select(model.id), /^Error: config_invalid$/);
+	const qualified = `${model.provider}/${model.id}`;
+	available = [{ provider: "another", id: qualified }, bareDuplicate];
+	await assert.rejects(select(qualified), /^Error: host_auth_unavailable$/);
+	assert.deepEqual(getAvailableOfType.mock.calls.at(-1)?.arguments, ["classifier", model.provider, { signal }]);
+	assert.equal(classify.mock.callCount(), 1);
+});
+
+test("caller abort bounds availability even when the registry does not finish", async () => {
+	const controller = new AbortController();
+	const model = { provider: "openai", id: "gpt-6-luna" };
+	let finish!: (models: unknown[]) => void, availabilitySignal!: AbortSignal;
+	const available = new Promise<unknown[]>(resolve => { finish = resolve; });
+	const registry = {
+		getModelOfType: () => model,
+		getAvailableOfType: (_type: string, _provider: string, options: { signal: AbortSignal }) => {
+			availabilitySignal = options.signal;
+			controller.abort("FIXTURE_SECRET");
+			return available;
+		},
+		classify: () => assert.fail("classified after abort"),
+	};
+	const context = { ...ctx, signal: controller.signal, modelRegistry: registry } as unknown as ExtensionContext;
+	const verdict = await classifyPlanExecutionIntent(context, request, {
+		resolveProfile: () => ({ profile: { mode: "model", provider: "host-classifier", model: "openai/gpt-6-luna", timeoutMs: 1000 } }),
+	});
+	assert.equal(availabilitySignal.aborted, true);
+	assert.deepEqual(verdict, { intent: "advisory", target: "unspecified", source: "decision_model", errorCode: "request_timeout" });
+	finish([model]);
+});
 
 test("strict intent verdict returns no reason or executable authority", () => {
 	assert.deepEqual(parsePlanExecutionIntentResponse(`\`\`\`json\n${JSON.stringify(positive)}\n\`\`\``), {

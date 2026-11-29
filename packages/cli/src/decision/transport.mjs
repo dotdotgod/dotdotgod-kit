@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { SYSTEM_ONE_BASE_URL } from './config.mjs';
 
 export const DECISION_ERROR_CODES = Object.freeze([
   'config_invalid', 'provider_unsupported_on_host', 'host_auth_unavailable', 'request_timeout',
@@ -56,24 +57,28 @@ async function readProviderResponse(response) {
   catch { throw new DecisionError('response_invalid'); }
 }
 
-async function completeHttp(profile, messages, responseSchema, signal, maxTokens) {
-  const { model, provider, apiKeyEnv } = profile;
+async function postDecision(profile, url, payload, signal) {
+  const { apiKeyEnv } = profile;
   const apiKey = apiKeyEnv ? process.env[apiKeyEnv] : profile.apiKey;
   if (apiKeyEnv && !apiKey) throw new DecisionError('request_failed');
-  const ollama = provider === 'ollama';
+  const response = await fetch(url, {
+    method: 'POST', redirect: 'error', signal,
+    headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+    body: JSON.stringify({ model: profile.model, ...payload }),
+  });
+  return readProviderResponse(response);
+}
+
+async function completeHttp(profile, messages, responseSchema, signal, maxTokens) {
+  const ollama = profile.provider === 'ollama';
   const baseUrl = profile.baseUrl ?? (ollama ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1');
   const body = ollama ? { stream: false, format: responseSchema, options: { temperature: 0, num_predict: maxTokens } }
     : { response_format: { type: 'json_object' }, temperature: 0, max_tokens: maxTokens };
-  const response = await fetch(`${baseUrl}${ollama ? '/api/chat' : '/chat/completions'}`, {
-    method: 'POST', redirect: 'error', signal,
-    headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
-    body: JSON.stringify({ model, messages, ...body }),
-  });
-  const json = await readProviderResponse(response);
+  const json = await postDecision(profile, `${baseUrl}${ollama ? '/api/chat' : '/chat/completions'}`, { messages, ...body }, signal);
   return ollama ? json?.message?.content : json?.choices?.[0]?.message?.content;
 }
 
-async function completeHost(hostComplete, { signal, ...options }) {
+async function callHost(callback, { signal, ...options }) {
   signal.throwIfAborted();
   let abort;
   const aborted = new Promise((_, reject) => {
@@ -81,21 +86,25 @@ async function completeHost(hostComplete, { signal, ...options }) {
     signal.addEventListener('abort', abort, { once: true });
   });
   try {
-    return await Promise.race([aborted, Promise.resolve().then(() => hostComplete({ ...options, signal }))]);
+    return await Promise.race([aborted, Promise.resolve().then(() => callback({ ...options, signal }))]);
   } finally { signal.removeEventListener('abort', abort); }
 }
 
-export async function completeDecisionPrompt({ profile, messages, responseSchema, hostComplete, signal, budgetMs = 22_000, timeoutMs = profile.timeoutMs, maxTokens = 200 }) {
-  const request = AbortSignal.any([
+function decisionDeadline(signal, budgetMs, timeoutMs) {
+  return AbortSignal.any([
     AbortSignal.timeout(Math.min(budgetMs, 22_000)), AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : []),
   ]);
+}
+
+export async function completeDecisionPrompt({ profile, messages, responseSchema, hostComplete, signal, budgetMs = 22_000, timeoutMs = profile.timeoutMs, maxTokens = 200 }) {
+  const request = decisionDeadline(signal, budgetMs, timeoutMs);
   try {
     request.throwIfAborted();
     let raw;
     switch (profile.provider) {
       case 'host':
         if (!hostComplete) throw new DecisionError('provider_unsupported_on_host');
-        raw = await completeHost(hostComplete, { model: profile.model, messages, signal: request, temperature: 0, maxTokens });
+        raw = await callHost(hostComplete, { model: profile.model, messages, signal: request, temperature: 0, maxTokens });
         break;
       case 'ollama':
       case 'openai-compatible':
@@ -110,6 +119,65 @@ export async function completeDecisionPrompt({ profile, messages, responseSchema
     if (request.aborted) throw new DecisionError('request_timeout');
     if (error instanceof DecisionError) throw error;
     if (profile.provider === 'host' && (error?.errorCode === 'host_auth_unavailable' || error?.errorCode === 'response_invalid')) throw new DecisionError(error.errorCode);
+    throw new DecisionError('request_failed');
+  }
+}
+
+export function isClassifierProvider(provider) {
+  return provider === 'system-one' || provider === 'host-classifier';
+}
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const unit = value => Number.isFinite(value) && value >= 0 && value <= 1;
+
+export function parseClassifierAnswers(answers, questions, wire) {
+  const invalid = () => new DecisionError('response_invalid');
+  if (!record(answers)) throw invalid();
+  return Object.fromEntries(Object.entries(questions).map(([id, question]) => {
+    const answer = Object.hasOwn(answers, id) ? answers[id] : undefined;
+    if (!record(answer)) throw invalid();
+    if (question.type === 'bool') {
+      const probability = wire ? answer.noul : answer.probability;
+      if (answer.type !== (wire ? 'noul' : 'bool') || !unit(probability)) throw invalid();
+      return [id, { type: 'bool', probability }];
+    }
+    const { choice, probabilities, confidence } = answer;
+    if (question.type !== 'choice' || answer.type !== 'choice' || typeof choice !== 'string'
+      || !Object.hasOwn(question.criteria, choice) || !record(probabilities) || !unit(confidence)) throw invalid();
+    const offered = Object.keys(question.criteria).map(key => {
+      const probability = Object.hasOwn(probabilities, key) ? probabilities[key] : undefined;
+      if (!unit(probability)) throw invalid();
+      return [key, probability];
+    });
+    const values = Object.fromEntries(offered);
+    if (offered.some(([, probability]) => values[choice] + 1e-9 < probability)) throw invalid();
+    return [id, { type: 'choice', choice, probabilities: values, confidence }];
+  }));
+}
+
+export async function classifyDecisionState({ profile, state, questions, hostClassify, signal, budgetMs = 22_000, timeoutMs = profile.timeoutMs }) {
+  const request = decisionDeadline(signal, budgetMs, timeoutMs);
+  const wire = profile.provider === 'system-one';
+  try {
+    request.throwIfAborted();
+    let answers;
+    if (wire) {
+      const wireQuestions = Object.fromEntries(Object.entries(questions).map(([id, question]) =>
+        [id, question.type === 'bool' ? { ...question, type: 'noul' } : question]));
+      const baseUrl = profile.baseUrl ?? SYSTEM_ONE_BASE_URL;
+      answers = (await postDecision(profile, `${baseUrl}/systemone`, { state, questions: wireQuestions }, request))?.answers;
+    } else if (profile.provider === 'host-classifier') {
+      if (!hostClassify) throw new DecisionError('provider_unsupported_on_host');
+      answers = await callHost(hostClassify, { model: profile.model, state, questions, signal: request });
+    } else throw new DecisionError('config_invalid');
+    request.throwIfAborted();
+    return parseClassifierAnswers(answers, questions, wire);
+  } catch (error) {
+    if (request.aborted) throw new DecisionError('request_timeout');
+    if (error instanceof DecisionError && DECISION_ERROR_CODES.includes(error.message)) throw error;
+    if (!wire && ['provider_unsupported_on_host', 'host_auth_unavailable', 'config_invalid'].includes(error?.errorCode)) {
+      throw new DecisionError(error.errorCode);
+    }
     throw new DecisionError('request_failed');
   }
 }

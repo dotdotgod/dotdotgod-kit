@@ -34,3 +34,31 @@ export async function hostComplete(ctx: ExtensionContext, request: HostCompletio
 	}
 	return text;
 }
+
+type HostClassifierRequest = Parameters<ExtensionContext["modelRegistry"]["classify"]>[1] & {
+	model: string;
+	signal: AbortSignal;
+};
+
+export async function hostClassify(ctx: ExtensionContext, { model, state, questions, signal }: HostClassifierRequest) {
+	const registry = ctx.modelRegistry;
+	const fail = (errorCode: string) => Object.assign(new Error(errorCode), { errorCode });
+	if (typeof registry?.getModelOfType !== "function" || typeof registry.getAvailableOfType !== "function"
+		|| typeof registry.classify !== "function") throw fail("provider_unsupported_on_host");
+
+	signal.throwIfAborted();
+	const slash = model.indexOf("/");
+	const exact = slash > 0 ? registry.getModelOfType("classifier", model.slice(0, slash), model.slice(slash + 1)) : undefined;
+	const available = await registry.getAvailableOfType("classifier", exact?.provider, { signal });
+	signal.throwIfAborted();
+	const matches = available.filter(candidate => exact
+		? candidate.provider === exact.provider && candidate.id === exact.id
+		: candidate.id === model);
+	if (!matches.length) throw fail("host_auth_unavailable");
+	if (!exact && matches.length > 1) throw fail("config_invalid");
+
+	const result = await registry.classify(exact ?? matches[0]!, { state, questions }, { signal, maxRetries: 0 });
+	signal.throwIfAborted();
+	if (result.stopReason !== "stop") throw new Error("request_failed");
+	return result.answers;
+}

@@ -1,11 +1,104 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDecisionPromptExcerpt, completeDecisionPrompt, parseJsonFence } from '../src/decision/transport.mjs';
+import { buildDecisionPromptExcerpt, classifyDecisionState, completeDecisionPrompt, parseJsonFence } from '../src/decision/transport.mjs';
 
 const messages = [{ role: 'user', content: 'fixture' }];
 const responseSchema = { type: 'object', additionalProperties: false };
 const profile = { provider: 'host', timeoutMs: 1000 };
 const complete = options => completeDecisionPrompt({ profile, messages, responseSchema, ...options });
+
+const questions = {
+  intent: { type: 'choice', instructions: 'Choose', criteria: { yes: 'Yes', no: 'No' } },
+  accepted: { type: 'bool', instructions: 'Accepted?', criteria: { true: 'Yes', false: 'No' } },
+};
+const state = { prompt: 'fixture' };
+const classifier = { model: 'microsoft/example', timeoutMs: 1000 };
+const choice = { type: 'choice', choice: 'yes', probabilities: { yes: 0.6, no: 0.4 }, confidence: 0.2 };
+const wireAnswers = { intent: choice, accepted: { type: 'noul', noul: 0.75 } };
+const hostAnswers = { intent: choice, accepted: { type: 'bool', probability: 0.75 } };
+
+test('System One HTTP sends only the golden typed payload, refuses redirects, and bounds the response', async t => {
+  const direct = (options = {}) => classifyDecisionState({
+    state, questions, profile: { ...classifier, provider: 'system-one', apiKey: 'fixture-key' }, ...options,
+  });
+  let next = () => Response.json({ answers: { ...wireAnswers, unused: null } });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => next());
+  assert.deepEqual(await direct(), hostAnswers);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, 'https://openrouter.ai/api/v1/systemone');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.headers.authorization, 'Bearer fixture-key');
+  assert.deepEqual(JSON.parse(options.body), {
+    model: classifier.model, state, questions: { ...questions, accepted: { ...questions.accepted, type: 'noul' } },
+  });
+  next = () => Promise.reject(new Error('Redirect refused: FIXTURE_SECRET'));
+  await assert.rejects(direct(), /^Error: request_failed$/);
+  assert.equal(fetch.mock.callCount(), 2);
+  next = () => new Response('x'.repeat(65537));
+  await assert.rejects(direct(), /^Error: response_invalid$/);
+  next = () => new Response(Uint8Array.of(0xff));
+  await assert.rejects(direct(), /^Error: response_invalid$/);
+  next = () => new Response('```json\n{}\n```');
+  await assert.rejects(direct(), /^Error: response_invalid$/);
+  await assert.rejects(direct({ profile: { ...classifier, provider: 'system-one', apiKeyEnv: 'DDG_UNSET_TEST_SYSTEM_ONE_KEY' } }), /^Error: request_failed$/);
+  await assert.rejects(direct({ signal: AbortSignal.abort('FIXTURE_SECRET') }), /^Error: request_timeout$/);
+  assert.equal(fetch.mock.callCount(), 5);
+});
+
+test('shared strict classifier validation rejects missing, invalid, and inconsistent answers on both transports', async t => {
+  let wire;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ answers: wire }));
+  for (const provider of ['system-one', 'host-classifier']) {
+    let mediated;
+    const classify = () => classifyDecisionState({
+      state, questions, profile: { ...classifier, provider },
+      hostClassify: async input => {
+        assert.deepEqual(input.questions, questions);
+        assert.equal(input.state, state);
+        return mediated;
+      },
+    });
+    const answer = provider === 'system-one' ? wireAnswers : hostAnswers;
+    for (const patch of [
+      { intent: undefined }, { accepted: undefined }, { accepted: { type: 'bool', probability: 1.1 } },
+      { accepted: { type: 'noul', noul: -0.1 } },
+      { intent: { ...choice, choice: 'toString' } }, { intent: { ...choice, type: 'bool' } },
+      ...[{ yes: 0.5 }, { yes: 0.5, no: 0.6 }, { yes: 1.1, no: 0.4 }, { yes: 0.6, no: -0.4 },
+        { yes: 0.6, no: NaN }, { yes: 0.6, no: Infinity }, { yes: 0.6, no: '0.4' }]
+        .map(probabilities => ({ intent: { ...choice, probabilities } })),
+      ...[-0.1, 1.1, NaN, Infinity, '0.2', undefined].map(confidence => ({ intent: { ...choice, confidence } })),
+    ]) {
+      wire = mediated = { ...answer, ...patch };
+      await assert.rejects(classify(), /^Error: response_invalid$/);
+    }
+    for (const no of [0.5, 0.5000000005]) {
+      wire = mediated = { ...answer, intent: { ...choice, probabilities: { yes: 0.5, no, unoffered: 0.99 } } };
+      assert.deepEqual((await classify()).intent.probabilities, { yes: 0.5, no });
+    }
+    wire = mediated = { ...answer, accepted: provider === 'system-one' ? hostAnswers.accepted : wireAnswers.accepted };
+    await assert.rejects(classify(), /^Error: response_invalid$/);
+  }
+});
+
+test('host classifiers have canonical errors and cannot outlast caller budget', async () => {
+  const classify = (options = {}) => classifyDecisionState({
+    state, questions, profile: { ...classifier, provider: 'host-classifier' }, ...options,
+  });
+  await assert.rejects(classify(), /^Error: provider_unsupported_on_host$/);
+  await assert.rejects(classify({ hostClassify: () => { throw new Error('FIXTURE_SECRET'); } }), /^Error: request_failed$/);
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    for (const deadline of [{ budgetMs: 10 }, { timeoutMs: 10 }]) {
+      let signal;
+      await assert.rejects(classify({ ...deadline, hostClassify: input => {
+        signal = input.signal;
+        return new Promise(() => {});
+      } }), /^Error: request_timeout$/);
+      assert.equal(signal.aborted, true);
+    }
+  } finally { clearTimeout(keepAlive); }
+});
 
 test('shares strict JSON and configurable redaction without changing the default bounds', () => {
   assert.deepEqual(parseJsonFence('```json\n{"pass":true}\n```'), { pass: true });

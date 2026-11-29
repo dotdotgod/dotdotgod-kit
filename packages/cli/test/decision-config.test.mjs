@@ -28,6 +28,32 @@ function fixture(t) {
   return { project, global, write, run, resolve: () => resolveDecisionProfile(root, { home }) };
 }
 
+test('classifier opt-ins require a model and retain the A2 credential and warning boundary', (t) => {
+  const { project, write, run } = fixture(t);
+  const direct = { mode: 'model', provider: 'system-one', model: ' microsoft/example ' };
+  const mediated = { ...direct, provider: 'host-classifier', model: 'openrouter/microsoft/example' };
+  for (const data of [direct, mediated]) {
+    assert.throws(() => validateDecisionProfile({ ...data, model: ' ' }), /non-empty/);
+    assert.throws(() => validateDecisionProfile({ ...data, model: undefined }), /non-empty/);
+  }
+  for (const field of ['baseUrl', 'apiKey', 'apiKeyEnv']) {
+    assert.throws(() => validateDecisionProfile({ ...mediated, [field]: 'fixture' }), /does not accept/);
+  }
+  assert.throws(() => validateDecisionProfile({ ...direct, baseUrl: 'http://remote.example', apiKeyEnv: 'FIXTURE_KEY' }), /HTTPS/);
+  assert.throws(() => validateDecisionProfile({ ...direct, baseUrl: 'https://user@remote.example' }), /userinfo/);
+  assert.throws(() => validateDecisionProfile({ ...direct, apiKey: 'fixture', apiKeyEnv: 'FIXTURE_KEY' }), /mutually exclusive/);
+  assert.equal(validateDecisionProfile({ ...direct, baseUrl: 'http://127.0.0.1:1234///', apiKey: 'fixture' }).baseUrl, 'http://127.0.0.1:1234');
+  write(project, { decision: { ...direct, apiKey: 'TEST_KEY_SENTINEL' } });
+  const config = run('config', '--json');
+  assert.equal(config.status, 0, config.stderr);
+  const { decision } = JSON.parse(config.stdout);
+  assert.equal(decision.profile.model, 'microsoft/example');
+  assert.equal(decision.profile.apiKey, '[redacted]');
+  assert.match(decision.warning, /https:\/\/openrouter\.ai\/api\/v1/);
+  assert.doesNotMatch(config.stdout + config.stderr, /TEST_KEY_SENTINEL/);
+  assert.equal(sanitizeDecisionProfile(validateDecisionProfile(mediated), 'project').warning, undefined);
+});
+
 test('decision profiles are defaulted and replaced whole at each precedence level', (t) => {
   const { resolve, project, global, write } = fixture(t);
   assert.deepEqual(resolve(), { source: 'default', path: null, profile: defaults });

@@ -104,6 +104,12 @@ The compact tool result retains the complete Load content for model consumption.
 
 Neither output form reports graph size, cache metrics, communities, or index statistics as project narrative. Compact rendering belongs to the tool and has no public slash command.
 
+## Automatic Triage
+
+Opt-in [decision classifiers](DECISION_CONFIG.md#typed-classifiers) receive a redacted prompt excerpt and up to 16 shared map paths, never file bodies. Paths rank by normalized lexical token overlap with the excerpt, breaking ties in map order. One call asks for `skip`, `focused`, or `full` and, when paths exist, an exact candidate key or `none`.
+
+An action probability below 0.50 or lead below 0.10 over the runner-up claims the configured fallback once, with no provider error, recorded skip, or forced prefetch. If the primary ref isn't `none`, keep up to three offered paths with probability at least 0.20, ordered by descending probability then candidate order. Focused triage derives focus only from those paths: deduplicate lowercase path tokens, drop `docs`, `readme`, `md`, and `index`, and cap at 12 tokens and 120 characters. Empty focus becomes `full`. Explicit load and reference gates, the skip limit, and read-only prefetch behavior are unchanged.
+
 ## Safety
 
 Load and `map` do not modify source, docs, project config, or derived indexes. An explicit query without `--prepared-only` or `--no-write` can refresh derived indexes. Querying a ready snapshot with a configured local provider may download the model into the user model cache on first use. Secret-like paths and excluded local-memory bodies must not be embedded. The Help hint is guidance only, so unavailable CLI or shell execution does not block Load.
@@ -134,6 +140,7 @@ Load and `map` do not modify source, docs, project config, or derived indexes. A
   - [packages/cli/test/core.test.mjs](../../packages/cli/test/core.test.mjs)
   - [packages/cli/test/e2e.test.mjs](../../packages/cli/test/e2e.test.mjs)
   - [packages/cli/test/context/decision.test.mjs](../../packages/cli/test/context/decision.test.mjs)
+  - [packages/cli/test/decision-readonly.test.mjs](../../packages/cli/test/decision-readonly.test.mjs)
 - Related docs:
   - [docs/spec/CROSS_AGENT_SUPPORT.md](CROSS_AGENT_SUPPORT.md)
   - [docs/spec/cli/MAP.md](cli/MAP.md)
@@ -145,5 +152,5 @@ Load and `map` do not modify source, docs, project config, or derived indexes. A
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/pi/extensions/project-memory/index.ts","packages/pi/extensions/project-memory/context.ts","packages/pi/extensions/project-memory/lifecycle.ts","packages/pi/extensions/load-project/index.ts","packages/pi/extensions/load-project/prompt.ts","packages/pi/extensions/load-project/snapshot.ts","packages/cli/src/commands/map.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/assets/workflows/load.md","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs"],"verifiedBy":["packages/pi/test/project-memory-extension.test.ts","packages/pi/test/load-project-utils.test.ts","packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","packages/cli/test/context/decision.test.mjs"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/cli/MAP.md","docs/spec/cli/QUERY.md","docs/spec/DECISION_CONFIG.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"]}
+{"kind":"spec","implementedBy":["packages/pi/extensions/project-memory/index.ts","packages/pi/extensions/project-memory/context.ts","packages/pi/extensions/project-memory/lifecycle.ts","packages/pi/extensions/load-project/index.ts","packages/pi/extensions/load-project/prompt.ts","packages/pi/extensions/load-project/snapshot.ts","packages/cli/src/commands/map.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/assets/workflows/load.md","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs"],"verifiedBy":["packages/pi/test/project-memory-extension.test.ts","packages/pi/test/load-project-utils.test.ts","packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/decision-readonly.test.mjs"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/cli/MAP.md","docs/spec/cli/QUERY.md","docs/spec/DECISION_CONFIG.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"]}
 ```

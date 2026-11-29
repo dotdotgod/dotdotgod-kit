@@ -9,6 +9,7 @@ import { composeActiveTools } from "../shared/active-tools.ts";
 import { callProjectTool } from "../shared/mcp.ts";
 import {
 	formatProjectMemoryToolOutput,
+	hostClassify,
 	hostComplete,
 	isInitializedProject,
 	PROJECT_MEMORY_CONTEXT_TYPE,
@@ -143,6 +144,7 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 			rawPrompt: prompt,
 			state: lifecycle,
 			hostComplete: (request: Parameters<typeof hostComplete>[1]) => hostComplete(ctx, request),
+			hostClassify: (request: Parameters<typeof hostClassify>[1]) => hostClassify(ctx, request),
 			signal: ctx.signal,
 		});
 		if (outcome.errorCode) recordError(outcome.errorCode);

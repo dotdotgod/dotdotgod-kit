@@ -60,6 +60,37 @@ function fixture(t: TestContext, decision?: object, initialized = true) {
 
 const host = { mode: "model", provider: "host" };
 
+test("Pi project memory uses the typed registry, never the active chat model", async t => {
+	const f = fixture(t, { mode: "model", provider: "host-classifier", model: "openai/gpt-6-luna" });
+	const model = { provider: "openai", id: "gpt-6-luna" };
+	writeFileSync(join(f.cwd, "docs/SESSION_RESUME.md"), "# SESSION_RESUME\nUnsent body");
+	const classify = t.mock.fn(async (resolved: unknown, payload: any, options: { maxRetries: number; signal: AbortSignal }) => {
+		assert.equal(resolved, model);
+		assert.equal(options.maxRetries, 0);
+		assert.equal(options.signal.aborted, false);
+		assert.deepEqual(payload.state, { excerpt: "SESSION resume token=[redacted]", paths: ["docs/SESSION_RESUME.md", "docs/README.md"] });
+		assert.deepEqual(payload.questions.primary_ref.criteria, { none: "No relevant path.", p0: "docs/SESSION_RESUME.md", p1: "docs/README.md" });
+		return { stopReason: "stop", answers: {
+			action: { type: "choice", choice: "focused", confidence: 0, probabilities: { focused: 1, full: 0, skip: 0 } },
+			primary_ref: { type: "choice", choice: "p0", confidence: 0, probabilities: { p0: 1, p1: 0, none: 0 } },
+		} };
+	});
+	Object.assign(f.ctx.modelRegistry, {
+		getModelOfType: (...args: unknown[]) => { assert.deepEqual(args, ["classifier", "openai", "gpt-6-luna"]); return model; },
+		getAvailableOfType: async () => [model],
+		classify,
+	});
+	await f.emit("session_start");
+	const result = await f.prompt("SESSION resume token=ghp_fixture", "private expanded skill");
+	assert.match(result.message.content, /focus: "session resume"/);
+	assert.match(result.message.content, /docs\/SESSION_RESUME\.md/);
+	assert.doesNotMatch(result.message.content, /Unsent body|private expanded skill|ghp_fixture/);
+	assert.equal(f.active(), true);
+	assert.equal(classify.mock.callCount(), 1);
+	assert.equal(f.streamSimple.mock.callCount(), 0);
+	assert.equal(await f.prompt("another turn"), undefined);
+});
+
 test("uninitialized Pi projects stay silent and inactive, including symlink markers", async t => {
 	const f = fixture(t, host, false);
 	symlinkSync(join(f.cwd, "docs/README.md"), join(f.cwd, "dotdotgod.config.json"));

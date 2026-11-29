@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-export { hostComplete, type HostCompletionRequest } from "../shared/host-complete.ts";
+export { hostClassify, hostComplete, type HostCompletionRequest } from "../shared/host-complete.ts";
 
 export const PROJECT_MEMORY_LOAD_TOOL = "project_memory_load";
 export const PROJECT_MEMORY_CONTEXT_TYPE = "project-memory-context";

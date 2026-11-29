@@ -218,6 +218,44 @@ scenario("intent picker binds exact offered targets and does not substitute for 
 	assert.equal(h.phase().artifact.currentPlanPath, other);
 });
 
+scenario("typed classifier rejects stale named plans and cannot grant execution without the offered Execute choice", async h => {
+	await h.command(plan);
+	let stale = true, calls = 0;
+	const model = { provider: "openai", id: "gpt-6-luna" };
+	Object.assign(h.ctx, { modelRegistry: {
+		getModelOfType: () => model,
+		getAvailableOfType: async () => [model],
+		classify: async (_model: unknown, payload: { questions: Record<string, { criteria: Record<string, string> }> }) => {
+			calls++;
+			const key = Object.entries(payload.questions.plan_slug!.criteria).find(([, slug]) => slug === "other")?.[0];
+			assert.ok(key);
+			if (stale) unlinkSync(join(h.cwd, other));
+			const winners = { intent: "request_review", target: "named", plan_slug: key };
+			return { stopReason: "stop", answers: Object.fromEntries(Object.entries(winners).map(([id, choice]) => [id, {
+				type: "choice", choice, confidence: 1,
+				probabilities: Object.fromEntries(Object.keys(payload.questions[id]!.criteria).map(key => [key, Number(key === choice)])),
+			}])) };
+		},
+	} });
+	writeFileSync(join(h.cwd, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "model", provider: "host-classifier", model: "openai/gpt-6-luna" } }));
+	h.hooks.classify = classifyPlanExecutionIntent;
+	assert.deepEqual(await h.emit("input", input("Run the other plan")), { action: "continue" });
+	assert.match(h.read("notify").at(-1).message, /No other plan/);
+	assert.equal(h.read("select").length, 0);
+	stale = false;
+	h.write(markdown, other);
+	h.choose("Stay");
+	assert.deepEqual(await h.emit("input", input("Run the other plan")), { action: "handled" });
+	assert.match(h.read("select").at(-1).title, /other\/README/);
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.read("follow-up").length, 0);
+	h.choose("Execute");
+	assert.deepEqual(await h.emit("input", input("Run the other plan")), { action: "handled" });
+	assert.equal(h.phase().mode.mode, "executing");
+	assert.equal(h.phase().artifact.currentPlanPath, other);
+	assert.equal(calls, 3);
+});
+
 scenario("intent uses the configured documentation root independently of loaded project memory", async h => {
 	writeFileSync(join(h.cwd, "dotdotgod.config.json"), JSON.stringify({ documentation: { root: "handbook" } }));
 	const alternate = "handbook/plan/custom/README.md";
