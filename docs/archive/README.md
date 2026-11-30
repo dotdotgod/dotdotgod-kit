@@ -19,9 +19,9 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 
 ### Local Investigations
 
-- [Plan Mode interruptions](report/2026-11-30/plan-mode-no-unnecessary-prompts/README.md) — UX review and handoff.
+- `report/2026-11-30/plan-mode-no-unnecessary-prompts/README.md` — UX review and handoff.
 
-- [Pi commandless execution](report/2026-11-29/pi-commandless-execution/README.md) — planning findings, Q1 A implementation and installed-host verification.
+- `report/2026-11-29/pi-commandless-execution/README.md` — planning findings, Q1 A implementation and installed-host verification.
 
 - `report/2026-11-26/pi-plan-mode-execution-verification-loop/`: `/ddg-planning` (`PLANNING.md`) and implementation/verification closeout (`FINAL.md`) reports for Pi Plan Mode execution verification loop (`docs/archive/plan/pi-plan-mode-execution-verification-loop/`).
 

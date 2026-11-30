@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_14_1.md`: replacement release after clean-checkout verification failures.
+
 - `RELEASE_0_14_0.md`: plan-only authoring, shared memory ignore rules and platform parser fixes.
 
 - `RELEASE_0_13_2.md`: hard-deny GNU-prefixed destructive commands, multicall wrappers, and symlinked destructive command names in Pi Plan Mode.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -35,7 +36,9 @@ if (process.argv[2] === '--version') {
 if (process.argv.slice(2).join(' ') !== 'app-server --stdio') process.exit(2);
 if (RPC === 'timeout') {
   process.on('SIGTERM', () => { writeFileSync(TERM, 'SIGTERM'); process.exit(0); });
-  process.stdin.resume();
+  // The client closes stdin during cleanup; only SIGTERM should stop this fixture.
+  setInterval(() => {}, 1000);
+  console.log(JSON.stringify({ method: 'ready' }));
   return;
 }
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -184,10 +187,29 @@ test('U-6: real app-server spawn ENOENT emits error then close and leaves no tim
   t.diagnostic('real Node spawn events: ENOENT -> close; RPC timer cleared, no SIGKILL timer armed, abort listeners restored; exited within 5s');
 });
 
-test('U-6: 15-second RPC timeout terminates the process with SIGTERM', async (t) => {
+test('U-6: 15-second RPC timeout terminates the process with SIGTERM', { timeout: 5000 }, async (t) => {
   const { ctx, options, term } = fixture(t);
-  const start = performance.now();
-  await assert.rejects(setupCodexPlan({ ...ctx, env: { ...ctx.env, RPC: 'timeout' } }, options), failure('IO_ERROR'));
-  assert.ok(performance.now() - start >= 15000);
+  const { promise: ready, resolve } = Promise.withResolvers();
+  const spawn = childProcess.spawn;
+  let child;
+  const mockedSpawn = t.mock.method(childProcess, 'spawn', (...args) => {
+    child = spawn(...args);
+    child.stdout.once('data', resolve);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mockedSpawn.mock.restore();
+    syncBuiltinESMExports();
+    if (child?.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = setupCodexPlan({ ...ctx, env: { ...ctx.env, RPC: 'timeout' } }, options);
+  assert.equal(String(await Promise.race([ready, pending])).trim(), '{"method":"ready"}');
+  t.mock.timers.tick(14999);
+  await Promise.resolve(); // Let any premature timeout enter the async cleanup.
+  assert.equal(child.killed, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(pending, failure('IO_ERROR'));
   assert.equal(readFileSync(term, 'utf8'), 'SIGTERM');
 });
