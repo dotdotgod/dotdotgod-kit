@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -245,47 +245,72 @@ for (const hasUI of [true, false]) scenario(`ambiguous review saves one bound pl
 	await h.command();
 	h.hooks.classify = async () => ({ ...reviewIntent, target: "ambiguous" });
 	const prompt = "Review the deployment plan";
+	const fresh = "docs/plan/deployment-rollback-checks/README.md";
 	const existing = [plan, other].map(path => readFileSync(join(h.cwd, path), "utf8"));
-	assert.deepEqual(await h.emit("input", input(prompt)), { action: "continue" });
-	const fresh = h.phase().artifact.freshPlan.path as string;
-	assert.match(fresh, /^docs\/plan\/review-[a-f0-9-]+\/README\.md$/);
-	assert.equal(existsSync(join(h.cwd, fresh)), false);
-	assert.match((await h.start({ prompt })).content, /did not identify a plan/);
+	const author = async () => {
+		assert.deepEqual(await h.emit("input", input(prompt)), { action: "continue" });
+		return (await h.start({ prompt })).content;
+	};
+	const lastNotice = () => hasUI ? h.read("notify").at(-1)?.message : h.read("send").at(-1)?.message.content;
+	const presentationDenied = async () => {
+		const args = { source: "chat" };
+		assert.equal((await h.emit("tool_call", { toolName: "present_plan", input: args })).block, true);
+		await assert.rejects(h.tools.get("present_plan")!.execute("show", args, undefined, undefined, h.ctx), /active planning turn/);
+	};
+	assert.match(await author(), /descriptive ASCII kebab-case.*deployment-rollback-checks/);
+	assert.equal(h.phase().artifact.freshPlan.path, undefined);
+	await presentationDenied();
 	const call = { toolName: "write", toolCallId: "fresh-write", input: { path: fresh } };
-	const wrong = await h.emit("tool_call", { ...call, input: { path: plan } });
-	assert.equal(wrong.block, true);
-	assert.equal((await h.emit("tool_call", { toolName: "present_plan", input: { source: "chat" } })).block, true);
+	const collision = await h.emit("tool_call", { ...call, input: { path: plan } });
+	assert.match(collision.reason, /not overwritten.*docs\/plan\/task-2\/README\.md/);
+	assert.equal(h.phase().artifact.freshPlan.path, undefined);
+	await h.settled();
+	assert.equal(lastNotice(), "Plan was not saved: no new plan path was written.");
+
+	await author();
 	assert.equal(await h.emit("tool_call", call), undefined);
+	assert.equal(h.phase().artifact.freshPlan.path, fresh, "the lock persists before native execution");
 	assert.equal((await h.emit("tool_call", { ...call, toolCallId: "duplicate-write" })).block, true);
 	await h.emit("tool_result", { ...call, isError: true });
 	await h.settled();
+	assert.equal(lastNotice(), `Plan was not saved: ${fresh}.`);
 	assert.equal(h.phase().artifact.freshPlan.saved, false);
 	assert.equal(existsSync(join(h.cwd, fresh)), false);
-	assert.deepEqual(await h.emit("input", input(prompt)), { action: "continue" });
-	assert.equal(h.phase().artifact.freshPlan.path, fresh);
-	await h.start({ prompt });
+	assert.ok((await author()).includes(`only at ${fresh}`));
+	assert.match((await h.emit("tool_call", { ...call, input: { path: other } })).reason, /only to/);
 	assert.equal(await h.emit("tool_call", call), undefined);
 	h.write("# New deployment plan", fresh);
+	await h.emit("tool_result", { ...call, toolCallId: "wrong-id", isError: false, content: [] });
+	assert.equal(h.phase().artifact.freshPlan.saved, false);
+	assert.equal(h.phase().artifact.currentPlanPath, undefined);
 	const receipt = await h.emit("tool_result", { ...call, isError: false, content: [] });
 	assert.equal(receipt.content.at(-1).text, `Created plan: ${fresh}`);
 	assert.equal(h.phase().artifact.currentPlanPath, fresh);
+	await presentationDenied();
+	assert.match((await h.emit("tool_call", call)).reason, /edit, not write/);
+	const edit = { ...call, toolName: "edit", toolCallId: "fresh-edit" };
+	const support = fresh.replace("README.md", "DETAILS.md");
+	assert.equal((await h.emit("tool_call", { ...edit, input: { path: support } })).block, true);
+	assert.equal(await h.emit("tool_call", edit), undefined);
+	await h.emit("tool_result", { ...edit, isError: false });
 	await h.settled();
+
 	h.hooks.classify = async () => ({ ...reviewIntent, intent: "advisory" });
 	const followup = "Add verification";
 	assert.deepEqual(await h.emit("input", input(followup)), { action: "continue" });
 	assert.ok((await h.start({ prompt: followup })).content.includes(`bound plan ${fresh}`));
-	const edit = { ...call, toolName: "edit", toolCallId: "follow-up-edit" };
 	assert.equal((await h.emit("tool_call", { ...edit, input: { path: other } })).block, true);
+	assert.equal(await h.emit("tool_call", { ...call, input: { path: support } }), undefined);
 	assert.equal(await h.emit("tool_call", edit), undefined);
 	h.write("# New deployment plan\n## Verification", fresh);
 	await h.emit("tool_result", { ...edit, isError: false });
-	assert.deepEqual(readdirSync(join(h.cwd, "docs/plan")).sort(), ["other", fresh.split("/")[2], "task"].sort());
+	assert.deepEqual(readdirSync(join(h.cwd, "docs/plan")).sort(), ["deployment-rollback-checks", "other", "task"]);
 	assert.deepEqual([plan, other].map(path => readFileSync(join(h.cwd, path), "utf8")), existing);
 	assert.equal(h.read("select").length, 0);
 	assert.equal(h.phase().mode.mode, "planning");
 });
 
-scenario("fresh review refuses a pre-existing destination; named misses do not create a plan", async h => {
+scenario("locked review refuses external and partial destinations; named misses do not create a plan", async h => {
 	await h.command();
 	h.hooks.classify = async (_ctx, { userMessage }) => ({
 		...reviewIntent, target: userMessage.startsWith("Missing") ? "missing_named" : "ambiguous",
@@ -295,13 +320,98 @@ scenario("fresh review refuses a pre-existing destination; named misses do not c
 	assert.equal(h.phase().artifact.freshPlan, undefined);
 	const prompt = "Review a plan";
 	await h.emit("input", input(prompt));
-	const path = h.phase().artifact.freshPlan.path;
 	await h.start({ prompt });
+	const path = "docs/plan/review-rollout/README.md";
+	const call = { toolName: "write", toolCallId: "locked", input: { path } };
+	assert.equal(await h.emit("tool_call", call), undefined);
+	await h.emit("tool_result", { ...call, isError: true });
+	mkdirSync(dirname(join(h.cwd, path)));
+	const occupied = `Could not create ${path}: destination already exists. It was not overwritten.`;
+	assert.equal((await h.emit("tool_call", call)).reason, occupied);
 	h.write("existing content", path);
-	const result = await h.emit("tool_call", { toolName: "write", toolCallId: "collision", input: { path } });
-	assert.match(result.reason, /already exists/);
+	assert.equal((await h.emit("tool_call", call)).reason, occupied);
 	assert.equal(readFileSync(join(h.cwd, path), "utf8"), "existing content");
+	assert.deepEqual(h.phase().artifact.freshPlan, { requestKey: h.phase().artifact.freshPlan.requestKey, path, saved: false });
+});
+
+scenario("fresh review accepts native absolute paths under a symlinked workspace", async (h, root) => {
+	const realRoot = realpathSync(h.cwd);
+	const alias = join(root, "workspace-alias");
+	const outside = `${alias}-outside`;
+	symlinkSync(realRoot, alias);
+	symlinkSync(realRoot, outside);
+	h.ctx.cwd = alias;
+	await h.command();
+	h.hooks.classify = async () => ({ ...reviewIntent, target: "ambiguous" });
+	const prompt = "Review the rollout";
+	await h.emit("input", input(prompt));
+	await h.start({ prompt });
+	const path = "docs/plan/rollout-checks/README.md";
+	const aliasPath = join(alias, path);
+	const call = (path: string) => ({ toolName: "write", toolCallId: "alias-write", input: { path } });
+	for (const rejected of [`${alias}/docs/plan/../plan/rollout-checks/README.md`, `${aliasPath}\t`, `file:${aliasPath}`, join(outside, path)]) {
+		assert.equal((await h.emit("tool_call", call(rejected))).block, true);
+		assert.equal(h.phase().artifact.freshPlan.path, undefined);
+	}
+	assert.match((await h.emit("tool_call", call(join(alias, plan)))).reason, /task-2\/README\.md/);
+	const dir = dirname(aliasPath);
+	symlinkSync(join(realRoot, "docs/plan/task"), dir);
+	assert.match((await h.emit("tool_call", call(aliasPath))).reason, /rollout-checks-2\/README\.md/);
+	assert.equal(h.phase().artifact.freshPlan.path, undefined);
+	unlinkSync(dir);
+
+	assert.equal(await h.emit("tool_call", call(aliasPath)), undefined);
+	assert.equal(h.phase().artifact.freshPlan.path, path);
+	await h.emit("tool_result", { ...call(aliasPath), isError: true });
+	await h.settled();
 	assert.equal(h.phase().artifact.freshPlan.saved, false);
+	await h.emit("input", input(prompt));
+	await h.start({ prompt });
+	for (const spelling of [path, join(realRoot, path)]) {
+		assert.equal(await h.emit("tool_call", call(spelling)), undefined);
+		await h.emit("tool_result", { ...call(spelling), isError: true });
+	}
+	assert.equal(await h.emit("tool_call", call(aliasPath)), undefined);
+	assert.equal(await h.emit("tool_result", { ...call(join(alias, other)), isError: false, content: [] }), undefined);
+	assert.equal(h.phase().artifact.freshPlan.saved, false);
+	assert.equal(h.phase().artifact.currentPlanPath, undefined);
+	assert.equal(await h.emit("tool_call", call(aliasPath)), undefined);
+	assert.equal((await h.emit("tool_call", { ...call(path), toolCallId: "concurrent" })).block, true);
+	h.write("# Rollout", path);
+	const result = await h.emit("tool_result", { ...call(aliasPath), isError: false, content: [] });
+	assert.equal(result.content.at(-1).text, `Created plan: ${path}`);
+	assert.equal(h.phase().artifact.freshPlan.saved, true);
+	assert.equal(h.phase().artifact.currentPlanPath, path);
+	await h.settled();
+
+	h.hooks.classify = async () => ({ ...reviewIntent, intent: "advisory" });
+	const followUp = "Add verification";
+	await h.emit("input", input(followUp));
+	assert.ok((await h.start({ prompt: followUp })).content.includes(`bound plan ${path}`));
+	const edit = (path: string) => ({ ...call(path), toolName: "edit", toolCallId: "alias-edit" });
+	assert.match((await h.emit("tool_call", edit(join(alias, other)))).reason, /Follow-up plan edits belong to/);
+	assert.equal(await h.emit("tool_call", edit(aliasPath)), undefined);
+	await h.emit("tool_result", { ...edit(aliasPath), isError: false });
+	assert.equal(h.phase().artifact.currentPlanPath, path);
+});
+
+scenario("v2 restore preserves pending and legacy UUID plans and drops malformed fresh plans", async h => {
+	const requestKey = "a".repeat(64);
+	const legacy = "docs/plan/review-01234567-89ab-cdef-0123-456789abcdef/README.md";
+	h.write(markdown, legacy);
+	const pending = { requestKey, saved: false };
+	const locked = { ...pending, path: legacy };
+	const saved = { ...locked, saved: true };
+	const invalid = [
+		{ ...pending, saved: true }, { ...pending, path: null },
+		{ ...pending, path: `./${legacy}` }, { ...pending, path: "docs/plan/../archive/README.md" },
+		{ ...locked, requestKey: "invalid" }, { ...locked, saved: "false" },
+	];
+	for (const [i, freshPlan] of [pending, locked, saved, ...invalid].entries()) {
+		await h.fork(`restore-${i}`, [journal("plan-mode", { version: 2, mode: { mode: "planning" }, artifact: { freshPlan } })]);
+		await h.start();
+		assert.deepEqual(h.phase().artifact.freshPlan, i < 3 ? freshPlan : undefined);
+	}
 });
 
 scenario("a read in a trusted project with custom roots requests no policy confirmation", async h => {

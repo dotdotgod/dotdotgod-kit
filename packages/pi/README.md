@@ -85,7 +85,7 @@ The mode-neutral `project-memory` extension owns automatic assessment in both or
 - remind agents to run impact checks after source/config edits,
 - archive completed plans under `docs/archive/plan/`.
 
-Read questions are answered without a plan or an approval prompt, including when inspecting a host-permitted file outside the project. Only active plan Markdown can be edited while planning; other writes and unverified commands are denied without an exception prompt. If a review request does not identify a plan, Pi reserves one new plan path, reports it after saving, and binds follow-up edits to it without showing a picker or starting implementation. See [Plan Mode tool settings](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/spec/PLAN_MODE_TOOL_SETTINGS.md).
+Read questions are answered without a plan or an approval prompt, including when inspecting a host-permitted file outside the project. Only active plan Markdown can be edited while planning; other writes and unverified commands are denied without an exception prompt. If a review request does not identify a plan, the planning assistant picks a descriptive kebab-case slug for a new README. If the directory exists, it retries with a new slug or a short suffix such as `-2` without overwriting. Pi locks the chosen path for retries, reports it after saving, and binds follow-up edits without a picker or implementation. See [Plan Mode tool settings](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/spec/PLAN_MODE_TOOL_SETTINGS.md).
 
 ## Loading and Impact Checks
 

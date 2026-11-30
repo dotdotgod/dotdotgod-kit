@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { canonicalPath, planWriteTarget } from "../policy/markdown.ts";
 import { PLAN_DIRECTORY, isActivePlanPath, isActivePlanMarkdownPath } from "../runtime/paths.ts";
 import { getCurrentPlanReadmePath } from "../plans.ts";
@@ -52,7 +52,45 @@ export function findExistingPlanReadme(cwd: string, candidate: string): string |
 	return existingPlanPath(cwd, planPath);
 }
 
-export interface FreshPlan { requestKey: string; path: string; saved: boolean }
+export interface FreshPlan { requestKey: string; path?: string; saved: boolean }
+
+const maxFreshSlugLength = 64;
+const reservedFreshSlug = /^(?:task-slug|your-task-slug|example-slug|review-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function existsAt(path: string): boolean {
+	try { lstatSync(path); return true; }
+	catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return false;
+	}
+}
+
+export function planDestinationOccupied(target: string): boolean {
+	return existsAt(dirname(target)) || existsAt(target);
+}
+
+export function selectFreshPlanPath(root: string, path: string, target: string | undefined): { path: string } | { reason: string } {
+	const parts = relative(resolve(root, PLAN_DIRECTORY), resolve(root, path)).split(sep);
+	const [slug, file] = parts;
+	const guidance = `Write only ${PLAN_DIRECTORY}/<task-slug>/README.md with a descriptive ASCII kebab-case slug (at most ${maxFreshSlugLength} characters), not a placeholder or review UUID.`;
+	if (parts.length !== 2 || file !== "README.md" || !slug || slug.length > maxFreshSlugLength
+		|| !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || reservedFreshSlug.test(slug)) return { reason: guidance };
+	const directory = `${PLAN_DIRECTORY}/${slug}`;
+	const candidate = `${directory}/README.md`;
+	if (planDestinationOccupied(resolve(root, candidate))) {
+		const base = slug.replace(/-\d+$/, "");
+		const collision = `Plan directory ${directory} already exists and was not overwritten.`;
+		for (let n = 2; n <= 99; n++) {
+			const suffix = `-${n}`;
+			const next = `${PLAN_DIRECTORY}/${base.slice(0, maxFreshSlugLength - suffix.length).replace(/-+$/, "")}${suffix}/README.md`;
+			if (!planDestinationOccupied(resolve(root, next)) && planWriteTarget(root, next, PLAN_DIRECTORY)) {
+				return { reason: `${collision} Retry write with a new path such as ${next}.` };
+			}
+		}
+		return { reason: `${collision} Retry write with a more specific slug.` };
+	}
+	return target === resolve(root, candidate) ? { path: candidate } : { reason: guidance };
+}
 
 export interface PlanArtifactSnapshot {
 	freshPlan?: FreshPlan;
@@ -71,19 +109,21 @@ export class PlanArtifactController {
 	touchedPlanPaths: string[] = [];
 	freshPlan: FreshPlan | undefined;
 
-	reserveFreshPlan(cwd: string, request: string): FreshPlan {
-		const requestKey = createHash("sha256").update(request.trim()).digest("hex");
-		if (this.freshPlan?.requestKey === requestKey) return this.freshPlan;
-		for (;;) {
-			const path = `${PLAN_DIRECTORY}/review-${randomUUID()}/README.md`;
-			const target = planWriteTarget(cwd, path, PLAN_DIRECTORY);
-			if (!target) throw new Error(`Active plan root is not a writable plan destination: ${PLAN_DIRECTORY}`);
-			try { lstatSync(resolve(target, "..")); }
-			catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-				return this.freshPlan = { requestKey, path, saved: false };
-			}
+	beginFreshPlan(cwd: string, request: string): FreshPlan {
+		try {
+			let probe = `${PLAN_DIRECTORY}/fresh-plan-probe`;
+			for (let n = 2; existsAt(resolve(cwd, probe)); n++) probe = `${PLAN_DIRECTORY}/fresh-plan-probe-${n}`;
+			if (!planWriteTarget(cwd, `${probe}/README.md`, PLAN_DIRECTORY)) throw new Error("Unsafe plan root");
+		} catch (cause) {
+			throw new Error(`Active plan root is not a writable plan destination: ${PLAN_DIRECTORY}`, { cause });
 		}
+		const requestKey = createHash("sha256").update(request.trim()).digest("hex");
+		if (this.freshPlan?.requestKey === requestKey) {
+			const { path } = this.freshPlan;
+			if (path && !planWriteTarget(cwd, path, PLAN_DIRECTORY)) throw new Error(`Plan path is not a writable plan destination: ${path}`);
+			return this.freshPlan;
+		}
+		return this.freshPlan = { requestKey, saved: false };
 	}
 
 	resetForPlanningRequest(request?: string): void {

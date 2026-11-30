@@ -131,11 +131,11 @@ test("pending impact does not prompt or block safe commit/publish dry-runs", asy
   } finally { await f.close(); }
 });
 
-test("disposable Pi session authors an ambiguous review and edits the same saved plan", async () => {
+test("disposable Pi uses native writes to retry a descriptive slug collision and bind follow-up edits", async () => {
   const f = await planWorkflowSession();
   try {
     writeFileSync(join(f.root, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "advisory" } }));
-    for (const slug of ["first", "second"]) {
+    for (const slug of ["deployment-rollback-checks", "second"]) {
       const dir = join(f.root, "docs/plan", slug);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "README.md"), `# ${slug}`);
@@ -147,12 +147,27 @@ test("disposable Pi session authors an ambiguous review and edits the same saved
     };
     const classify = (intent: string, target: string) => fauxAssistantMessage(JSON.stringify({ intent, target, planSlug: "", reason: "fixture" }));
     const content = "# New plan\n\n## Plan:\n1. Establish deployment requirements\n";
-    let path = "";
-    await f.prompt("Review the deployment plan", [classify("request_review", "ambiguous"), () => {
-      path = artifact()?.freshPlan?.path ?? "";
-      assert.match(path, /^docs\/plan\/review-[a-f0-9-]+\/README\.md$/);
-      return fauxAssistantMessage(fauxToolCall("write", { path, content }));
-    }, () => fauxAssistantMessage(`Created plan: ${path}`)]);
+    const collision = "docs/plan/deployment-rollback-checks/README.md";
+    const path = "docs/plan/deployment-rollback-checks-2/README.md";
+    await f.prompt("Review the deployment rollback checks", [
+      classify("request_review", "ambiguous"),
+      () => {
+        assert.equal(artifact()?.freshPlan?.path, undefined);
+        return fauxAssistantMessage(fauxToolCall("write", { path: collision, content }));
+      },
+      () => {
+        assert.equal(artifact()?.freshPlan?.path, undefined, "a rejected native write must not lock the slug");
+        return fauxAssistantMessage(fauxToolCall("write", { path: join(f.root, path), content }));
+      },
+      fauxAssistantMessage(`Created plan: ${path}`),
+    ]);
+    const writes = f.session.messages.filter(message => message.role === "toolResult" && message.toolName === "write");
+    assert.equal(writes.length, 2);
+    const [blocked, saved] = writes;
+    assert.ok(blocked?.role === "toolResult" && blocked.isError);
+    assert.ok(textContent(blocked).includes(`Retry write with a new path such as ${path}`));
+    assert.ok(saved?.role === "toolResult" && !saved.isError);
+    assert.ok(textContent(saved).includes(`Created plan: ${path}`));
     assert.equal(artifact()?.freshPlan?.saved, true);
     assert.equal(artifact()?.currentPlanPath, path);
     assert.equal(readFileSync(join(f.root, path), "utf8"), content);
@@ -160,8 +175,8 @@ test("disposable Pi session authors an ambiguous review and edits the same saved
       fauxAssistantMessage(fauxToolCall("edit", { path, edits: [{ oldText: "Establish deployment requirements", newText: "Verify deployment requirements" }] })),
       fauxAssistantMessage(`Updated ${path}`)]);
     assert.match(readFileSync(join(f.root, path), "utf8"), /Verify deployment requirements/);
-    assert.deepEqual(readdirSync(join(f.root, "docs/plan")).sort(), ["first", path.split("/")[2], "second"].sort());
-    for (const slug of ["first", "second"]) assert.equal(readFileSync(join(f.root, "docs/plan", slug, "README.md"), "utf8"), `# ${slug}`);
+    assert.deepEqual(readdirSync(join(f.root, "docs/plan")).sort(), ["deployment-rollback-checks", "deployment-rollback-checks-2", "second"]);
+    for (const slug of ["deployment-rollback-checks", "second"]) assert.equal(readFileSync(join(f.root, "docs/plan", slug, "README.md"), "utf8"), `# ${slug}`);
   } finally { await f.close(); }
 });
 

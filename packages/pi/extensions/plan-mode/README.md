@@ -14,7 +14,7 @@ A customized planning mode for Pi. Planning permits host-allowed reads without a
   - `fetch_content`
   - `get_search_content`
 - The planning prompt stays generic across project types.
-- Plan Mode answers read questions directly. A recognized review request without a clear target reserves one new plan document, reports the saved path, and binds follow-up edits without a target picker.
+- Plan Mode answers read questions directly. For a recognized review request without a clear target, the planning assistant picks a descriptive kebab-case slug for a new README, using a new slug or a short suffix such as `-2` on collision. Pi never overwrites an existing destination, locks the chosen path for retries, and binds follow-up edits after reporting the saved path. No picker, presentation, or implementation occurs in that authoring turn.
 - A separate mode-neutral project-memory extension assesses baseline coverage and, when needed, activates `project_memory_load` before substantive work in ordinary or Plan Mode. It calls MCP `project_load` while retaining compact UI and exactly-once completion. Plan Mode itself owns only planning-specific context shaping. Its first planning request refreshes bounded advisory impact/reference context without automatic project-wide validation. Compaction remains owned by Pi and its settings.
 - Active plan tasks are managed as kebab-case directories under `docs/plan/<task-slug>/` for projects initialized with `project-initializer`.
 - Under `docs/`, all directories use kebab-case and all markdown file names use UPPER_SNAKE_CASE, including `README.md`.
@@ -48,7 +48,7 @@ A customized planning mode for Pi. Planning permits host-allowed reads without a
 6. If the plan contains unresolved `Discussion Queue` items, answer them in the decision wizard: `↑`/`↓` or Tab selects a control, Enter applies it, `←`/`→` goes Back/Next, and PgUp/PgDn scrolls long text. Other opens the native multiline editor. Review/edit all answers and choose Confirm answers, or Esc/Cancel to return to planning without submission.
 7. When a target has no open decisions, review its preview and choose Execute once to start implementation or Keep chatting to continue planning.
 8. Write concrete numbered steps in `Plan:`. Extraction preserves verbs and concise multilingual steps, including inline-code wording; it ignores fenced examples and structural placeholders.
-9. A recognized proceed request may open review or ask you to pick a target. To revisit a dismissed offer, ask to see the choice again in ordinary chat. Only Execute in a fresh interactive review grants execution authority.
+9. A recognized proceed request may open review for a clear target or start a fresh plan if no target is clear. To revisit a dismissed offer, ask to see the choice again in ordinary chat. Only Execute in a fresh interactive review grants execution authority.
 10. During execution, the agent must mark every completed step in the same response with `[DONE:n]` tags.
 11. Before source changes for implementation tasks, run the plan's `dotdotgod graph impact` refinement step and update target files, risks, or verification if needed.
 12. After source/config edits, run `/impact-check` or MCP `project_impact` and review related docs/tests/files before broad verification or commit. Pending reminders are advisory, not command gates.
