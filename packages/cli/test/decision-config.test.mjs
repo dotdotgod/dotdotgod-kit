@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveDecisionProfile, sanitizeDecisionProfile, validateDecisionProfile } from '../src/decision/config.mjs';
 
 const bin = fileURLToPath(new URL('../bin/dotdotgod.mjs', import.meta.url));
-const defaults = { mode: 'advisory', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 };
+const defaults = { mode: 'manual', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 };
 const remote = { mode: 'model', provider: 'openai-compatible', model: 'test-model' };
 
 function fixture(t) {
@@ -60,8 +60,10 @@ test('decision profiles are defaulted and replaced whole at each precedence leve
   write(global, { decision: { ...remote, apiKeyEnv: 'DECISION_TEST_KEY', timeoutMs: 900 } });
   write(project, {});
   assert.deepEqual(resolve(), { source: 'global', path: global, profile: { ...defaults, ...remote, apiKeyEnv: 'DECISION_TEST_KEY', timeoutMs: 900 } });
-  write(project, { decision: { mode: 'manual' } });
-  assert.deepEqual(resolve(), { source: 'project', path: project, profile: { ...defaults, mode: 'manual' } });
+  write(project, { decision: { delivery: 'prefetch' } });
+  assert.deepEqual(resolve(), { source: 'project', path: project, profile: { ...defaults, delivery: 'prefetch' } });
+  write(project, { decision: { mode: 'advisory' } });
+  assert.deepEqual(resolve(), { source: 'project', path: project, profile: { ...defaults, mode: 'advisory' } });
 });
 
 test('invalid project JSON or schema blocks a valid global profile with one decision diagnostic', (t) => {

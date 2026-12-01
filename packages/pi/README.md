@@ -30,7 +30,7 @@ A good first run:
 2. Start Pi in the target repository.
 3. Ask Pi to initialize the project with dotdotgod.
 4. Review the files the initializer will create or skip.
-5. Let Pi's automatic project-memory assessment load focused context when baseline coverage is missing, or run `/dd:load` for an explicit full load.
+5. Ask Pi to use `project_memory_load` for focused context when useful, or run `/dd:load` for an explicit full load.
 6. Use `/dd:plan <request>` before implementation work.
 
 ## What Changes
@@ -46,7 +46,7 @@ A good first run:
 | Need | Pi command or feature |
 | --- | --- |
 | Create the docs-first project scaffold | `project-initializer` skill |
-| Load project memory without broad file reads | Automatic mode-neutral load when needed, or explicit `/dd:load` and `/load` |
+| Load project memory without broad file reads | `project_memory_load` while unloaded, or explicit `/dd:load` and `/load` |
 | Plan safely before source/config edits | `/dd:plan`, `/dd:plan <request>`, or startup flag `--dd-plan` |
 | Review changed-file impact | `/impact-check` or MCP `project_impact` |
 
@@ -89,9 +89,9 @@ Read questions are answered without a plan or an approval prompt, including when
 
 ## Loading and Impact Checks
 
-At the beginning of session work, the mode-neutral project-memory extension assesses whether the active branch transcript or a recent reachable Load already covers project memory. Startup context files alone do not suppress the focused Load. When loading is needed, it temporarily exposes `project_memory_load`, records completion once for the active branch lineage, and continues the original request. Forks reuse only reachable completed state; abandoned sibling work does not suppress reassessment. Use `/dd:no-load`, `dd:no-load`, or `/no-load` to opt out for one request.
+In an initialized repository, `project_memory_load` is available while the active branch is unloaded. Default `manual` gives no automatic hint. Opt in to `advisory` for a hidden, non-forcing hint, or `always` for the one-time forced-load prompt. See [Decision Config](../../docs/spec/DECISION_CONFIG.md) for policy options. Startup context files do not count as Load; forks reuse only reachable completion. Use `/dd:no-load`, `dd:no-load`, or `/no-load` to suppress guidance for one request.
 
-The automatic `project_memory_load` calls MCP `project_load` and keeps its complete content for the agent but shows only three lines in the Pi TUI by default. Use Pi's configured tool-output expansion keybinding (`Ctrl+O` by default) to open or collapse the full result.
+The `project_memory_load` tool calls MCP `project_load` and keeps its complete content for the agent but shows only three lines in the Pi TUI by default. Use Pi's configured tool-output expansion keybinding (`Ctrl+O` by default) to open or collapse the full result.
 
 `/dd:load` renders shared Markdown paths as a prefix-compressed documentation tree, excluding plan/archive local memory by default. Without arguments it expands through directory depth 5; with arguments it runs `dotdotgod query` for up to 30 local multilingual E5 results and renders the tree through depth 3.
 

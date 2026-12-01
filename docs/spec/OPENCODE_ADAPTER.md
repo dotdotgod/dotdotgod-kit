@@ -51,8 +51,8 @@ files. Compatible context transformation does not rewrite persisted history.
 `session.hook("context")` assesses initialized repositories with a valid session
 ID and a matching checkout (`isLocalSession`). It reads only the last user
 message's text, discards non-text parts, and strips `<system-reminder>` blocks
-before triage. While unloaded it can offer non-forcing `advisory` guidance or
-apply the configured [Decision Config](DECISION_CONFIG.md) mode.
+before triage. The default `manual` mode gives no load guidance; opt in to
+non-forcing `advisory` or another [decision mode](DECISION_CONFIG.md).
 
 Load advice and bounded read-only prefetch go into `event.system`. That context
 is ephemeral (P-06): successful prefetch marks `loaded`, so the block is not

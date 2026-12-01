@@ -52,10 +52,10 @@ project-data ACLs.
 
 ## Load And References
 
-In initialized selected repositories, `before_llm` offers non-forcing
-`advisory` guidance by default without rewriting user text/images. `always`
-offers a one-time baseline-load hint. `manual` or request-local `/dd:no-load`
-suppresses automatic load guidance. With `mode: "model"`, the shared CLI's
+In initialized selected repositories, `before_llm` gives no automatic load
+guidance in default `manual` mode. Opt-in `advisory` gives a non-forcing hint
+and `always` offers a one-time baseline-load hint, without rewriting user
+text/images. Request-local `/dd:no-load` suppresses guidance. With `mode: "model"`, the shared CLI's
 `hook hermes decision` command runs triage outside the Python runtime lock with a 25-second
 subprocess timeout. See [Decision Config](DECISION_CONFIG.md).
 

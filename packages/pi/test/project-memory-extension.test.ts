@@ -114,14 +114,12 @@ test("uninitialized Pi projects stay silent and inactive, including symlink mark
 	assert.deepEqual(f.branch, []);
 });
 
-test("advisory offers rather than requires memory; an unloaded tool works without prior guidance", async t => {
+test("default manual gives no hint but the unloaded tool stays active and works", async t => {
 	const f = fixture(t);
 	await f.emit("session_start");
 	assert.equal(f.active(), true);
 	assert.equal(await f.emit("tool_call", { toolName: PROJECT_MEMORY_LOAD_TOOL }), undefined);
-	const guidance = await f.prompt("Inspect project architecture");
-	assert.match(guidance.message.content, /Use project_memory_load when repository context would help/);
-	assert.equal(guidance.message.display, false);
+	assert.equal(await f.prompt("Inspect project architecture"), undefined);
 	assert.equal(f.streamSimple.mock.callCount(), 0);
 	assert.equal(f.branch.length, 0);
 	const loaded = await f.load();
@@ -134,6 +132,16 @@ test("advisory offers rather than requires memory; an unloaded tool works withou
 	await f.emit("session_tree");
 	assert.equal(await f.prompt("Continue"), undefined);
 	assert.equal(f.active(), false);
+});
+
+test("opt-in advisory gives a hidden, non-forcing hint", async t => {
+	const f = fixture(t, { mode: "advisory" });
+	await f.emit("session_start");
+	const guidance = await f.prompt("Inspect project architecture");
+	assert.match(guidance.message.content, /Use project_memory_load when repository context would help/);
+	assert.equal(guidance.message.display, false);
+	assert.equal(f.active(), true);
+	assert.equal(f.streamSimple.mock.callCount(), 0);
 });
 
 test("the unloaded tool rejects concurrent calls and retries an interrupted load without guidance", async t => {

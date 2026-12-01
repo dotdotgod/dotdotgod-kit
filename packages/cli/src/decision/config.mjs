@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readProjectConfig } from '../memory/config.mjs';
 
 const MAX_CONFIG_BYTES = 256 * 1024;
-const DEFAULT_PROFILE = Object.freeze({ mode: 'advisory', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 });
+const DEFAULT_PROFILE = Object.freeze({ mode: 'manual', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 });
 const FALLBACK_MODES = ['advisory', 'manual', 'always'];
 const MODES = [...FALLBACK_MODES, 'model'];
 const PROVIDERS = ['ollama', 'openai-compatible', 'host', 'system-one', 'host-classifier'];

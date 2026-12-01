@@ -6,7 +6,7 @@
 
 ## Resolution (A5)
 
-Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > built-in defaults. Profiles replace lower-priority profiles; omitted fields use defaults. Invalid config does not fall through to another profile; load triage uses `advisory` (static rules in Antigravity).
+Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > built-in defaults. Profiles replace lower-priority profiles; omitted fields use defaults. Invalid selection does not fall through: load triage gives `advisory` with `config_invalid` (static guidance in Antigravity); Pi Plan Mode intent detection is disabled with `config_invalid`.
 
 `validate` checks project config only. `config <root> [--json]` reports the profile and source (`project`, `global`, `default`, `invalid`). Invalid selection yields a null profile and exit 1. It redacts `apiKey` and reports only the `apiKeyEnv` name. Reads require a regular nonsymlink file ≤256 KiB; JSON errors omit source text.
 
@@ -16,7 +16,7 @@ Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > bui
 
 | Field | Contract |
 | --- | --- |
-| `mode` | `advisory` (default) gives non-forcing, local guidance; `manual` gives no automatic load guidance; `always` requests baseline loading (Pi retains its one-time forced-load prompt); `model` enables triage. |
+| `mode` | `manual` (default) gives no automatic load guidance; `advisory` opts into non-forcing, local guidance; `always` requests baseline loading (Pi retains its one-time forced-load prompt); `model` enables triage. |
 | `provider` | Required in `model` mode: chat providers `ollama`, `openai-compatible`, `host`; classifier providers `system-one`, `host-classifier`. The two host providers require Pi; other adapters use `fallback` with `provider_unsupported_on_host`. |
 | `model` | Non-empty string; required for classifier profiles and for Ollama and OpenAI-compatible in `model` mode. Optional for Pi chat `host`, which can use the active model. |
 | `baseUrl` | Optional absolute HTTP(S) URL without userinfo, query, or fragment. Trailing slashes are removed. Defaults: `http://127.0.0.1:11434` for Ollama (`/api/chat`); `https://api.openai.com/v1` for OpenAI-compatible (`/chat/completions`); `https://openrouter.ai/api/v1` for System One (`/systemone`). |
@@ -68,7 +68,7 @@ Prefetch consults the shared map, keyword-only `query --no-write --scope shared`
 
 ## Plan Mode Intent
 
-Idle Pi Plan Mode can check incoming review intent even if there is no saved plan or retained offer. `model` uses its provider and deadline without retries; `advisory`/`always` use the active model (8–15 s); `manual` or invalid config makes no call. Abstention or failure does not itself open review or authorize execution. A recognized review request can reopen a validated retained offer without another planning turn. The classifier is not required for a finished presentation, for `/dd:plan <path>` with an exact saved README, or for the planning assistant to re-present the last offer in ordinary chat.
+Idle Pi Plan Mode can check incoming review intent even if there is no saved plan or retained offer. `model` uses its provider and deadline without retries; `advisory`/`always` use the active model (8–15 s); default `manual` and invalid config make no call. Abstention or failure does not itself open review or authorize execution. A recognized review request can reopen a validated retained offer without another planning turn. The classifier is not required for a finished presentation, for `/dd:plan <path>` with an exact saved README, or for the planning assistant to re-present the last offer in ordinary chat.
 
 Input contains redacted user text (raw ≤1,024 chars; sent ≤500), a redacted tail from the latest kept assistant reply (raw prefix ≤16,384; sent ≤600), ≤20 active slugs, current slug, and presence flags. No file bodies or older turns are sent. Verdicts can route review or fresh plan authoring, but never authorize execution. A request about the retained chat proposal can target `chat_proposal`; the latest assistant excerpt is context, not a new eligible proposal. `named` requires an explicit reference to a specific listed plan by slug, path, or topic; a generic request to proceed does not select a slug. `current` requires a current saved plan or a saved plan explicitly presented in the latest reply. See [classifier abstention and target binding](plan-mode/WORKFLOW.md#plan-review-choice). Chat host intent requests use 120 tokens and temperature 0 by default. Reasoning hosts omit temperature and use at least 512 tokens; empty length stops are `response_invalid`.
 

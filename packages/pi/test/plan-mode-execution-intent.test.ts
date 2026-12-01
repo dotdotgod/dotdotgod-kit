@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildPlanExecutionIntentMessages, classifyPlanExecutionIntent, parsePlanExecutionIntentResponse } from "../extensions/plan-mode/execution-intent.ts";
@@ -272,7 +274,30 @@ test("configured decision providers take precedence and never retry another prov
 	}
 });
 
-test("default host route clamps deadline; manual and invalid profiles make no call", async () => {
+test("built-in manual disables Plan Mode intent without a diagnostic or provider call", async t => {
+	const temp = mkdtempSync(join(tmpdir(), "dotdotgod-plan-intent-"));
+	t.after(() => rmSync(temp, { recursive: true, force: true }));
+	const cwd = join(temp, "project");
+	const home = join(temp, "home");
+	mkdirSync(cwd);
+	mkdirSync(home);
+	writeFileSync(join(cwd, "dotdotgod.config.json"), "{}");
+	const homeVar = process.platform === "win32" ? "USERPROFILE" : "HOME";
+	const previousHome = process.env[homeVar];
+	process.env[homeVar] = home;
+	t.after(() => {
+		if (previousHome === undefined) delete process.env[homeVar];
+		else process.env[homeVar] = previousHome;
+	});
+	const completePrompt = t.mock.fn(async () => JSON.stringify(positive));
+	const hostComplete = t.mock.fn(async () => JSON.stringify(positive));
+	const verdict = await classifyPlanExecutionIntent({ ...ctx, cwd }, request, { completePrompt, hostComplete });
+	assert.deepEqual(verdict, { intent: "advisory", target: "unspecified", source: "disabled" });
+	assert.equal(completePrompt.mock.callCount(), 0);
+	assert.equal(hostComplete.mock.callCount(), 0);
+});
+
+test("explicit host route clamps deadline; manual and invalid profiles make no call", async () => {
 	for (const [mode, timeoutMs, expected] of [["always", 40_000, 15_000], ["advisory", 2000, 8000]] as const) {
 		const verdict = await classifyPlanExecutionIntent(ctx, request, {
 			resolveProfile: () => ({ profile: { mode, timeoutMs, provider: "ollama" } }),

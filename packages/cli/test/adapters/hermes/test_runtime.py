@@ -372,6 +372,9 @@ class RuntimeTest(unittest.TestCase):
     def test_load_opt_out_restore_references_and_fallback(self):
         (self.a / ".dotdotgod").mkdir()
         advisory = "Use project_load when repository context would help; skip it for self-contained work."
+        result = self.runtime.before_llm("cli", "inspect", platform="cli")
+        self.assertNotIn("project_load", (result or {}).get("context", ""))
+        self.decision_config(self.a, mode="advisory")
         for opt_out in ("dd:no-load", "/dd:no-load", "/no-load"):
             result = self.runtime.before_llm("cli", f"{opt_out} inspect", platform="cli")
             self.assertNotIn(advisory, (result or {}).get("context", ""))

@@ -260,9 +260,12 @@ test('load and impact hooks leave uninitialized, foreign, and invalid sessions u
   assert.deepEqual(excerpts, []);
 });
 
-test('default advisory repeats without creating state and stops after successful execute.after', async t => {
+test('default manual stays silent; opt-in advisory repeats until successful execute.after', async t => {
   const { config, state, context, after } = await loadFixture(t);
   config();
+  assert.deepEqual(await context('inspect this repository'), []);
+  assert.equal(existsSync(state().path), false);
+  config({ mode: 'advisory' });
   const advisory = ['Use project_load when repository context would help; skip it for self-contained work.'];
   assert.deepEqual(await context('first turn'), advisory);
   assert.deepEqual(await context('next turn'), advisory);

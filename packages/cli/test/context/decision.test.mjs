@@ -134,13 +134,17 @@ test('classifier memory preserves no-call gates and fifth confident skip fallbac
   assert.equal(calls, 5);
 });
 
-test('decision short-circuits uninitialized/global, inline opt-out, explicit load/refs, loaded and manual with no provider calls', async (t) => {
+test('decision short-circuits default manual, uninitialized/global, inline opt-out, explicit load/refs, loaded and manual with no provider calls', async (t) => {
   const { root, state, config, evaluate } = fixture(t);
   mkdirSync(join(root, '.dotdotgod'));
-  writeFileSync(join(root, '.dotdotgod/config.json'), JSON.stringify({ decision: host }));
   const uninitialized = join(root, 'docs');
   let calls = 0;
   const hostComplete = () => { calls++; return answer; };
+  const hostClassify = () => { calls++; };
+  assert.equal(isInitializedProject(root), true);
+  assert.deepEqual(await evaluate({ hostComplete, hostClassify }), { kind: 'none' });
+  assert.equal(existsSync(state.path), false);
+  writeFileSync(join(root, '.dotdotgod/config.json'), JSON.stringify({ decision: host }));
   assert.deepEqual(await evaluate({ root: uninitialized, hostComplete }), { kind: 'none' });
   assert.equal(existsSync(new ImpactState(uninitialized, 'test-session').path), false);
   config({ mode: 'advisory' });

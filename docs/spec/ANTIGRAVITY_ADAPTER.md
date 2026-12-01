@@ -84,13 +84,14 @@ fall back to `process.cwd()` or create `.dotdotgod/` in uninitialized repos.
 
 ## Project Memory Load
 
-The static `rules/AGENTS.md` has one line directing the agent to call
-`project_load` autonomously before substantive work unless `decision.mode` is
-`manual` or the user opts out with `/dd:no-load` (A3). It adds no hook trajectory
-step; the text itself cannot dynamically disappear in `manual` or on opt-out.
-The agent must honor the caveat. `PreInvocation` adds no load step for `advisory`
-or `manual`, including those fallback outcomes. Impact and plan notices remain
-independent.
+The single static `rules/AGENTS.md` load rule defaults to `manual` in initialized
+repositories. It directs the agent to call `project_load` autonomously before
+substantive work only when the effective `decision.mode` is not `manual` (or
+the profile is invalid) and the user has not opted out with `/dd:no-load` (A3).
+The static text does not disappear or add a hook step; the agent honors the
+condition. Explicit `/dd-load` stays available. `PreInvocation` adds no load
+step for `advisory` or `manual`, including fallback. Impact and plan notices
+remain independent.
 
 `PreInvocation` triages at most one initialized workspace: match `cwd` or use the
 sole initialized workspace; if several remain and none matches, skip load triage.

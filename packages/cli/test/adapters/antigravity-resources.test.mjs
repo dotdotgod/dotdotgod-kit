@@ -65,7 +65,7 @@ test('AP-01: rendered Antigravity manifest, MCP, hooks, rules and skills', () =>
   }
   const loadRules = rules.split('\n').filter((line) => line.includes('`project_load`'));
   assert.equal(loadRules.length, 1);
-  assert.match(loadRules[0], /initialized repositor.*\bproject_load\b.*before substantive work.*`decision\.mode`.*`manual`.*`\/dd:no-load`/i);
+  assert.equal(loadRules[0], '- In initialized repositories, default `decision.mode` is `manual` (skip autonomous `project_load`); call `project_load` on your own before substantive work only when the effective `decision.mode` is not `manual` (or the decision profile is invalid) and the user has not opted out with `/dd:no-load`.');
   assert.equal(files.has('skills/doc-first-planning/SKILL.md'), false);
   assert.ok(files.has('skills/dd-init/scripts/init_project.sh'));
   const readme = read('README.md');

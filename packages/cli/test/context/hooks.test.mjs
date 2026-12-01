@@ -153,11 +153,8 @@ test('HK-04: Claude Code & Codex full advisory loop is non-blocking, tracks appl
     assert.deepEqual(hook('userpromptsubmit', { cwd: uninit, session_id: 's1' }), {});
     assert.equal(existsSync(impactDbPath(uninit)), false);
 
-    // SessionStart gives optional non-blocking advice without writing DB.
-    const started = hook('sessionstart', { cwd: nested, session_id: 's1' });
-    assert.equal(started.hookSpecificOutput.hookEventName, 'SessionStart');
-    assert.match(started.hookSpecificOutput.additionalContext, /project_load/);
-    assert.doesNotMatch(started.hookSpecificOutput.additionalContext, /must|required|before substantive/i);
+    // Without a decision profile, SessionStart stays silent and creates no DB.
+    assert.deepEqual(hook('sessionstart', { cwd: nested, session_id: 's1' }), {});
     assert.equal(existsSync(impactDbPath(root)), false);
 
     // UserPromptSubmit with no pending is a read-only no-op and does not create DB.

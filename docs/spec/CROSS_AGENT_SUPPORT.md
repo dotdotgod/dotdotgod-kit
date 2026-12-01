@@ -84,7 +84,7 @@ Adapters provide behavioral parity across native mechanics:
 
 - Initialize or normalize the project memory scaffold and editable default config.
 - Load project memory without editing source, docs, or config. Retain the documentation map, optional focused query with visible degradation, and `Help: dotdotgod --help`.
-- Use zero-config, non-forcing `advisory` in initialized repositories. Hosts deliver it through lifecycle context or Antigravity's static rule. `mode: "always"` preserves Pi's forced-load prompt; other hosts offer a load hint. `manual` suppresses automatic guidance and `model` opts into triage; see [Decision Config](DECISION_CONFIG.md).
+- Default to `manual` in initialized repositories: no automatic load guidance or autonomous load under Antigravity's static rule. Explicit Load stays available. Opt in to `advisory` for load guidance, `always` for Pi's forced-load prompt (hints on other hosts), or `model` for triage; see [Decision Config](DECISION_CONFIG.md) and the [Antigravity rule](ANTIGRAVITY_ADAPTER.md#project-memory-load).
 - Where planning is supported, plan safely before source/config changes (Hermes excludes Plan Mode; OpenCode, Claude Code, Codex, and Antigravity preserve native planning gates).
 - Track observed edits as non-blocking advisory impact in `.dotdotgod/context/impact.sqlite` v3 without denying tools or bypassing host permissions.
 - Preserve completed plans and temporary reports in the archive structure.
