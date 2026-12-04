@@ -17,6 +17,7 @@ import { startBackgroundIndexer } from './index-worker.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ImpactState, withImpactReview } from './impact-state.mjs';
 import { isInitializedProject } from './hook-state.mjs';
+import { ImpactRuntimeCache } from '../impact/runtime-cache.mjs';
 
 const object = (properties, required = []) => Object.freeze({ type: 'object', properties, required, additionalProperties: false, $schema: 'http://json-schema.org/draft-07/schema#' });
 const string = (options = {}) => Object.freeze({ type: 'string', ...options });
@@ -38,6 +39,7 @@ let root = explicitRoot || process.cwd();
 let sessionBound = false;
 let sessionId;
 const sessions = new AsyncLocalStorage();
+const impactCache = new ImpactRuntimeCache();
 const currentSession = () => sessions.getStore()?.id ?? sessionId;
 const currentBound = () => sessions.getStore()?.bound ?? sessionBound;
 let contextStore;
@@ -80,6 +82,7 @@ async function syncRootsFromClient(version) {
   if (version !== rootSyncVersion) return false;
   contextStore?.close();
   contextStore = undefined;
+  impactCache.clear();
   root = nextRoot;
   return true;
 }
@@ -203,7 +206,7 @@ register('project_impact', 'Run bounded graph impact for up to 20 changed paths.
   root: z.string().optional(), paths: z.array(z.string()).min(1).max(20),
 }, async (input, extra) => {
   const args = projectInput(input);
-  const review = () => reviewProjectImpact(args.root, args.paths, extra.signal);
+  const review = () => reviewProjectImpact(args.root, args.paths, extra.signal, impactCache);
   if (!currentBound()) {
     const result = await review();
     return { ...result, checked: result.ok === true ? args.paths : [], impactStatus: unboundImpactStatus() };
@@ -229,6 +232,7 @@ export async function startServer() {
     if (closing) return;
     stdioReady = false;
     ++rootSyncVersion;
+    impactCache.clear();
     closing = Promise.all([stopIndexer(), jobRunner?.close()]).finally(() => {
       contextStore?.close();
       process.off('SIGINT', shutdown);

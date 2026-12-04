@@ -23,38 +23,110 @@ function roundProbability(value) {
   return Math.round(value * 1000000) / 1000000;
 }
 
-export function buildPersonalizedPageRank(graph, seeds, policy) {
+const edgeWeight = (edge, policy) => edge.weight ?? policy.relationWeights[edge.relation] ?? relationWeight(edge.relation);
+
+export function preparePprGraph(graph, policy) {
+  const nodeById = new Map(graph.nodes.map(({ references, ...node }) => [node.id, node]));
+  const ids = [...nodeById.keys()];
+  const indexById = new Map(ids.map((id, i) => [id, i]));
+  const adjacency = ids.map(() => []);
+  const incident = new Map();
+  function index(id) {
+    if (!indexById.has(id)) {
+      indexById.set(id, ids.length);
+      ids.push(id);
+      adjacency.push([]);
+    }
+    return indexById.get(id);
+  }
+  function addIncident(id, edgeIndex) {
+    if (!incident.has(id)) incident.set(id, []);
+    incident.get(id).push(edgeIndex);
+  }
+  for (const [i, edge] of graph.edges.entries()) {
+    addIncident(edge.source, i);
+    if (edge.target !== edge.source) addIncident(edge.target, i);
+    const weight = edgeWeight(edge, policy);
+    if (weight <= 0) continue;
+    const source = index(edge.source);
+    const target = index(edge.target);
+    adjacency[source].push([target, weight]);
+    adjacency[target].push([source, weight]);
+  }
+  const baseOutWeight = Float64Array.from(adjacency, (edges) => edges.reduce((sum, [, weight]) => sum + weight, 0));
+  return { policy, ids, indexById, adjacency, baseOutWeight, nodeById, incident, edges: graph.edges };
+}
+
+export function rankPreparedPpr(base, seeds, overlayEdges = []) {
+  const { policy, ids, indexById, adjacency, baseOutWeight, nodeById } = base;
   const seedList = Array.isArray(seeds) ? [...new Set(seeds)] : [seeds];
-  const seedSet = new Set(seedList);
   const restart = seedList.length > 0 ? 1 / seedList.length : 0;
   const damping = policy.ppr.damping ?? 0.85;
   const iterations = policy.ppr.iterations ?? 20;
   const tolerance = policy.ppr.tolerance ?? 0.000001;
-  const ids = new Set(graph.nodes.map((node) => node.id));
-  for (const seed of seedList) ids.add(seed);
-  const adjacency = new Map([...ids].map((id) => [id, []]));
-  for (const edge of graph.edges) {
-    const weight = edge.weight ?? policy.relationWeights[edge.relation] ?? relationWeight(edge.relation);
-    if (weight <= 0) continue;
-    if (!adjacency.has(edge.source)) adjacency.set(edge.source, []);
-    if (!adjacency.has(edge.target)) adjacency.set(edge.target, []);
-    adjacency.get(edge.source).push([edge.target, weight]);
-    adjacency.get(edge.target).push([edge.source, weight]);
+  const extra = new Map();
+  function index(id) {
+    if (indexById.has(id)) return indexById.get(id);
+    if (!extra.has(id)) extra.set(id, ids.length + extra.size);
+    return extra.get(id);
   }
-  let ranks = new Map([...adjacency.keys()].map((id) => [id, seedSet.has(id) ? restart : 0]));
+  const seedIndices = seedList.map(index);
+  const overlay = new Map();
+  for (const edge of overlayEdges) {
+    const weight = edgeWeight(edge, policy);
+    if (weight <= 0) continue;
+    const source = index(edge.source);
+    const target = index(edge.target);
+    if (!overlay.has(source)) overlay.set(source, []);
+    if (!overlay.has(target)) overlay.set(target, []);
+    overlay.get(source).push([target, weight]);
+    overlay.get(target).push([source, weight]);
+  }
+  const count = ids.length + extra.size;
+  const outWeight = new Float64Array(count);
+  outWeight.set(baseOutWeight);
+  for (const [source, neighbors] of overlay) for (const [, weight] of neighbors) outWeight[source] += weight;
+
+  // Legacy order is graph nodes, absent seeds, then edge-only endpoints. Keep
+  // addition order even when a seed was already indexed as an edge endpoint.
+  const early = new Set(seedIndices.filter((i) => i >= nodeById.size));
+  let order;
+  if (early.size) {
+    order = Array.from({ length: nodeById.size }, (_, i) => i);
+    for (const i of early) order.push(i);
+    for (let i = nodeById.size; i < count; i += 1) if (!early.has(i)) order.push(i);
+  }
+  let ranks = new Float64Array(count);
+  let next = new Float64Array(count);
+  for (const i of seedIndices) ranks[i] = restart;
   for (let i = 0; i < iterations; i += 1) {
-    const next = new Map([...adjacency.keys()].map((id) => [id, seedSet.has(id) ? (1 - damping) * restart : 0]));
-    for (const [id, edges] of adjacency.entries()) {
-      const rank = ranks.get(id) ?? 0;
-      const total = edges.reduce((sum, [, weight]) => sum + weight, 0);
-      if (total === 0) continue;
-      for (const [target, weight] of edges) next.set(target, (next.get(target) ?? 0) + damping * rank * (weight / total));
+    next.fill(0);
+    for (const seed of seedIndices) next[seed] = (1 - damping) * restart;
+    for (let j = 0; j < count; j += 1) {
+      const source = order ? order[j] : j;
+      const rank = ranks[source];
+      const total = outWeight[source];
+      if (rank === 0 || total === 0) continue;
+      for (const [target, weight] of adjacency[source] ?? []) next[target] += damping * rank * (weight / total);
+      for (const [target, weight] of overlay.get(source) ?? []) next[target] += damping * rank * (weight / total);
     }
-    const delta = [...next.entries()].reduce((sum, [id, rank]) => sum + Math.abs(rank - (ranks.get(id) ?? 0)), 0);
-    ranks = next;
+    let delta = 0;
+    for (let j = 0; j < count; j += 1) {
+      const i = order ? order[j] : j;
+      delta += Math.abs(next[i] - ranks[i]);
+    }
+    [ranks, next] = [next, ranks];
     if (delta < tolerance) break;
   }
-  return ranks;
+  const allIds = extra.size ? [...ids, ...extra.keys()] : ids;
+  return new Map(allIds.map((id, j) => {
+    const i = order ? order[j] : j;
+    return [allIds[i], ranks[i]];
+  }));
+}
+
+export function buildPersonalizedPageRank(graph, seeds, policy) {
+  return rankPreparedPpr(preparePprGraph(graph, policy), seeds);
 }
 
 export function scoreImpactItem(item, seeds, changedPaths, policy, pprScores, config) {

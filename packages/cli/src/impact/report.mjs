@@ -1,6 +1,6 @@
 import { DEFAULT_IMPACT_RANKING_POLICY, SEMANTIC_RELATIONS, cloneImpactRankingPolicy, defaultMemoryConfig, traceabilityRelationWeights } from '../memory/config.mjs';
 import { retrievalMetadataForPath } from '../graph/metadata.mjs';
-import { buildPersonalizedPageRank, compareImpactItems, docsArea, hasCuratedImpactReason, isLowActionabilityImpactItem, isSemanticOnlyImpactItem, isTestPath, scoreImpactItem } from './scoring.mjs';
+import { preparePprGraph, rankPreparedPpr, compareImpactItems, docsArea, hasCuratedImpactReason, isLowActionabilityImpactItem, isSemanticOnlyImpactItem, isTestPath, scoreImpactItem } from './scoring.mjs';
 import { prepareImpactReferences } from './references.mjs';
 import { normalizeChangedPath } from './vector-profile.mjs';
 import { MAX_VECTOR_EVIDENCE_CHUNK_ID_CHARS, MAX_VECTOR_EVIDENCE_HEADING_CHARS } from './vector-overlay.mjs';
@@ -50,20 +50,23 @@ function selectImpactItems(sortedItems, maxRelated, seeds) {
   return selected;
 }
 
-function buildCombinedImpactReport(index, changedPaths, limits = {}) {
-  const baseGraph = index?.graph ?? { nodes: [], edges: [] };
-  const overlay = limits.overlay ?? { status: 'disabled', edges: [] };
-  const graph = { nodes: baseGraph.nodes, edges: [...baseGraph.edges, ...(overlay.edges ?? [])] };
+export function prepareImpactRankingGraph(index) {
   const config = index?.memoryConfig ? { ...defaultMemoryConfig(), ...index.memoryConfig } : defaultMemoryConfig();
   const policy = cloneImpactRankingPolicy(config.impactRanking ?? DEFAULT_IMPACT_RANKING_POLICY);
   const traceabilityWeights = traceabilityRelationWeights(config.traceability);
   policy.relationWeights = { ...policy.relationWeights, ...traceabilityWeights };
   const curatedRelations = new Set(Object.keys(traceabilityWeights));
-  const nodeById = new Map(graph.nodes.map(({ references, ...node }) => [node.id, node]));
+  const expansionRelations = new Set([...curatedRelations, ...SEMANTIC_RELATIONS]);
+  const base = preparePprGraph(index?.graph ?? { nodes: [], edges: [] }, policy);
+  const expansionEdges = base.edges.filter((edge) => expansionRelations.has(edge.relation));
+  return { base, config, curatedRelations, expansionRelations, expansionEdges };
+}
+
+function rankImpactItems(prepared, changedPaths, overlayEdges) {
+  const { base, config, curatedRelations, expansionRelations, expansionEdges } = prepared;
+  const { nodeById, policy } = base;
   const seeds = changedPaths.map((path) => `file:${path}`);
   const seedSet = new Set(seeds);
-  const maxRelated = Math.max(limits.related ?? 25, 0);
-  const groups = { files: { items: [], omitted: 0 }, docs: { items: [], omitted: 0 }, contracts: { items: [], omitted: 0 }, tests: { items: [], omitted: 0 }, commands: { items: [], omitted: 0 }, events: { items: [], omitted: 0 }, packageResources: { items: [], omitted: 0 }, symbols: { items: [], omitted: 0 } };
   const relatedIds = new Set(seeds);
   const reasons = new Map(seeds.map((seed) => [seed, new Set(['changed-file'])]));
   const vectorEvidence = new Map();
@@ -73,7 +76,7 @@ function buildCombinedImpactReport(index, changedPaths, limits = {}) {
     reasons.get(id).add(reason);
   };
 
-  for (const edge of graph.edges) {
+  const inspectDirect = (edge) => {
     if (edge.relation === 'vector_similarity' && seedSet.has(edge.source)) vectorEvidence.set(edge.target, {
       score: edge.score,
       heading: typeof edge.heading === 'string' ? edge.heading.slice(0, MAX_VECTOR_EVIDENCE_HEADING_CHARS) : undefined,
@@ -82,15 +85,20 @@ function buildCombinedImpactReport(index, changedPaths, limits = {}) {
     });
     if (seedSet.has(edge.source)) addReason(edge.target, edge.relation);
     if (seedSet.has(edge.target)) addReason(edge.source, `incoming:${edge.relation}`);
-  }
-  const expansionRelations = new Set([...curatedRelations, ...SEMANTIC_RELATIONS]);
-  for (const edge of graph.edges) {
-    if (!expansionRelations.has(edge.relation)) continue;
+  };
+  const incident = new Set();
+  for (const seed of seeds) for (const i of base.incident.get(seed) ?? []) incident.add(i);
+  for (const i of [...incident].sort((a, b) => a - b)) inspectDirect(base.edges[i]);
+  for (const edge of overlayEdges) inspectDirect(edge);
+  // Expansion can cascade within the pass, so retain original edge order.
+  const expand = (edge) => {
     if (relatedIds.has(edge.source) && !seedSet.has(edge.target)) addReason(edge.target, edge.relation);
-  }
+  };
+  for (const edge of expansionEdges) expand(edge);
+  for (const edge of overlayEdges) if (expansionRelations.has(edge.relation)) expand(edge);
 
-  const pprScores = buildPersonalizedPageRank(graph, seeds, policy);
-  const relatedAll = [...relatedIds].map((id) => {
+  const pprScores = rankPreparedPpr(base, seeds, overlayEdges);
+  return [...relatedIds].map((id) => {
     const node = nodeById.get(id) ?? { id };
     const path = node.path ?? id.replace(/^file:/, '').replace(/^test:/, '');
     const reasonList = [...(reasons.get(id) ?? [])];
@@ -100,9 +108,15 @@ function buildCombinedImpactReport(index, changedPaths, limits = {}) {
     const scored = scoreImpactItem({ ...node, reasons: reasonList, retrieval }, seedSet, changedPaths, policy, pprScores, config);
     return { ...node, reasons: reasonList, hasCuratedEvidence, ...(vectorEvidence.has(id) ? { vectorEvidence: vectorEvidence.get(id) } : {}), retrieval: { ...retrieval, signals: [...new Set([...(retrieval.signals ?? []), ...reasonSignals])] }, ...scored };
   }).sort(compareImpactItems(seeds));
-  const excludedIds = new Set(limits.excludeRelatedIds ?? seeds);
-  const rankedRelated = relatedAll.filter((item) => !excludedIds.has(item.id));
-  const related = selectImpactItems(rankedRelated, maxRelated, []);
+}
+
+function excludeRelated(items, ids) {
+  const excluded = new Set(ids);
+  return items.filter((item) => !excluded.has(item.id));
+}
+
+function groupImpactItems(related, config, limits) {
+  const groups = { files: { items: [], omitted: 0 }, docs: { items: [], omitted: 0 }, contracts: { items: [], omitted: 0 }, tests: { items: [], omitted: 0 }, commands: { items: [], omitted: 0 }, events: { items: [], omitted: 0 }, packageResources: { items: [], omitted: 0 }, symbols: { items: [], omitted: 0 } };
   for (const item of related) {
     if (item.type === 'file') {
       const area = docsArea(item.path, config);
@@ -115,25 +129,40 @@ function buildCombinedImpactReport(index, changedPaths, limits = {}) {
     else if (item.type === 'event') addImpactItem(groups.events, item, limits.events ?? 10);
     else if (item.type === 'package_resource') addImpactItem(groups.packageResources, item, limits.packageResources ?? 10);
   }
-  return { changed: changedPaths[0], changedFiles: changedPaths, semantic: { status: overlay.status ?? 'disabled', ...(limits.verboseSemantic ? { diagnostics: overlay.diagnostics } : {}) }, ranking: { method: 'weighted-personalized-pagerank+memory', configSource: index?.memoryConfig?.source ?? 'default', connectionCap: policy.connectionCap, memoryCap: policy.memoryCap, pprReference: policy.ppr.reference }, related, groups, omittedRelated: Math.max(0, rankedRelated.length - related.length) };
+  return groups;
 }
 
 export function buildImpactReport(index, changedPaths, limits = {}) {
   const normalized = normalizeChangedPaths(changedPaths);
-  const prepared = prepareImpactReferences(index, limits.root, normalized);
+  // Internal callers may supply reference evidence for these seeds and a ranking
+  // graph prepared from that live graph under the same ranking policy.
+  const prepared = limits.preparedReferences ?? prepareImpactReferences(index, limits.root, normalized, { anchorCache: limits.anchorCache });
   index = prepared.index;
-  const validIds = new Set(index?.graph?.nodes.map((node) => node.id) ?? []);
-  if (limits.overlay) limits = { ...limits, overlay: { ...limits.overlay, edges: (limits.overlay.edges ?? []).filter((edge) => validIds.has(edge.target)) } };
-  const aggregate = buildCombinedImpactReport(index, normalized, limits);
-  aggregate.warnings = prepared.warnings;
+  const overlay = limits.overlay ?? { status: 'disabled' };
+  const rankingGraph = limits.preparedPprGraph ?? prepareImpactRankingGraph(index);
+  const { base: { policy, nodeById }, config } = rankingGraph;
+  const overlayEdges = (overlay.edges ?? []).filter((edge) => nodeById.has(edge.target));
+  const seedIds = normalized.map((path) => 'file:' + path);
+  const ranked = rankImpactItems(rankingGraph, normalized, overlayEdges);
+  const rankedRelated = excludeRelated(ranked, limits.excludeRelatedIds ?? seedIds);
+  const related = selectImpactItems(rankedRelated, Math.max(limits.related ?? 25, 0), []);
+  const aggregate = {
+    changed: normalized[0], changedFiles: normalized,
+    semantic: { status: overlay.status ?? 'disabled', ...(limits.verboseSemantic ? { diagnostics: overlay.diagnostics } : {}) },
+    ranking: { method: 'weighted-personalized-pagerank+memory', configSource: index?.memoryConfig?.source ?? 'default', connectionCap: policy.connectionCap, memoryCap: policy.memoryCap, pprReference: policy.ppr.reference },
+    related, groups: groupImpactItems(related, config, limits), omittedRelated: rankedRelated.length - related.length,
+    warnings: prepared.warnings,
+  };
   Object.defineProperty(aggregate, 'structuralGraph', { value: index?.graph, enumerable: false });
   const perSeedLimit = limits.perSeed ?? 5;
-  aggregate.perSeed = normalized.map((changed) => {
-    const seedId = `file:${changed}`;
-    const seedOverlay = limits.overlay ? { ...limits.overlay, edges: (limits.overlay.edges ?? []).filter((edge) => edge.source === seedId) } : undefined;
-    const report = buildCombinedImpactReport(index, [changed], { ...limits, excludeRelatedIds: normalized.map((path) => `file:${path}`), overlay: seedOverlay, related: Math.max(limits.related ?? 25, perSeedLimit) });
-    const related = report.related.slice(0, perSeedLimit);
-    return { changed, related, omittedRelated: Math.max(0, report.related.length - related.length) + report.omittedRelated };
+  aggregate.perSeed = normalized.map((changed, i) => {
+    const seedOverlay = overlayEdges.filter((edge) => edge.source === seedIds[i]);
+    const reuseAggregate = normalized.length === 1 && seedOverlay.length === overlayEdges.length;
+    let localRanked = rankedRelated;
+    if (!reuseAggregate) localRanked = excludeRelated(rankImpactItems(rankingGraph, [changed], seedOverlay), seedIds);
+    else if (limits.excludeRelatedIds != null) localRanked = excludeRelated(ranked, seedIds);
+    const related = selectImpactItems(localRanked, Math.max(limits.related ?? 25, perSeedLimit, 0), []).slice(0, perSeedLimit);
+    return { changed, related, omittedRelated: localRanked.length - related.length };
   });
   return aggregate;
 }

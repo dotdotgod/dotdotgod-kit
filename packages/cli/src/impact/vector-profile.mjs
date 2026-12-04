@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { extname, relative, resolve, sep } from 'node:path';
+import { constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { isSecretLikePathPattern } from '../memory/config.mjs';
 
 export const MAX_VECTOR_PROFILE_FILE_BYTES = 64 * 1024;
@@ -66,7 +66,7 @@ function safeTextPrefix(root, path) {
     if (canonicalPath !== path || unsafeProfilePath(canonicalPath) || !TEXT_EXTENSIONS.has(extname(canonicalPath).toLowerCase())) return '';
     const stats = lstatSync(canonicalAbsolute);
     if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_VECTOR_PROFILE_FILE_BYTES) return '';
-    const buffer = readFileSync(canonicalAbsolute);
+    const buffer = readFileSync(canonicalAbsolute, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK });
     if (buffer.includes(0)) return '';
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
     return text.slice(0, MAX_VECTOR_PROFILE_CHARS);
@@ -77,7 +77,7 @@ function safeTextPrefix(root, path) {
 
 export function buildChangedFileProfile(root, path, graph = { nodes: [], edges: [] }) {
   const normalized = canonicalizeChangedPath(root, path);
-  if (!normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../') || unsafeProfilePath(normalized)) return null;
+  if (!normalized || isAbsolute(normalized) || /[\x00-\x1f\x7f]/.test(normalized) || !insideRoot(root, resolve(root, normalized)) || unsafeProfilePath(normalized)) return null;
   const metadata = graphMetadata(graph, `file:${normalized}`);
   const text = safeTextPrefix(root, normalized);
   const sections = [`Path: ${normalized}`];

@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { exportTraceability } from '../graph-view/traceability.mjs';
 import { buildCommunities } from '../graph/communities.mjs';
 import { graphSummary, readFreshIndex } from '../index/cache.mjs';
-import { buildCompactImpactReport, buildImpactReport } from '../impact/report.mjs';
-import { buildVectorImpactOverlay } from '../impact/vector-overlay.mjs';
+import { buildCompactImpactReport, buildImpactReport, prepareImpactRankingGraph } from '../impact/report.mjs';
+import { prepareImpactReferences } from '../impact/references.mjs';
+import { impactReportKey, lookupImpactReport, retainImpactIndex, retainImpactReport } from '../impact/runtime-cache.mjs';
+import { buildVectorImpactOverlay, prepareVectorImpactCorpus } from '../impact/vector-overlay.mjs';
 import { withEmbeddingOperation } from '../query/embedder.mjs';
 import { canonicalizeChangedPath } from '../impact/vector-profile.mjs';
 import { startImpactGraphServer } from '../graph-view/server.mjs';
@@ -43,15 +45,35 @@ export function parseGraphOptions(argv) {
   return options;
 }
 
-export async function computeGraphImpact(root, paths, { compact, json, yml, signal, cwd } = {}) {
+export async function computeGraphImpact(root, paths, { compact, json, yml, signal, cwd, runtimeCache } = {}) {
   signal?.throwIfAborted();
   try {
-    const changed = [...new Set(paths.map((path) => canonicalizeChangedPath(root, path)).filter(Boolean))];
-    const { status, index, metadata } = readFreshIndex(root);
-    const overlay = await withEmbeddingOperation({ signal, cwd }, (options) => buildVectorImpactOverlay(root, index, changed, options));
+    const requestedPaths = paths.map((path) => [String(path ?? ''), canonicalizeChangedPath(root, path)]);
+    const changed = [...new Set(requestedPaths.map(([, path]) => path).filter(Boolean))];
+    const state = runtimeCache?.root(root);
+    const { status, index, metadata } = readFreshIndex(root, { forceHashPaths: changed, cachedIndex: state?.index });
+    if (state) retainImpactIndex(state, index);
+    const preparedCorpus = prepareVectorImpactCorpus(root, index, { signal, cachedCorpus: state?.corpus });
+    if (state) state.corpus = preparedCorpus.status === 'ready' && preparedCorpus.cacheable ? preparedCorpus.corpus : undefined;
+    const mode = yml ? 'yml' : compact ? 'compact' : undefined;
+    const key = status.ok && state && impactReportKey(state, index, changed, requestedPaths, preparedCorpus, mode, Boolean(json));
+    let impact = key ? lookupImpactReport(state, key) : undefined;
     signal?.throwIfAborted();
-    const rawImpact = buildImpactReport(index, changed, { root, overlay, verboseSemantic: json });
-    const impact = compact || yml ? buildCompactImpactReport(rawImpact) : rawImpact;
+    if (!impact) {
+      const preparedReferences = prepareImpactReferences(index, root, changed, { anchorCache: state?.anchors });
+      const reusable = state && !preparedReferences.hasUnavailableReference && Object.values(preparedReferences.mutations).every((count) => count === 0);
+      const preparedPprGraph = (reusable && state.ppr) || prepareImpactRankingGraph(preparedReferences.index);
+      if (reusable) state.ppr = preparedPprGraph;
+      const overlay = await withEmbeddingOperation({ signal, cwd }, (options) =>
+        buildVectorImpactOverlay(root, index, changed, { ...options, preparedCorpus }));
+      signal?.throwIfAborted();
+      const report = buildImpactReport(index, changed, { overlay, verboseSemantic: json, preparedReferences, preparedPprGraph });
+      impact = mode ? buildCompactImpactReport(report) : report;
+      if (key && overlay.cacheable && overlay.vectorToken === preparedCorpus.vectorToken &&
+        state.index.generation === index.generation && state.index.memoryConfigHash === index.memoryConfigHash) {
+        impact = retainImpactReport(state, key, impact, preparedReferences);
+      }
+    }
     return { ok: status.ok, command: 'graph impact', compact: compact || undefined, root, status, metadata, changed: changed[0], changedFiles: changed, related: impact.related, impact };
   } catch (error) {
     signal?.throwIfAborted();

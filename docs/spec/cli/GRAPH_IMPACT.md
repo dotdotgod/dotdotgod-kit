@@ -11,25 +11,20 @@
 - Multi-file impact MUST use an equal-weight multi-seed Personalized PageRank. Changed files remain explicit seed context in `changed` and `changedFiles`, but MUST NOT appear in `related`, per-seed related lists, or grouped related results.
 - Non-seed scores MUST use fixed weighted PPR connection `80` plus memory policy `20`, with candidate-independent internal PPR reference `0.4` exposed in ranking diagnostics.
 - Direct, curated, verification/test, semantic-only, and node-type evidence MUST NOT receive separate score or ordering bonuses; relation weights influence rank only through PPR and direct reasons remain explanation-only.
-- When semantic candidates are enabled, the command MUST prepare a request-local multilingual vector overlay from bounded changed-file profiles and the existing documentation-query cache.
-- Vector edges MUST use built-in relation weight multiplied by cosine similarity, MUST NOT persist changed-file text or vectors, and MUST participate in candidate discovery and PPR without mutating the indexed graph.
-- Model, cache, filesystem, offline, or inference failure MUST degrade to structural-only impact with semantic status `unavailable`; it MUST NOT fail the command solely because vectors are unavailable or fall back to lexical semantic edges.
+- Impact MUST use only usable prepared documentation vectors of the resolved profile. A cold or unusable corpus MUST yield current structural results with semantic status `unavailable`, without document embedding or vector-store writes. Disabled semantics MUST remain disabled.
+- On a miss with usable vectors, impact MUST batch eligible changed-file profiles as query embeddings and use exact cosine matches. Edges use relation weight times cosine and affect discovery and PPR without modifying the index. Profiles, input text and query vectors MUST NOT be persisted. Vector failures degrade to structural-only `unavailable`, never lexical semantic edges; cancellation is not a successful review.
 - The score breakdown MUST expose `connection.ppr`, raw probability/reference, `memory.priority`, memory policy adjustments, and optional strongest direct relation evidence.
 - Structured results MUST preserve legacy `changed` as the first changed path, expose all normalized paths as `changedFiles`, keep `related` as the bounded combined non-seed ranking, and include at most five non-seed related nodes per changed file in `perSeed`.
 - Shared related nodes MAY repeat across `perSeed` lists, while the combined `related` ranking MUST deduplicate nodes.
 - The command MAY include one output mode: `--compact`, `--json`, or `--yml`/`--yaml`.
 - `--yml`/`--yaml` MUST return compact structured agent-facing output with changed files, per-seed top-five results, grouped docs, tests, files, scores, reasons, omitted counts, status metadata, and recommended actions.
-- `dotdotgod graph serve <root>` MUST serve standalone file-level traceability without Obsidian, accept loopback `--host` and optional `--port`, and reject legacy `--changed` arguments with guidance to use `graph impact`.
-- `dotdotgod graph export <root> [--json]` MUST atomically write the same resolved shared traceability relations to `.dotdotgod/traceability.json` without an absolute project root, for the desktop plugin defined in `../OBSIDIAN_PLUGIN.md`.
-- `GET /api/graph` MUST resolve default/project configuration and refresh the index. It MUST omit local-memory and missing file endpoints and include only configured traceability relations.
-- The UI MUST use D3 layout and Canvas rendering, with relation colors, arrows, optional weight-based widths, document-group node colors, compact hover labels, a searchable file list, and path copying.
-- Relationship legend controls MUST hide disabled edges and endpoints with no active relation. Shared endpoints MUST remain. Markdown-only mode MUST keep only `.md` endpoints. Shared Node/browser policy MUST select the highest-weight relation per directed pair with relation-ID tie-breaking.
-- The right rail MUST provide document-only, legend visibility, weighted width, and reload controls. The legacy impact/reroot API, structural explorer payload, and reveal modes MUST NOT be served. Standalone `graph impact` ranking and output MUST remain unchanged.
-- Unsupported graph subcommands such as `graph query` MUST print an unknown graph command error to stderr and exit `2` without creating or refreshing `.dotdotgod/`.
-- When `graph impact` is missing `--changed`, human output MUST print a usage error to stderr and exit `2` without creating or refreshing `.dotdotgod/`.
-- When `graph impact` is missing `--changed --json`, JSON output MUST include `ok: false`, `command: "graph impact"`, `error.code: "MISSING_CHANGED"`, and a usage string, then exit `2`.
-- The same missing argument with `--yml` MUST return structured `ok: false` YML.
-- Incompatible graph impact output modes such as `--compact --json` or `--compact --yml` MUST exit `2` with `OUTPUT_MODE_CONFLICT`.
+- `graph serve <root>` MUST accept loopback `--host` and optional `--port`, reject legacy `--changed` with guidance to use `graph impact`, and serve standalone traceability without Obsidian. `GET /api/graph` MUST resolve config, refresh the index, and return only configured relations without local-memory or missing endpoints.
+- The D3/Canvas UI MUST show relation colors, arrows, optional weighted widths, document-group colors, compact hover labels, a searchable file list, and path copying. The legend hides disabled relations and orphan endpoints, not shared endpoints. Markdown-only mode keeps only `.md` endpoints. Node and browser MUST pick the highest-weight relation per directed pair, breaking ties by relation ID.
+- The right rail MUST provide document-only, legend visibility, weighted width, and reload controls. No legacy impact/reroot API, structural explorer payload, or reveal modes; standalone impact ranking and output are unchanged.
+- `graph export <root> [--json]` MUST atomically write the same resolved relations to `.dotdotgod/traceability.json` without an absolute root for the [desktop plugin](../OBSIDIAN_PLUGIN.md).
+- Unknown graph subcommands (e.g. `graph query`) and missing `--changed` MUST exit `2` without refreshing or creating `.dotdotgod/`. Human diagnostics go to stderr.
+- Missing `--changed` with `--json` MUST return `ok: false`, `command: "graph impact"`, `error.code: "MISSING_CHANGED"`, and usage. With `--yml`, return structured `ok: false` YAML.
+- Conflicting output modes MUST exit `2` with `OUTPUT_MODE_CONFLICT`.
 
 ## Broken Reference Warnings
 
@@ -41,6 +36,10 @@
 - Default/compact output MUST explain exclusions; JSON and YAML MUST expose structured warnings. Broken references alone MUST NOT fail the command or rewrite source documents. Uncertain filesystem access MUST warn without claiming a confirmed broken reference or excluding its evidence.
 - Existing unindexed targets and directories MUST remain valid. Remote URLs MUST NOT be checked; logical commands, dependencies, and package glob declarations MUST NOT be interpreted as missing files.
 - Original references MUST remain source-owned index evidence so target deletion/restoration or heading changes can be reclassified without editing an unchanged referring document. Old caches without this evidence MUST rebuild.
+
+## CLI And MCP Equivalence
+
+For equivalent inputs and live state, MCP `project_impact` MUST match CLI compact candidates, order, explanations, semantic status and warnings. A cache hit MUST use current index status and metadata and follow normal [session clearance](../ADVISORY_IMPACT.md#review-clearance-and-unbound-mcp), not replay it.
 
 ## Traceability
 

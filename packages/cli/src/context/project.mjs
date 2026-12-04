@@ -82,11 +82,11 @@ export async function projectEmbeddingInstall(input = {}) {
   return installProjectEmbedding(root, { confirm: input.confirm, signal: input.signal });
 }
 
-export async function reviewProjectImpact(root, paths, signal) {
+export async function reviewProjectImpact(root, paths, signal, runtimeCache) {
   signal?.throwIfAborted();
   if (paths.some((path) => typeof path === 'string' && path.includes('\u0000'))) throw new DotdotgodServiceError('INVALID_CHANGED_PATH', 'Changed paths must not contain NUL characters.');
   if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new DotdotgodServiceError('ROOT_NOT_FOUND', `Project root not found: ${root}`);
-  const result = await computeGraphImpact(root, paths, { compact: true, signal, cwd: root });
+  const result = await computeGraphImpact(root, paths, { compact: true, signal, cwd: root, runtimeCache });
   signal?.throwIfAborted();
   return { ok: true, summary: formatCompactImpactOutput(result, result.impact).trim() };
 }

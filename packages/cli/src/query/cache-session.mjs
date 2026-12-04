@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isValidNormalizedVectorValues, readVectorCache, profileFingerprint, vectorCachePaths } from './store.mjs';
 import { decodeVector, inspectIndexPath, openReadOnly, openWriter } from '../storage/index-store.mjs';
+import { textFingerprint } from './chunks.mjs';
 import { HNSW_THRESHOLD, HnswIndex, appendGraphDelta, checkpointGraph, discardUncommittedDelta, exactSearch, graphPath, loadGraph, vectorTier, warmGraph } from './hnsw-index.mjs';
 
 export function readPreparedVectorSnapshot(root, identity, chunks, corpora) {
@@ -52,7 +53,8 @@ export function readPreparedVectorSnapshot(root, identity, chunks, corpora) {
         committed.set(row.chunk.fingerprint, row.vector);
       }
     }
-    const matched = chunks.filter((chunk) => committed.has(chunk.fingerprint));
+    const current = typeof chunks === 'function' ? chunks() : chunks;
+    const matched = current.filter((chunk) => committed.has(chunk.fingerprint));
     if (!matched.length) return unavailable('empty');
     const vectors = new Float32Array(matched.length * dimensions);
     matched.forEach((chunk, i) => vectors.set(committed.get(chunk.fingerprint), i * dimensions));
@@ -103,6 +105,42 @@ export function readLegacyVectorState(root, ownedToken) {
     }
     return blocked() ? { reason: 'build-in-progress' } : { state, reason };
   } catch { return { reason: 'corrupt' }; }
+}
+
+// openReadOnly() pins a read transaction; both passes must use that handle.
+export function readImpactDocsVectors(store, profileFp, liveHash, cachedCorpus) {
+  const dbInstance = store.meta('instance');
+  const examined = new Map();
+  const matched = [];
+  for (const row of store.sql(`SELECT c.path,c.id,c.heading,c.fingerprint,f.sha256,v.id AS vectorId,v.dimensions
+    FROM chunks c JOIN files f ON f.path=c.path AND f.kind='doc'
+    JOIN corpus_fingerprints cf ON cf.fingerprint=c.fingerprint AND cf.corpus=c.corpus
+    JOIN vectors v ON v.profile_fp=cf.profile_fp AND v.fingerprint=cf.fingerprint
+    WHERE c.corpus='docs' AND cf.profile_fp=?`).iterate(profileFp)) {
+    if (!examined.has(row.path)) examined.set(row.path, liveHash(row.path));
+    if (examined.get(row.path) === row.sha256) matched.push(row);
+  }
+  const identity = { dbInstance, profileFp, cacheable: Boolean(dbInstance) };
+  if (!matched.length) {
+    const reason = 'no-matching-docs';
+    const digest = textFingerprint(JSON.stringify([profileFp, [...examined].sort()]));
+    return { ...identity, reason, vectorToken: dbInstance ? `not-ready:${reason}:${dbInstance}:${digest}` : undefined };
+  }
+  const entries = matched.map(({ id, fingerprint, vectorId }) => `${id}\0${fingerprint}\0${vectorId}`).sort();
+  const vectorToken = dbInstance ? textFingerprint(`${dbInstance}\0${profileFp}\0${entries.join('\0')}`) : undefined;
+  if (vectorToken && cachedCorpus?.vectorToken === vectorToken) return { ...identity, vectorToken, corpus: cachedCorpus };
+  const dimensions = matched[0].dimensions;
+  if (!Number.isSafeInteger(dimensions) || dimensions < 1) throw new Error('Invalid stored vector dimensions.');
+  const get = store.sql('SELECT vec_f32 FROM vectors WHERE id=?');
+  const chunks = [];
+  const vectors = new Float32Array(matched.length * dimensions);
+  for (const { id, path, heading, vectorId, dimensions: rowDimensions } of matched) {
+    const vector = decodeVector(get.get(vectorId));
+    if (rowDimensions !== dimensions || vector.length !== dimensions || !isValidNormalizedVectorValues(vector, dimensions)) throw new Error('Invalid stored document vector.');
+    vectors.set(vector, chunks.length * dimensions);
+    chunks.push({ id, path, heading });
+  }
+  return { ...identity, vectorToken, corpus: { vectorToken, chunks, vectors, manifest: { dimensions } } };
 }
 
 export function sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit) {

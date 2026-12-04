@@ -19,6 +19,8 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 
 ### Local Investigations
 
+- `report/2026-12-03/impact-performance-and-cache/README.md` — implementation, benchmark and verification reports.
+
 - `report/2026-11-30/plan-mode-no-unnecessary-prompts/README.md` — UX review and handoff.
 
 - `report/2026-11-29/pi-commandless-execution/README.md` — planning findings, Q1 A implementation and installed-host verification.
@@ -41,6 +43,8 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 - `report/benchmark-recovery/`: benchmark progress snapshot and local session recovery utility; not executed during cleanup.
 
 ### Completed plans
+
+- `plan/impact-performance-and-cache/README.md` — completed CLI and MCP impact lookup optimizations, prepared-only vectors and bounded report caching.
 
 - `plan/pi-plan-mode-execution-verification-loop/`: upgraded Pi Plan Mode with `## Verification` and `## Re-plan If` contracts, canonical single-snapshot review with Execute drift rechecks, branch-scoped `executionEvidence` ledger (observed bash/MCP receipts and `Q2=A` edit debt), 11-step `agent_before_settle` gate with bounded auto-continuation (max 3/run), `[REPLAN]` / 2-consecutive-failure escalation, persist-first non-aborted `agent_settled` completion, 3-channel non-UI delivery, `Q1=A` legacy recovery, and 4 opt-in debug metrics (`344/344` Pi tests and 7 automated live Pi `1.6.1` scenarios passed; human TUI Esc/tree checks noted).
 

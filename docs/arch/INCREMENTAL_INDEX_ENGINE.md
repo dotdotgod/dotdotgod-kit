@@ -4,7 +4,8 @@
 
 The derived project-local `.dotdotgod/index.sqlite` uses Node's `DatabaseSync`,
 WAL journal mode and schema version 1. No new runtime dependency is required.
-The structural graph manifest and the advisory impact store remain separate.
+The [structural graph](validation/CACHE_AND_INDEX.md) remains JSON-backed; the
+advisory impact store is also separate.
 
 - `files` records path, source hash, stat tuple, extraction status, and imports.
   `symbols`, `chunks` and `chunks_fts` are replaced with their file in one
@@ -91,6 +92,16 @@ Tier 1 debounces for 200 ms, drains up to 20 files per tick and yields between
 files. Changed files update outlines, FTS, directory digests and obsolete vector
 membership. Prepared queries can read committed work without the build lock.
 
+Tier 1 also owns background structural refresh. Startup catch-up and watch
+observations mark structural work independently of the SQLite queue on
+structural-path, policy, or directory changes. A structural-only edit (for
+example, an eligible local plan doc) schedules refresh at quiescence even with
+an empty queue and adds no SQLite files or vectors. Publication runs outside
+SQLite write transactions under the common graph lock. Lock contention defers
+rather than drops structural work; lease loss, root switch and shutdown revoke
+publication. Foreground lookup still verifies freshness when the worker is off,
+behind or misses an event.
+
 Tier 2 debounces for 1,500 ms and only runs with a configured embedding profile
 and `indexing.backgroundEmbeddings` enabled. It publishes up to 16 vectors per
 batch, docs before code, with cooperative yields and the same SQLite/HNSW
@@ -100,3 +111,14 @@ hidden or secret-like paths, and current exclusions are not sent. Transient
 rate-limit, network and timeout failures back off; fatal authentication or
 runtime errors stop background embeddings without installing dependencies.
 Tier 1 continues when Tier 2 is disabled or stops.
+
+## Impact Reads Prepared Vectors
+
+Impact uses committed docs vectors for the resolved embedding profile, not code
+vectors or pending membership. It checks current eligibility and source SHA-256
+against the verified structural file set, or safely hashes eligible unindexed
+docs. Stale docs do not enter the overlay while the worker catches up. Corpus
+metadata and vectors come from the same read-only snapshot, closed before any
+query inference. Impact never builds or repairs the retrieval store and does not
+broaden Tier 2. A compatible legacy snapshot can supply live-matched vectors
+when SQLite is absent, but cannot supply reusable impact corpus/report state.

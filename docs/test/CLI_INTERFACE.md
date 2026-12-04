@@ -13,8 +13,23 @@ Verify baseline `dotdotgod` command discovery, version reporting, init/config/ma
 - `--version`, `-v`, and `version` print the package version to stdout with exit `0`.
 - Unknown commands, removed graph subcommands such as `graph query`, and invalid options print diagnostics to stderr and exit `2`.
 - `graph impact` requires `--changed <path>` and does not create `.dotdotgod/` when the argument is missing.
-- JSON missing-argument output uses `ok: false` with `error.code: "MISSING_CHANGED"`, including when `--compact` is present.
+- Structured missing-argument output uses `ok: false` and `MISSING_CHANGED`; conflicting modes use `OUTPUT_MODE_CONFLICT`. Too many distinct changed paths fail before index refresh.
 - Compact graph impact output remains opt-in and smaller than raw JSON.
+
+## Impact And Index Fixtures
+
+Use disposable roots and deterministic local embeddings; never race writers
+against a shared cache. From the repository root:
+
+```bash
+node --test packages/cli/test/{index-cache-fastpath,index-atomic-publish,index-worker-structural}.test.mjs
+node --test packages/cli/test/context/{mcp,impact-state}.test.mjs
+```
+
+- Freshness fixtures compare hashes and the rebuilt graph with live bytes and count shard parses. On an edited fixture, `status` and `validate --check-index` must detect stale bytes even with matching stat hints. Compare paths and bytes under `.dotdotgod/` before and after: no writes or new sidecars.
+- Publication fixtures interleave separate writers/readers, kill a staging writer, prune generations and reject bad shard paths. Inspect the manifest: all six shards must belong to the same committed generation. A structural-only watcher edit must publish with an empty retrieval queue, without adding SQLite rows; lease revocation or shutdown must prevent publication.
+- For CLI/MCP parity, use equivalent independent project states and the same ordered seeds. Compare CLI `graph impact --compact` output with the stdio MCP `project_impact` compact summary, normalizing only fixture roots/transport framing. Check candidates, order, explanations, scores, warnings, omissions and semantic status, not the CLI JSON envelope or session fields. Check the first post-edit call reports refreshed and a safe repeated hit reports fresh, not refreshed.
+- For clearance on a warmed report cache, exercise two session IDs at one root. Inspect `impact.sqlite` to confirm a hit clears only the caller's unchanged revisions; interleave a re-edit to prove compare-and-swap protects it. Abort on hits and misses, switch roots, and check an unbound call does not open the advisory store. Assert cache and work counters, not just identical summaries.
 
 ## Smoke Commands
 

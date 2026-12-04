@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import { test } from 'node:test';
 import { buildIndex, writeIndex, readIndex } from '../src/index/cache.mjs';
 import { CACHE_VERSION } from '../src/primitives.mjs';
 import { buildImpactReport, buildCompactImpactReport } from '../src/impact/report.mjs';
+import { prepareImpactReferences } from '../src/impact/references.mjs';
 import { startImpactGraphServer } from '../src/graph-view/server.mjs';
 
 const bin = fileURLToPath(new URL('../bin/dotdotgod.mjs', import.meta.url));
@@ -140,6 +142,153 @@ test('uncertain filesystem access is not classified as a missing target', (t) =>
   assert.equal(impact.warnings.total, 1);
   assert.equal(impact.warnings.items[0].reason, 'REFERENCE_UNAVAILABLE');
   assert.ok(hasTarget(impact, 'loop'));
+});
+
+function instrumentAnchorIO(t, path) {
+  const { statSync, readFileSync, accessSync } = fs;
+  const reads = [];
+  const accesses = [];
+  const state = { reads, accesses, denied: false, coarse: false };
+  const deny = () => { throw Object.assign(new Error('fixture access denied'), { code: 'EACCES' }); };
+  fs.statSync = (file, options) => {
+    const stat = statSync(file, options);
+    if (file === path && options?.bigint) {
+      for (const key of ['mtimeNs', 'ctimeNs']) {
+        stat[key] = state.coarse ? stat[key] / 1_000_000n * 1_000_000n : stat[key] / 1_000_000n * 1_000_000n + 1n;
+      }
+    }
+    return stat;
+  };
+  fs.readFileSync = (file, ...args) => {
+    reads.push(file);
+    if (file === path && state.denied) deny();
+    return readFileSync(file, ...args);
+  };
+  fs.accessSync = (file, mode) => {
+    accesses.push([file, mode]);
+    if (file === path && state.denied) deny();
+    return accessSync(file, mode);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    Object.assign(fs, { statSync, readFileSync, accessSync });
+    syncBuiltinESMExports();
+  });
+  return state;
+}
+
+function externalAnchorFixture(t) {
+  const root = fs.realpathSync(fixture(t, '# Root\n'));
+  const targetPath = 'docs/TARGET.md';
+  const target = join(root, targetPath);
+  const seed = 'docs/README.md';
+  const ref = (targetPath, anchor = '') => ({ href: anchor ? `${targetPath}#${anchor}` : targetPath, targetPath, anchor, relation: 'links_to' });
+  const graph = { nodes: [
+    { id: `file:${seed}`, path: seed, references: [ref(targetPath, 'present'), ref(targetPath, 'repeat'), ref('docs/plain.md'), { ...ref('docs/plain.md'), href: 'docs/plain.md#' }, ref('docs/gone.md')] },
+    { id: 'file:unreachable.md', path: 'unreachable.md' },
+  ], edges: [] };
+  writeFileSync(join(root, 'docs/plain.md'), '# No reads required\n');
+  const index = { graph, files: [{ path: seed }] };
+  return { root, seed, target, targetPath, index };
+}
+
+test('only unique Markdown anchor targets are read, and external dependency sets exclude indexed files', (t) => {
+  const { root, seed, target, targetPath, index } = externalAnchorFixture(t);
+  const io = instrumentAnchorIO(t, target);
+  const prepared = prepareImpactReferences(index, root, [seed]);
+  assert.deepEqual(io.reads, [target]);
+  assert.deepEqual([...prepared.externalAnchorTargets.keys()], [targetPath]);
+  assert.deepEqual([...prepared.externalExistenceTargets.keys()], ['unreachable.md', 'docs/plain.md', 'docs/gone.md']);
+  assert.deepEqual(prepared.externalExistenceTargets.get('docs/gone.md'), { status: 'missing' });
+  const plain = prepared.externalExistenceTargets.get('docs/plain.md');
+  assert.equal(plain.status, 'exists');
+  for (const field of ['size', 'mtimeNs', 'ctimeNs', 'ino']) assert.equal(typeof plain[field], 'bigint');
+  assert.deepEqual(prepared.mutations, { missing: 2, deletedSeeds: 0, brokenAnchors: 0, externalAddedNodes: 2 });
+  assert.ok(!prepared.index.graph.nodes.some((node) => node.path === 'unreachable.md'));
+  const indexedAnchor = prepareImpactReferences({ ...index, files: [...index.files, { path: targetPath }] }, root, [seed]);
+  assert.equal(indexedAnchor.externalAnchorTargets.size, 0);
+  const impact = buildImpactReport(index, seed, { root, preparedReferences: prepared });
+  assert.deepEqual(impact.structuralGraph, prepared.index.graph);
+  assert.ok(!Object.keys(impact).includes('structuralGraph'));
+  for (const field of ['externalAnchorTargets', 'externalExistenceTargets', 'hasUnavailableReference', 'mutations']) assert.ok(!(field in impact));
+});
+
+test('anchor cache validates access before reuse, evicts on denial, and recovers via live read', (t) => {
+  const { root, seed, target, targetPath, index } = externalAnchorFixture(t);
+  const io = instrumentAnchorIO(t, target);
+  const anchorCache = new Map();
+  const prepare = () => prepareImpactReferences(index, root, [seed], { anchorCache });
+  const first = prepare();
+  assert.ok(first.externalAnchorTargets.get(targetPath).cacheable);
+  assert.deepEqual(prepare(), first);
+  assert.deepEqual(io.reads, [target]);
+  assert.deepEqual(io.accesses, [[target, fs.constants.R_OK]]);
+  io.denied = true;
+  const denied = prepare();
+  assert.equal(denied.hasUnavailableReference, true);
+  assert.equal(denied.externalAnchorTargets.get(targetPath).cacheable, false);
+  assert.equal(anchorCache.size, 0);
+  assert.deepEqual(io.reads, [target, target]);
+  assert.equal(denied.warnings.items.filter(({ reason }) => reason === 'REFERENCE_UNAVAILABLE').length, 2);
+  assert.deepEqual(denied.index.graph, first.index.graph);
+  io.denied = false;
+  assert.deepEqual(prepare(), first);
+  assert.deepEqual(io.reads, [target, target, target]);
+  writeFileSync(target, '# Renamed\n');
+  const edited = prepare();
+  assert.equal(edited.mutations.brokenAnchors, 2);
+  assert.deepEqual(edited, prepareImpactReferences(index, root, [seed]));
+});
+
+test('backdated coarse-stat edits and symlinks bypass anchor reuse', (t) => {
+  const { root, seed, target, targetPath, index } = externalAnchorFixture(t);
+  const io = instrumentAnchorIO(t, target);
+  const anchorCache = new Map();
+  const prepare = () => prepareImpactReferences(index, root, [seed], { anchorCache });
+  prepare();
+  assert.equal(anchorCache.size, 1);
+  io.coarse = true;
+  const original = '# Present\n\n## Repeat\n\n## Repeat\n';
+  const before = fs.statSync(target);
+  writeFileSync(target, original.replace('Present', 'Renamed'));
+  fs.utimesSync(target, before.atime, before.mtime);
+  assert.equal(fs.statSync(target).size, before.size);
+  const edited = prepare();
+  assert.equal(edited.mutations.brokenAnchors, 1);
+  assert.equal(edited.externalAnchorTargets.get(targetPath).cacheable, false);
+  assert.equal(anchorCache.size, 0);
+  io.coarse = false;
+  const real = join(root, 'actual.md');
+  writeFileSync(real, original);
+  rmSync(target);
+  symlinkSync(real, target);
+  const symlinked = prepare();
+  assert.equal(symlinked.externalAnchorTargets.get(targetPath).cacheable, false);
+  assert.equal(symlinked.mutations.brokenAnchors, 0);
+  assert.equal(anchorCache.size, 0);
+  assert.deepEqual(io.reads, [target, target, target]);
+});
+
+test('the anchor cache evicts the least recently used path at 512 entries', (t) => {
+  const { root, seed, target, index } = externalAnchorFixture(t);
+  const io = instrumentAnchorIO(t, target);
+  const anchorCache = new Map();
+  const prepare = () => prepareImpactReferences(index, root, [seed], { anchorCache });
+  prepare();
+  const entry = anchorCache.get(target);
+  anchorCache.clear();
+  const keys = Array.from({ length: 512 }, (_, i) => join(root, `${i}.md`));
+  for (const path of keys) anchorCache.set(path, entry);
+  prepare();
+  assert.equal(anchorCache.size, 512);
+  assert.ok(!anchorCache.has(keys[0]));
+  assert.equal(anchorCache.keys().next().value, keys[1]);
+  assert.ok(anchorCache.has(target));
+  anchorCache.delete(keys[1]);
+  anchorCache.set(keys[1], entry);
+  prepare();
+  assert.equal([...anchorCache.keys()].at(-1), target);
+  assert.deepEqual(io.reads, [target, target]);
 });
 
 test('CLI all output modes expose warnings without warning-only failure or source repair', (t) => {

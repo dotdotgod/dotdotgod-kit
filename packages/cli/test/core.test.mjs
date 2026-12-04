@@ -13,6 +13,7 @@ import {
   buildImpactReport,
   buildChangedFileProfile,
   buildVectorImpactOverlay,
+  buildVectorIndex,
   buildMemoryAreas,
   buildDocumentationMap,
   formatDocumentationTree,
@@ -1190,6 +1191,8 @@ describe('local documentation vector query', () => {
         return vector;
       });
     };
+    await buildVectorIndex(root, { embed: fakeEmbed });
+    calls = 0;
     const overlay = await buildVectorImpactOverlay(root, index, ['./packages/app/search.mjs'], { embed: fakeEmbed });
     assert.equal(overlay.status, 'available');
     assert(overlay.edges.some((edge) => edge.source === 'file:packages/app/search.mjs' && edge.target === 'file:docs/spec/SEARCH.md' && edge.relation === 'vector_similarity'));
@@ -1205,7 +1208,7 @@ describe('local documentation vector query', () => {
     const boundedEvidence = itemById(boundedReport, 'file:docs/spec/SEARCH.md').vectorEvidence;
     assert.equal(boundedEvidence.heading.length, 160);
     assert.equal(boundedEvidence.chunkId.length, 200);
-    assert(calls >= 2);
+    assert.equal(calls, 1);
 
     mkdirSync(join(root, 'dist/private'), { recursive: true });
     writeFileSync(join(root, 'dist/private/secret.mjs'), 'do not embed');

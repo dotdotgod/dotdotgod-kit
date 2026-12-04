@@ -6,8 +6,8 @@ import { requiredGitignoreEntries } from '../config/gitignore.mjs';
 import { extractAnchors, extractFirstHeading, extractLinks, isKebabCase, isNumberedSeriesFilename, isUpperSnakeMarkdown, suggestFilenameFromHeading } from '../docs/markdown.mjs';
 import { extractDotdotgodTraceabilityBlocks, stripTraceabilityLinksRegion, syncTraceabilityLinksInContent, traceabilityExample, validateTraceabilityBlock, validateTraceabilityLinksRegion, validateTraceabilityPlacement } from '../docs/traceability.mjs';
 import { DEFAULT_VALIDATION_POLICY, cloneValidationPolicy, isMarkdownSizeExcluded, matchPathPattern, readMemoryConfig, requiresTraceability, resolveMemoryArea } from '../memory/config.mjs';
-import { cacheFile, collectIndexFiles, fingerprint } from '../index/files.mjs';
-import { readIndex } from '../index/cache.mjs';
+import { cacheFile } from '../index/files.mjs';
+import { verifyIndex } from '../index/cache.mjs';
 import { sharedLocalReferences } from './references.mjs';
 import { outlineStatus, outlinePath } from '../symbols/store.mjs';
 import { indexPath } from '../storage/index-store.mjs';
@@ -180,21 +180,21 @@ export function runValidate(argv) {
     catch (error) { outlines = { ok: false, reason: `inspection-unavailable: ${error instanceof Error ? error.message : String(error)}`, paths: [] }; }
     if (!outlines.ok) addError(existsSync(indexPath(root)) ? indexPath(root) : outlinePath(root), 'OUTLINE_INDEX_STALE', `Outline index: ${outlines.reason}${outlines.paths.length ? ` (${outlines.paths.join(', ')})` : ''}`, null, 'run `dotdotgod index <root>` to refresh outlines and graph metadata; validation does not parse, embed or repair.');
     for (const path of outlines.unsupported ?? []) addWarning(join(root, path), 'OUTLINE_LANGUAGE_UNSUPPORTED', 'Source language is not supported by the current outline extraction matrix.');
-    const index = readIndex(root);
-    if (!index) addError(cacheFile(root), 'INDEX_MISSING', 'Expected .dotdotgod index cache.', null, 'run `dotdotgod index <root>` to build the graph index.');
-    else {
-      const schemaVersion = index.schemaVersion ?? index.version ?? null;
-      if (schemaVersion !== CACHE_VERSION) addError(cacheFile(root), 'INDEX_SCHEMA_MISMATCH', `Index schema is ${String(schemaVersion)}; expected ${CACHE_VERSION}.`, null, 'run `dotdotgod index <root>` to rebuild the cache with the current schema.');
-      const indexed = new Map((index.files ?? []).map((file) => [file.path, file.sha256]));
-      const indexableMarkdownPaths = new Set(collectIndexFiles(root, memoryConfig).map((file) => rel(root, file)).filter((path) => path.endsWith('.md')));
-      for (const file of markdownFiles) {
-        const path = rel(root, file);
-        if (!indexableMarkdownPaths.has(path)) continue;
-        const indexedHash = indexed.get(path);
-        const currentHash = fingerprint(file);
-        if (!indexedHash) addError(file, 'INDEX_MISSING_FILE', 'Markdown file is not present in the current graph index.', null, 'run `dotdotgod index <root>` to refresh the graph index.');
-        else if (indexedHash !== currentHash) addError(file, 'INDEX_STALE', 'Markdown fingerprint differs from the current graph index.', null, 'run `dotdotgod index <root>` to refresh the graph index.');
+    try {
+      const { status, changed, removed, indexedPaths } = verifyIndex(root, memoryConfig);
+      const fix = 'run `dotdotgod index <root>` to refresh the graph index.';
+      if (status.status === 'missing') addError(cacheFile(root), 'INDEX_MISSING', 'Expected .dotdotgod index cache.', null, 'run `dotdotgod index <root>` to build the graph index.');
+      else {
+        if (!status.schemaOk) addError(cacheFile(root), 'INDEX_SCHEMA_MISMATCH', `Index schema is ${String(status.schemaVersion)}; expected ${CACHE_VERSION}.`, null, 'run `dotdotgod index <root>` to rebuild the cache with the current schema.');
+        if (status.reason === 'config-changed' || status.reason === 'outline-changed') addError(cacheFile(root), 'INDEX_STALE', `Graph index: ${status.reason}.`, null, fix);
+        for (const path of changed) {
+          if (!indexedPaths.has(path)) addError(join(root, path), 'INDEX_MISSING_FILE', 'File is not present in the current graph index.', null, fix);
+          else addError(join(root, path), 'INDEX_STALE', 'File fingerprint differs from the current graph index.', null, fix);
+        }
+        for (const path of removed) addError(join(root, path), 'INDEX_STALE', 'File is no longer eligible for the graph index.', null, fix);
       }
+    } catch (error) {
+      addError(cacheFile(root), 'INDEX_UNAVAILABLE', `Cannot verify the graph index: ${error.message}`);
     }
   }
   if (options.includeLocalMemory) {

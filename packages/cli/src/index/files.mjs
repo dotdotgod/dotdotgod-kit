@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { basename, extname, join } from 'node:path';
+import { basename, extname, isAbsolute, join, relative } from 'node:path';
 import { CACHE_DIR, MANIFEST_FILE, rel } from '../primitives.mjs';
-import { defaultMemoryConfig, readMemoryConfig, resolveMemoryArea } from '../memory/config.mjs';
+import { defaultMemoryConfig, isSecretLikePathPattern, readMemoryConfig, resolveMemoryArea } from '../memory/config.mjs';
 
 const INDEX_TEXT_EXTENSIONS = new Set([
   '.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc', '.org',
@@ -48,9 +48,11 @@ export function shouldIndexPath(path, config = defaultMemoryConfig()) {
 }
 
 function gitIndexCandidates(root) {
-  const result = spawnSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
-  if (result.status !== 0) return null;
-  return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0 && /not a git repository/i.test(result.stderr)) return null;
+  if (result.status !== 0) throw new Error(`Cannot discover index files: ${result.stderr.trim()}`);
+  return result.stdout.split('\0').filter(Boolean);
 }
 
 function walkIndexCandidates(root, config = readMemoryConfig(root)) {
@@ -72,16 +74,16 @@ function walkIndexCandidates(root, config = readMemoryConfig(root)) {
 function addConfiguredLocalMemoryCandidates(root, candidates, config, limit = 5000) {
   let added = 0;
   const addPath = (path) => {
-    if (added >= limit || !existsSync(path)) return;
-    let stat;
-    try { stat = statSync(path); } catch { return; }
+    if (added >= limit) return;
     const pathRel = rel(root, path);
-    if (stat.isFile()) {
+    const entry = inspectPath(root, pathRel);
+    if (!entry) return;
+    if (entry.stat.isFile() || entry.stat.isSymbolicLink()) {
       candidates.add(pathRel);
       added += 1;
       return;
     }
-    if (!stat.isDirectory() || isExcludedIndexDir(pathRel)) return;
+    if (!entry.stat.isDirectory() || isExcludedIndexDir(pathRel)) return;
     for (const entry of readdirSync(path, { withFileTypes: true })) {
       if (added >= limit) return;
       addPath(join(path, entry.name));
@@ -98,10 +100,95 @@ function addConfiguredLocalMemoryCandidates(root, candidates, config, limit = 50
   }
 }
 
-export function collectIndexFiles(root, config = readMemoryConfig(root)) {
-  const candidates = new Set(gitIndexCandidates(root) ?? walkIndexCandidates(root, config));
-  addConfiguredLocalMemoryCandidates(root, candidates, config);
-  return [...candidates].filter((path) => shouldIndexPath(path, config)).map((path) => join(root, path)).filter(existsSync).sort();
+export const missingPath = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR';
+export const safeReadFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const safeSegments = (path) => !/[\\\\\0]/.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..');
+const sourceChanged = (path) => new Error(`Source changed during structural indexing: ${path}`);
+
+// Stop at the first symlink (including ancestors); never stat through it blindly.
+function inspectPath(root, path) {
+  if (!safeSegments(path)) return null;
+  const parts = path.split('/');
+  let abs = root;
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      abs = join(abs, parts[i]);
+      const stat = lstatSync(abs, { bigint: true });
+      if (stat.isSymbolicLink() || i === parts.length - 1) return { abs, stat };
+      if (!stat.isDirectory()) return null;
+    }
+  } catch (error) {
+    if (!missingPath(error)) throw error;
+  }
+  return null;
+}
+
+function indexSource(root, path, config) {
+  const entry = inspectPath(root, path);
+  if (entry?.stat.isFile()) return entry;
+  if (!entry?.stat.isSymbolicLink()) return null;
+  let target;
+  try { target = relative(root, realpathSync(join(root, path))); }
+  catch (error) { if (missingPath(error) || error.code === 'ELOOP') return null; throw error; }
+  if (!safeSegments(target) || isAbsolute(target) || !shouldIndexPath(target, config) || isSecretLikePathPattern(target)) return null;
+  const resolved = inspectPath(root, target);
+  return resolved?.stat.isFile() ? { ...resolved, symlink: true } : null;
+}
+
+export function collectIndexFiles(root, config = readMemoryConfig(root), { candidatesOnly = false } = {}) {
+  const canonicalRoot = realpathSync(root);
+  const candidates = new Set(gitIndexCandidates(canonicalRoot) ?? walkIndexCandidates(canonicalRoot, config));
+  addConfiguredLocalMemoryCandidates(canonicalRoot, candidates, config);
+  return [...candidates].filter((path) => safeSegments(path) && shouldIndexPath(path, config))
+    .sort().filter((path) => candidatesOnly || indexSource(canonicalRoot, path, config)).map((path) => join(root, path));
+}
+
+function statFields(stat) {
+  return { size: Number(stat.size), mtimeNs: String(stat.mtimeNs), ctimeNs: String(stat.ctimeNs), ino: String(stat.ino), mtimeMs: Math.round(Number(stat.mtimeNs) / 1e6) };
+}
+
+function sameStat(a, b) {
+  return a && b && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
+}
+
+export function verifyIndexSource(root, path, config, previous, { mode, force, keepContent }) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const source = indexSource(root, path, config);
+    if (!source) {
+      if (attempt) throw sourceChanged(path);
+      return null;
+    }
+    const fields = statFields(source.stat);
+    const highRes = source.stat.mtimeNs % 1_000_000n !== 0n || source.stat.ctimeNs % 1_000_000n !== 0n;
+    if (mode === 'fast' && !force && !source.symlink && highRes && previous?.sha256 && sameStat(fields, previous)) {
+      accessSync(source.abs, constants.R_OK);
+      return { file: { path, sha256: previous.sha256, ...fields }, source };
+    }
+    try {
+      const fd = openSync(source.abs, safeReadFlags);
+      try {
+        const before = fstatSync(fd, { bigint: true });
+        const opened = indexSource(root, path, config);
+        if (!before.isFile() || before.dev !== source.stat.dev || !sameStat(before, source.stat) || opened?.abs !== source.abs || !sameStat(opened.stat, before)) continue;
+        const bytes = readFileSync(fd);
+        const after = fstatSync(fd, { bigint: true });
+        const live = indexSource(root, path, config);
+        if (live?.abs !== source.abs || !sameStat(before, after) || !sameStat(after, live.stat)) continue;
+        return { file: { path, sha256: createHash('sha256').update(bytes).digest('hex'), ...fields }, source,
+          content: keepContent ? bytes.toString('utf8') : undefined };
+      } finally { closeSync(fd); }
+    } catch (error) {
+      if (!missingPath(error) && error.code !== 'ELOOP') throw error;
+    }
+  }
+  throw sourceChanged(path);
+}
+
+export function assertIndexSource(root, path, config, source) {
+  const live = indexSource(root, path, config);
+  if (!source && !live) return;
+  if (!source || live?.abs !== source.abs || !sameStat(live.stat, source.stat)) throw sourceChanged(path);
+  accessSync(live.abs, constants.R_OK);
 }
 
 export function fingerprint(file) {

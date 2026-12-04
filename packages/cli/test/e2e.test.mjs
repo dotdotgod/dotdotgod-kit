@@ -689,8 +689,8 @@ describe('dotdotgod CLI e2e', () => {
     assert(index.nodes > 0);
     assert(index.edges > 0);
     assert(existsSync(join(root, '.dotdotgod/manifest.json')));
-    assert(existsSync(join(root, '.dotdotgod/graph/nodes/docs.json')));
-    assert(existsSync(join(root, '.dotdotgod/graph/edges/docs-links.json')));
+    assert(existsSync(join(root, index.shards.nodes.docs)));
+    assert(existsSync(join(root, index.shards.edges['docs-links'])));
     assert.equal(index.schemaVersion, CACHE_VERSION);
     assert.equal(typeof index.incremental.elapsedMs, 'number');
     assert(index.indexSizeBytes > 0);

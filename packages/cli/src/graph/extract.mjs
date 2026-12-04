@@ -6,9 +6,8 @@ import { defaultMemoryConfig } from '../memory/config.mjs';
 import { addEdge, addNode } from './store.mjs';
 import { addMemoryAreaMembership, addPackageResource, addReferenceEvidence, addTraceabilityGraph, fileNodeMetadata, headingId, isReadmeIndexPath } from './metadata.mjs';
 
-function extractMarkdownGraph(root, file, graph, config = defaultMemoryConfig()) {
+function extractMarkdownGraph(root, file, graph, config, content) {
   const path = rel(root, file);
-  const content = readFileSync(file, 'utf8');
   const fileId = `file:${path}`;
   const headingRe = /^(#{1,6})\s+(.+)$/gm;
   let match;
@@ -35,11 +34,11 @@ function extractMarkdownGraph(root, file, graph, config = defaultMemoryConfig())
   addTraceabilityGraph(root, fileId, content, graph, config);
 }
 
-function extractPackageGraph(root, file, graph) {
+function extractPackageGraph(root, file, graph, content) {
   const path = rel(root, file);
   const fileId = `file:${path}`;
   let pkg;
-  try { pkg = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+  try { pkg = JSON.parse(content); } catch { return; }
   if (pkg.name) {
     const pkgId = `package:${pkg.name}`;
     addNode(graph, pkgId, 'package', { name: pkg.name, path });
@@ -69,15 +68,18 @@ function extractPackageGraph(root, file, graph) {
   }
 }
 
-export function buildGraph(root, files, config = defaultMemoryConfig()) {
+export function buildGraph(root, files, config = defaultMemoryConfig(), contentByPath) {
   const graph = { nodes: [], edges: [] };
   for (const file of files) {
     const path = rel(root, file);
     const fileId = `file:${path}`;
     addNode(graph, fileId, 'file', fileNodeMetadata(path, file, config));
     addMemoryAreaMembership(graph, fileId, path, config);
-    if (path.endsWith('.md')) extractMarkdownGraph(root, file, graph, config);
-    else if (basename(file) === 'package.json') extractPackageGraph(root, file, graph);
+    if (!path.endsWith('.md') && basename(file) !== 'package.json') continue;
+    const content = contentByPath ? contentByPath.get(path) : readFileSync(file, 'utf8');
+    if (typeof content !== 'string') throw new Error(`Missing verified extraction input: ${path}`);
+    if (path.endsWith('.md')) extractMarkdownGraph(root, file, graph, config, content);
+    else extractPackageGraph(root, file, graph, content);
   }
   return graph;
 }
