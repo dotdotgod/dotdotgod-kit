@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { DotdotgodServiceError } from './map.mjs';
 import { readPreparedVectorSnapshot, sqliteVectorSnapshot, vectorCacheSession } from '../query/cache-session.mjs';
 import { usage } from '../cli/usage.mjs';
@@ -15,6 +16,43 @@ import { projectCorpus, keywordCandidates, fuseCandidates, attachRelationships, 
 const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
 const EMBED_BATCH_SIZE = 16;
+
+export class QueryVectorCache {
+  #entries = new Map();
+  #generation = 0;
+
+  constructor({ maxEntries = 64, ttlMs = 5 * 60 * 1000 } = {}) {
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+  }
+
+  static normalizeQuery(query) {
+    return query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  get generation() { return this.#generation; }
+
+  get(key, dimensions) {
+    const entry = this.#entries.get(key);
+    if (!entry) return;
+    this.#entries.delete(key);
+    if (entry.expiresAt <= Date.now() || entry.dimensions !== dimensions) return;
+    this.#entries.set(key, entry);
+    return entry.vector;
+  }
+
+  set(key, vector, generation) {
+    if (generation !== this.#generation) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, { vector, dimensions: vector.length, expiresAt: Date.now() + this.ttlMs });
+    if (this.#entries.size > this.maxEntries) this.#entries.delete(this.#entries.keys().next().value);
+  }
+
+  clear() {
+    this.#generation += 1;
+    this.#entries.clear();
+  }
+}
 
 export function parseQueryOptions(argv) {
   const options = { root: '.', query: '', limit: DEFAULT_LIMIT, json: false, scope: 'all', search: 'hybrid' };
@@ -177,7 +215,13 @@ export async function queryDocumentation(root, query, options = {}) {
 }
 
 export async function queryProject(root, query, options = {}) {
-  return withEmbeddingOperation(options, (operation) => queryWithEmbedding(root, query, operation));
+  if (options.indexPolicy !== 'prepared-only') return withEmbeddingOperation(options, (operation) => queryWithEmbedding(root, query, operation));
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  return withEmbeddingOperation({ ...options, signal }, async (operation) => {
+    try { return await queryWithEmbedding(root, query, operation); }
+    catch (error) { controller.abort(error); throw error; }
+  });
 }
 
 async function queryWithEmbedding(root, query, options) {
@@ -197,7 +241,7 @@ async function queryWithEmbedding(root, query, options) {
       try { selection = resolveProfile(); } catch (error) { configurationError = error; }
     }
     const stageOutlines = selection?.profile?.provider === 'local' && !options.embed;
-    const corpus = await projectCorpus(root, scope, options.readOnly, { preparedOnly, stageOutlines });
+    const corpus = await projectCorpus(root, scope, options.readOnly, { preparedOnly, stageOutlines, config: options.config });
     signal?.throwIfAborted();
     const response = { ok: true, command: 'query', root, query, scope, search, limit };
     if (corpus.missingDocumentationRoot) {
@@ -216,6 +260,19 @@ async function queryWithEmbedding(root, query, options) {
     if (!writable) store = openReadOnly(root);
     let allowed = store && indexPathFilter(root, store, corpus.allowPath, options.readOnly);
     let vector = []; let index; let vectorError; let refreshed = false; let publishedOutlines = false;
+    let keyword;
+    let readingKeyword = false;
+    const readKeyword = () => {
+      const docsIndexed = !options.readOnly && store?.meta('docs_root') === corpus.config.documentation.root;
+      const indexed = !store ? [] : corpora.filter((kind) => kind !== 'docs' || docsIndexed);
+      const fallback = corpora.filter((kind) => !indexed.includes(kind));
+      const candidates = indexed.length ? ftsCandidates(store, query, indexed, limit, allowed) : [];
+      if (fallback.length) candidates.push(...keywordCandidates(query, corpus.chunks(store, fallback)));
+      return candidates;
+    };
+    const rank = (queryVector) => index.rank ? index.rank(queryVector)
+      : index.chunks.map((chunk, position) => ({ ...chunk, vectorScore: cosineScore(queryVector, index.vectors, position * index.manifest.dimensions, index.manifest.dimensions) }))
+        .sort((a, b) => b.vectorScore - a.vectorScore || a.id.localeCompare(b.id));
     if (search !== 'keyword') {
       try {
         if (configurationError) throw configurationError;
@@ -225,11 +282,40 @@ async function queryWithEmbedding(root, query, options) {
           if (search === 'vector') throw new Error('Embedding is not configured. Set embedding in project or global configuration to use vector search.');
         } else if (preparedOnly) {
           const identity = embeddingProfileIdentity(profile);
-          const prepared = store ? sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit)
+          const prepared = store ? sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit, { lazyGraph: true })
             : corpus.indexExists ? { ready: false, reason: 'unusable' } : readPreparedVectorSnapshot(root, identity, corpus.chunks(), corpora);
           if (!prepared.ready) throw new Error(`Prepared snapshot not ready (${prepared.reason}).`);
-          const embedding = await awaitEmbedding(signal, () => resolveEmbedder(root, embeddingOptions));
-          index = { ...prepared, embedding };
+          const { dimensions } = prepared.manifest;
+          const cache = options.queryVectorCache;
+          const cacheKey = cache && `${profileFingerprint(identity)}\0${QueryVectorCache.normalizeQuery(query)}`;
+          const generation = cache?.generation;
+          const cached = cache?.get(cacheKey, dimensions);
+          const embedPromise = cached ? null : (async () => {
+            const embedding = await awaitEmbedding(signal, () => resolveEmbedder(root, embeddingOptions));
+            index = { ...prepared, embedding };
+            if (prepared.rank || prepared.chunks.length) {
+              const [queryVector] = await awaitEmbedding(signal, () => embedding.embed([query], 'query'));
+              assertVector(queryVector, dimensions, 'Query vector');
+              return cache ? Float32Array.from(queryVector) : queryVector;
+            }
+          })();
+          if (embedPromise) {
+            void embedPromise.catch(() => {});
+            await yieldTurn();
+          } else index = { ...prepared, embedding: { profile, source } };
+          signal?.throwIfAborted();
+          prepared.prepareGraph?.();
+          if (search !== 'vector') {
+            readingKeyword = true;
+            keyword = readKeyword();
+            readingKeyword = false;
+          }
+          const queryVector = cached ?? await embedPromise;
+          signal?.throwIfAborted();
+          if (queryVector) {
+            vector = rank(queryVector);
+            if (!cached && vector.length) cache?.set(cacheKey, queryVector, generation);
+          }
         } else {
           const cached = openReadOnly(root);
           let chunks;
@@ -245,16 +331,15 @@ async function queryWithEmbedding(root, query, options) {
             if (prepared.ready) index.rank = prepared.rank;
           }
         }
-        if (index?.rank || index?.chunks.length) {
+        if (!preparedOnly && (index?.rank || index?.chunks.length)) {
           const [queryVector] = await awaitEmbedding(signal, () => index.embedding.embed([query], 'query'));
           signal?.throwIfAborted();
           assertVector(queryVector, index.manifest.dimensions, 'Query vector');
-          vector = index.rank ? index.rank(queryVector) : index.chunks.map((chunk, position) => ({ ...chunk, vectorScore: cosineScore(queryVector, index.vectors, position * index.manifest.dimensions, index.manifest.dimensions) }))
-            .sort((a, b) => b.vectorScore - a.vectorScore || a.id.localeCompare(b.id));
+          vector = rank(queryVector);
         }
       } catch (error) {
         signal?.throwIfAborted();
-        if (search === 'vector') throw error;
+        if (search === 'vector' || readingKeyword) throw error;
         vectorError = error instanceof Error ? error.message : String(error);
       }
     }
@@ -267,14 +352,7 @@ async function queryWithEmbedding(root, query, options) {
         allowed = store && indexPathFilter(root, store, corpus.allowPath);
       }
     }
-    let keyword = [];
-    if (search !== 'vector') {
-      const docsIndexed = !options.readOnly && store?.meta('docs_root') === corpus.config.documentation.root;
-      const indexed = !store ? [] : corpora.filter((kind) => kind !== 'docs' || docsIndexed);
-      const fallback = corpora.filter((kind) => !indexed.includes(kind));
-      if (indexed.length) keyword = ftsCandidates(store, query, indexed, limit, allowed);
-      if (fallback.length) keyword.push(...keywordCandidates(query, corpus.chunks(store, fallback)));
-    }
+    keyword ??= search === 'vector' ? [] : readKeyword();
     signal?.throwIfAborted();
     const results = attachRelationships(fuseCandidates(keyword, vector, limit), corpus.legacy, scope === 'docs' ? null : store, allowed).map(({ passage, ...result }) => result);
     let summary = null;

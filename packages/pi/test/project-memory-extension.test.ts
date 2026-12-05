@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { buildLoadPrompt, collectSnapshot } from "../extensions/load-project/utils.ts";
 import projectMemory from "../extensions/project-memory/index.ts";
 import { PROJECT_MEMORY_EXPLICIT_LOAD_MARKER, PROJECT_MEMORY_LOAD_TOOL } from "../extensions/project-memory/context.ts";
 
@@ -132,6 +134,32 @@ test("default manual gives no hint but the unloaded tool stays active and works"
 	await f.emit("session_tree");
 	assert.equal(await f.prompt("Continue"), undefined);
 	assert.equal(f.active(), false);
+});
+
+test("project_memory_load preserves the full-snapshot prompt without walking docs", async t => {
+	const f = fixture(t);
+	mkdirSync(join(f.cwd, "docs/spec"));
+	writeFileSync(join(f.cwd, "docs/spec/LOCAL.md"), "# Local file not in the MCP tree");
+	const snapshot = collectSnapshot(f.cwd);
+	const documentationTree = ["docs/", "  - README.md", "  - MCP.md"];
+	const query = { results: [{ path: "docs/MCP.md", heading: "Architecture", text: "Shared guidance" }] };
+	f.ctx.executeTool.mock.mockImplementationOnce(async () => ({
+		isError: false, result: { content: [], details: { ok: true, documentationTree, query } },
+	}));
+	await f.emit("session_start");
+	const expected = buildLoadPrompt(f.cwd, "system architecture", snapshot, { ok: true, data: query }, {
+		mode: "compact", documentationMap: { ok: true, data: {
+			ok: true, root: f.cwd, documentationRoot: "docs", depth: 3, exclude: snapshot.exclude!, paths: [], tree: documentationTree.join("\n"),
+		} },
+	});
+	const reads = t.mock.method(fs, "readdirSync");
+	syncBuiltinESMExports();
+	t.after(() => { reads.mock.restore(); syncBuiltinESMExports(); });
+	const loaded = await f.tool.execute("fixture-call", { focus: "  system   architecture " }, undefined, undefined, f.ctx);
+	assert.deepEqual(loaded.content, [{ type: "text", text: expected }]);
+	assert.equal(loaded.details.output, expected);
+	assert.equal(loaded.structuredContent.output, expected);
+	assert.equal(reads.mock.callCount(), 0);
 });
 
 test("opt-in advisory gives a hidden, non-forcing hint", async t => {

@@ -107,7 +107,7 @@ export function* discoverDocumentation(root, documentationRoot, exclude, { maxDe
   yield* walk(documentationRoot, 1);
 }
 
-export function buildDocumentationMap(projectRoot = '.', { depth = 5 } = {}) {
+export function buildDocumentationMap(projectRoot = '.', { depth = 5, config } = {}) {
   const root = resolve(projectRoot);
   if (!existsSync(root)) return { ok: false, error: { code: 'ROOT_NOT_FOUND', message: `Project root not found: ${root}` } };
   try {
@@ -115,7 +115,7 @@ export function buildDocumentationMap(projectRoot = '.', { depth = 5 } = {}) {
   } catch {
     return { ok: false, error: { code: 'ROOT_NOT_FOUND', message: `Project root not found: ${root}` } };
   }
-  const config = readMemoryConfig(root);
+  config ??= readMemoryConfig(root);
   const documentationRoot = config.documentation?.root ?? 'docs';
   const exclude = [...(config.load?.documentationSummary?.exclude ?? [])].sort();
   const paths = [...discoverDocumentation(root, documentationRoot, exclude)].sort();
@@ -130,10 +130,10 @@ export function buildDocumentationMap(projectRoot = '.', { depth = 5 } = {}) {
   };
 }
 
-export function buildDecisionDocsMap(projectRoot = '.') {
+export function buildDecisionDocsMap(projectRoot = '.', { config } = {}) {
   const root = resolve(projectRoot);
   const unavailable = (message) => ({ ok: false, error: { code: 'MAP_UNAVAILABLE', message } });
-  const config = readMemoryConfig(root);
+  config ??= readMemoryConfig(root);
   if (config.errors?.length) return unavailable('Project configuration is invalid.');
   const documentationRoot = config.documentation.root;
   let realRoot;

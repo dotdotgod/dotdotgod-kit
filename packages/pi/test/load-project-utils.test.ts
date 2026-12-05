@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -43,19 +44,51 @@ console.log(JSON.stringify({ ok: true, root: process.argv[3], documentationRoot:
 });
 
 describe("load-project discovery", () => {
-	it("collects all shared Markdown and excludes local memory by default", () => {
+	it("collects all shared Markdown and READMEs in one walk by default", (t) => {
 		const root = fixture();
+		t.after(() => rmSync(root, { recursive: true, force: true }));
 		write(root, "AGENTS.md");
 		write(root, "docs/README.md");
 		write(root, "docs/spec/README.md");
 		write(root, "docs/spec/domain/DETAILS.md");
+		write(root, "docs/spec/domain/ReadMe.MD");
+		write(root, "docs/spec/domain/README.md.bak");
 		write(root, "docs/plan/task/README.md");
 		write(root, "docs/archive/README.md");
+		const reads = t.mock.method(fs, "readdirSync");
+		syncBuiltinESMExports();
+		t.after(() => { reads.mock.restore(); syncBuiltinESMExports(); });
 		const snapshot = collectSnapshot(root);
 		assert.ok(snapshot.present.includes("AGENTS.md"));
 		assert.deepEqual(snapshot.exclude, ["docs/plan", "docs/archive"]);
-		assert.deepEqual(snapshot.directories.map((directory) => directory.path), ["docs/spec"]);
-		assert.deepEqual(snapshot.directories[0]?.markdownFiles, ["docs/spec/README.md", "docs/spec/domain/DETAILS.md"]);
+		assert.deepEqual(snapshot.directories, [{
+			path: "docs/spec", exists: true,
+			markdownFiles: ["docs/spec/README.md", "docs/spec/domain/DETAILS.md", "docs/spec/domain/ReadMe.MD"],
+			readmeFiles: ["docs/spec/README.md", "docs/spec/domain/ReadMe.MD"],
+		}]);
+		assert.deepEqual(reads.mock.calls.map(({ arguments: [path] }) => path), ["docs", "docs/spec", "docs/spec/domain"].map(path => join(root, path)));
+	});
+
+	it("checks each marker once without reading directories when opted out", (t) => {
+		const root = fixture();
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		write(root, "dotdotgod.config.json", JSON.stringify({
+			documentation: { root: "memory" }, load: { documentationSummary: { exclude: ["memory/private"] } },
+		}));
+		write(root, "AGENTS.md");
+		write(root, "memory/README.md");
+		write(root, "memory/spec/README.md");
+		const reads = t.mock.method(fs, "readdirSync");
+		const checks = t.mock.method(fs, "existsSync");
+		syncBuiltinESMExports();
+		t.after(() => { reads.mock.restore(); checks.mock.restore(); syncBuiltinESMExports(); });
+		const present = ["AGENTS.md", "memory/README.md", "memory/spec/README.md"];
+		const missing = ["CLAUDE.md", "CODEX.md", "README.md", "memory/test/README.md", "memory/arch/README.md", "memory/plan/README.md", "memory/archive/README.md"];
+		assert.deepEqual(collectSnapshot(root, { includeDirectories: false }), {
+			present, missing, directories: [], exclude: ["memory/private"], documentationRoot: "memory",
+		});
+		assert.equal(reads.mock.callCount(), 0);
+		assert.deepEqual(checks.mock.calls.map(({ arguments: [path] }) => path).sort(), [...present, ...missing].map(path => join(root, path)).sort());
 	});
 
 	it("honors configured documentation exclusions", () => {

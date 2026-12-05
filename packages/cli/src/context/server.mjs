@@ -11,6 +11,8 @@ import { fetchAndIndex, indexFile } from './content.mjs';
 import { runDoctor } from './doctor.mjs';
 import { loadProject, projectEmbeddingStatus, projectInitialize, reviewProjectImpact } from './project.mjs';
 import { installProjectEmbedding } from '../commands/embedding.mjs';
+import { QueryVectorCache } from '../commands/query.mjs';
+import { closeLocalInferencePool } from '../query/embedder.mjs';
 import { resolveSessionId, resolveWithinRoot, validateSessionId } from '../primitives.mjs';
 import { IngestionJobRunner } from './jobs.mjs';
 import { startBackgroundIndexer } from './index-worker.mjs';
@@ -40,6 +42,7 @@ let sessionBound = false;
 let sessionId;
 const sessions = new AsyncLocalStorage();
 const impactCache = new ImpactRuntimeCache();
+const queryVectorCache = new QueryVectorCache();
 const currentSession = () => sessions.getStore()?.id ?? sessionId;
 const currentBound = () => sessions.getStore()?.bound ?? sessionBound;
 let contextStore;
@@ -83,6 +86,7 @@ async function syncRootsFromClient(version) {
   contextStore?.close();
   contextStore = undefined;
   impactCache.clear();
+  queryVectorCache.clear();
   root = nextRoot;
   return true;
 }
@@ -193,7 +197,7 @@ register('project_load', 'Load a bounded documentation map and optional semantic
   root: z.string().optional(), focus: z.string().max(500).optional(), limit: z.number().int().min(1).max(30).optional(), maxDepth: z.number().int().min(1).max(5).optional(),
 }, async (input, extra) => {
   const args = projectInput(input);
-  const result = await loadProject({ ...args, signal: extra.signal });
+  const result = await loadProject({ ...args, signal: extra.signal, queryVectorCache, poolLocal: true });
   if (currentBound() && result.ok === true && isInitializedProject(args.root)) {
     try { new ImpactState(args.root, currentSession()).markLoaded(); }
     catch { /* Advisory tracking must not turn a successful load into a tool error. */ }
@@ -233,7 +237,8 @@ export async function startServer() {
     stdioReady = false;
     ++rootSyncVersion;
     impactCache.clear();
-    closing = Promise.all([stopIndexer(), jobRunner?.close()]).finally(() => {
+    queryVectorCache.clear();
+    closing = Promise.all([stopIndexer(), jobRunner?.close(), closeLocalInferencePool()]).finally(() => {
       contextStore?.close();
       process.off('SIGINT', shutdown);
       process.off('SIGTERM', shutdown);

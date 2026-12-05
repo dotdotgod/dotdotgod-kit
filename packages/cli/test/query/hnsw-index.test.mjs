@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, appendFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, appendFileSync, readFileSync, symlinkSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -56,6 +56,74 @@ test('binary snapshots, generations, interrupted deltas and compaction', (t) => 
   assert.equal(vectorTier(4, 4), 'hnsw');
   assert.deepEqual(exactSearch(query, [inserted, { id: 4000, vector: unit(4000) }], 1).map(({ id }) => id), [3000]);
 });
+
+test('warm graph applies only the committed WAL tail, in place and per SQLite instance', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hnsw-tail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'index.bin');
+  const wal = join(dir, 'index.wal');
+  const graph = new HnswIndex(2);
+  graph.insert(1, Float32Array.of(1, 0));
+  graph.generation = 1;
+  checkpointGraph(path, graph);
+  const row = (id) => ({ id, vector: Float32Array.of(1, 0) });
+  const bytes = appendGraphDelta(path, 2, 2, [row(2)], []);
+  const cached = warmGraph(path, 2, 'instance-a');
+  assert.deepEqual([cached.baseGeneration, cached.walInserted, cached.deltaBytes], [1, 1, bytes]);
+  assert.notEqual(warmGraph(path, 2, 'instance-b'), cached);
+
+  appendGraphDelta(path, 3, 2, [], [1]);
+  const end = appendGraphDelta(path, 4, 2, [row(3)], []);
+  appendFileSync(wal, Buffer.from([5, 0]));
+  const expected = loadGraph(path, 4);
+  const load = t.mock.method(HnswIndex, 'load');
+  assert.equal(warmGraph(path, 4, 'instance-a'), cached);
+  assert.equal(load.mock.callCount(), 0);
+  assert.deepEqual([cached.generation, cached.baseGeneration, cached.walInserted, cached.deltaBytes], [4, 1, 2, end]);
+  assert.deepEqual(cached.links, expected.links);
+  assert.deepEqual(cached.search(row(1).vector, 3).map(({ id }) => id), [2, 3]);
+});
+
+for (const invalid of ['missing', 'shorter', 'truncated', 'gap', 'duplicate-id', 'duplicate-generation', 'symlink', 'checkpoint']) {
+  test(`warm graph rejects a ${invalid} WAL tail or base replacement without mutating the cache`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hnsw-tail-invalid-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'index.bin');
+    const wal = join(dir, 'index.wal');
+    const graph = new HnswIndex(2);
+    const vector = Float32Array.of(1, 0);
+    graph.insert(1, vector);
+    graph.generation = 1;
+    checkpointGraph(path, graph);
+    const end = appendGraphDelta(path, 2, 2, [{ id: 2, vector }], []);
+    const cached = warmGraph(path, 2);
+    appendGraphDelta(path, 3, 2, [{ id: 3, vector }], [1]);
+    if (invalid === 'missing') rmSync(wal);
+    if (invalid === 'shorter') truncateSync(wal, end - 1);
+    if (invalid === 'truncated') appendFileSync(wal, Buffer.from([4, 0]));
+    if (invalid === 'gap') appendGraphDelta(path, 5, 2, [], []);
+    if (invalid === 'duplicate-id') appendGraphDelta(path, 4, 2, [{ id: 3, vector }], []);
+    if (invalid === 'duplicate-generation') appendGraphDelta(path, 3, 2, [], []);
+    if (invalid === 'symlink') {
+      const target = join(dir, 'target.wal');
+      appendGraphDelta(path, 4, 2, [], []);
+      appendFileSync(target, readFileSync(wal));
+      rmSync(wal);
+      symlinkSync(target, wal);
+    }
+    if (invalid === 'checkpoint') {
+      const replacement = loadGraph(path, 3);
+      replacement.generation = 4;
+      checkpointGraph(path, replacement);
+    }
+    const loaded = warmGraph(path, 4);
+    if (invalid === 'checkpoint') {
+      assert.equal(loaded?.baseGeneration, 4);
+      assert.notEqual(loaded, cached);
+    } else assert.equal(loaded, null);
+    assert.deepEqual([cached.generation, cached.walInserted, cached.deltaBytes, cached.size, cached.tombstoneCount], [2, 1, end, 2, 0]);
+  });
+}
 
 for (const size of [10_000, 50_000]) test(`offline nearest-neighbor recall at ${size} × 384`, { timeout: 300_000 }, async (t) => {
   const dimensions = 384;

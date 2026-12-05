@@ -14,9 +14,9 @@ export class DotdotgodServiceError extends Error {
   }
 }
 
-export function buildDocumentationMap(root, { depth, signal } = {}) {
+export function buildDocumentationMap(root, { depth, signal, config } = {}) {
   signal?.throwIfAborted();
-  const result = readDocumentationMap(root, { depth });
+  const result = readDocumentationMap(root, { depth, config });
   if (!result.ok) throw new DotdotgodServiceError(result.error.code, result.error.message);
   return result;
 }

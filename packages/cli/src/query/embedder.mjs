@@ -23,57 +23,142 @@ async function localEmbedder(profile) {
   return async (texts) => (await model(texts, { pooling: 'mean', normalize: true })).tolist().map(normalize);
 }
 
-function startLocalInference(profile, options) {
-  const { signal } = options;
-  signal?.throwIfAborted();
-  const runtime = resolveTransformersModule(options);
+const helperExited = () => new Error('Local embedding inference helper exited unexpectedly.');
+
+function startLocalInference(profile, options, runtime, onFailure) {
   const entry = fileURLToPath(new URL('./local-inference.mjs', import.meta.url));
   const child = spawn(process.execPath, [entry, runtime, profile.model], { cwd: options.cwd, shell: false, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const stop = () => { if (!child.killed && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); };
   let pending = Promise.withResolvers();
   let dead = false;
+  let failure;
   const ready = pending.promise;
-  const failed = () => {
+  const failed = (error = helperExited()) => {
+    if (dead) return;
     dead = true;
-    pending?.reject(signal?.aborted ? signal.reason : new Error('Local embedding inference helper exited unexpectedly.'));
+    failure = error;
+    pending?.reject(error);
+    pending = null;
+    onFailure?.(error);
   };
   child.on('message', (message) => {
     if (!pending) return;
-    if (message?.type === 'error' && typeof message.message === 'string') pending.reject(new Error(message.message));
+    if (message?.type === 'error' && typeof message.message === 'string') failed(new Error(message.message));
     else if (message?.type === 'ready') pending.resolve();
     else if (message?.type === 'result' && Array.isArray(message.rows)) pending.resolve(message.rows);
-    else pending.reject(new Error('Local embedding inference helper returned an invalid response.'));
+    else failed(new Error('Local embedding inference helper returned an invalid response.'));
     pending = null;
   });
-  child.on('error', failed);
+  child.on('error', () => failed());
+  child.on('exit', () => failed());
   const closed = new Promise((resolve) => child.once('close', () => {
-    signal?.removeEventListener('abort', stop);
     failed();
     resolve();
   }));
-  signal?.addEventListener('abort', stop, { once: true });
   return {
-    async open() {
+    async open(signal) {
       await ready;
+      signal?.throwIfAborted();
+      if (dead) throw failure;
       return async (texts) => {
         signal?.throwIfAborted();
-        if (dead) throw new Error('Local embedding inference helper exited unexpectedly.');
+        if (dead) throw failure;
         pending = Promise.withResolvers();
         const { promise } = pending;
         child.send(texts, (error) => { if (error) failed(); });
         return (await promise).map(normalize);
       };
     },
-    async close() { stop(); await closed; },
+    async close(error) { failed(error); stop(); await closed; },
   };
 }
 
-// One lazy child per project query or impact; reuse the pipeline for every batch.
+class LocalInferencePool {
+  #workers = new Map();
+  #closing = new Set();
+
+  acquire(profile, options, runtime) {
+    const { signal, localIdleMs = 180_000 } = options;
+    const key = `${runtime}\0${profile.model}`;
+    let entry = this.#workers.get(key);
+    if (!entry) {
+      const worker = startLocalInference(profile, options, runtime, (error) => entry.stop(error));
+      entry = {
+        worker, waiting: new Set(), active: null, timer: undefined,
+        stop: (error) => {
+          if (this.#workers.get(key) !== entry) return;
+          this.#workers.delete(key);
+          clearTimeout(entry.timer);
+          for (const waiter of entry.waiting) waiter.reject(error);
+          entry.waiting.clear();
+          const closing = worker.close(error);
+          this.#closing.add(closing);
+          void closing.then(() => this.#closing.delete(closing));
+        },
+      };
+      this.#workers.set(key, entry);
+    }
+    clearTimeout(entry.timer);
+    const waiter = Promise.withResolvers();
+    const abort = () => {
+      if (entry.active === waiter) entry.stop(signal.reason);
+      else if (entry.waiting.delete(waiter)) waiter.reject(signal.reason);
+    };
+    if (entry.active) entry.waiting.add(waiter);
+    else {
+      entry.active = waiter;
+      waiter.resolve();
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+    return {
+      open: () => entry.active === waiter ? entry.worker.open(signal) : waiter.promise.then(() => entry.worker.open(signal)),
+      close: () => {
+        signal?.removeEventListener('abort', abort);
+        if (this.#workers.get(key) !== entry || entry.active !== waiter) return;
+        const next = entry.waiting.values().next().value;
+        entry.active = next;
+        if (next) {
+          entry.waiting.delete(next);
+          next.resolve();
+        } else {
+          entry.timer = setTimeout(() => entry.stop(helperExited()), localIdleMs).unref();
+        }
+      },
+    };
+  }
+
+  async close() {
+    for (const entry of this.#workers.values()) entry.stop(helperExited());
+    await Promise.all(this.#closing);
+  }
+}
+
+const localInferencePool = new LocalInferencePool();
+export const closeLocalInferencePool = () => localInferencePool.close();
+
+function localInferenceLease(profile, options) {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const runtime = resolveTransformersModule(options);
+  if (options.poolLocal) return localInferencePool.acquire(profile, options, runtime);
+  const worker = startLocalInference(profile, options, runtime);
+  const abort = () => { void worker.close(signal.reason); };
+  signal?.addEventListener('abort', abort, { once: true });
+  return {
+    open: () => worker.open(signal),
+    close: () => {
+      signal?.removeEventListener('abort', abort);
+      return worker.close();
+    },
+  };
+}
+
+// Lease one helper for all batches of each operation; MCP can retain it between calls.
 export async function withEmbeddingOperation(options, run) {
   let local;
   try {
     return await run({ ...options, openLocal: (profile) => {
-      local ??= startLocalInference(profile, options);
+      local ??= localInferenceLease(profile, options);
       return local.open();
     } });
   } finally { await local?.close(); }

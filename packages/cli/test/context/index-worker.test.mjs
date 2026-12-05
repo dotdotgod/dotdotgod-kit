@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,7 +15,8 @@ import { ImpactState } from '../../src/context/impact-state.mjs';
 import { projectLoad } from '../../src/context/project.mjs';
 import { getStatus } from '../../src/index/cache.mjs';
 import { embeddingProfileIdentity } from '../../src/query/embedding-config.mjs';
-import { HNSW_THRESHOLD } from '../../src/query/hnsw-index.mjs';
+import { HNSW_THRESHOLD, HNSW_WAL_MAX_BYTES, HNSW_WAL_MAX_GENERATIONS, HnswIndex, appendGraphDelta,
+  checkpointGraph, graphPath, loadGraph } from '../../src/query/hnsw-index.mjs';
 import { profileFingerprint } from '../../src/query/store.mjs';
 import { incrementalIndexStatus, indexPath, openReadOnly, openWriter, workerLease } from '../../src/storage/index-store.mjs';
 
@@ -188,6 +189,55 @@ test('watch create/edit/delete drives FTS and docs-first bounded vectors with sh
   assert.equal(worker.tier1Timer.hasRef(), false);
   assert.equal(compactStatus(root).workerLease, null);
 });
+
+for (const threshold of ['bytes', 'generations']) {
+  test(`idle worker checkpoints a legacy WAL over the ${threshold} threshold without publishing a generation`, async (t) => {
+    const f = fixtures(t);
+    const root = f.root({ data: { embedding, indexing: { backgroundEmbeddings: false } } });
+    const path = graphPath(root, profile);
+    const wal = path.replace(/\.bin$/, '.wal');
+    const base = new HnswIndex(2);
+    base.insert(1, Float32Array.of(1, 0));
+    base.generation = 1;
+    checkpointGraph(path, base);
+    const committed = threshold === 'generations' ? 1 + HNSW_WAL_MAX_GENERATIONS : 2;
+    for (let gen = 2; gen <= committed; gen += 1) appendGraphDelta(path, gen, 2, [], gen === 2 ? [1] : []);
+    if (threshold === 'bytes') appendFileSync(wal, Buffer.alloc(HNSW_WAL_MAX_BYTES - 16));
+    const genKey = `hnsw_generation:${profile}`;
+    const writer = openWriter(root);
+    t.after(() => writer.close());
+    writer.setMeta(genKey, String(committed));
+    writer.sql('INSERT INTO hnsw_nodes VALUES (?,?,?,1)').run(profile, 1, 'deleted');
+    writer.sql('INSERT INTO dirty_queue VALUES (?,?,?)').run('docs/pending.md', 'hook', Date.now() + 60_000);
+    const worker = f.worker(root, { watch: watched().watch });
+    await until(() => !worker.scan && !worker.tier1Pending, 'catch-up with deferred dirty row');
+    assert.ok(existsSync(wal), 'even deferred queue entries prevent idle checkpointing');
+    writer.sql('DELETE FROM dirty_queue').run();
+
+    // Simulate a foreground publish after the worker loads its candidate and before it locks.
+    const load = HnswIndex.load;
+    let raced = false;
+    t.mock.method(HnswIndex, 'load', (file) => {
+      const graph = load(file);
+      if (!raced && file === path) {
+        raced = true;
+        writer.setMeta(genKey, String(committed - 1));
+      }
+      return graph;
+    });
+    worker.maybeCheckpointStaleHnsw(worker.token, worker.config());
+    assert.equal(raced, true);
+    assert.ok(existsSync(wal), 'the generation recheck prevents stale publication');
+    assert.equal(worker.graph, undefined);
+    writer.setMeta(genKey, String(committed));
+
+    await until(() => !existsSync(wal), 'idle WAL checkpoint');
+    assert.equal(worker.graph?.baseGeneration, committed);
+    assert.equal(read(root, (store) => store.meta(genKey)), String(committed));
+    assert.equal(loadGraph(path, committed).tombstoneCount, 1);
+    assert.equal(compactStatus(root).hnswTombstones, 1);
+  });
+}
 
 test('single lease elects only one worker, promotes standby after close and recovers dead PID immediately', async (t) => {
   const f = fixtures(t);

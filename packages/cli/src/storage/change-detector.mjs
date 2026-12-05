@@ -29,11 +29,27 @@ export function pathEligibility(root, config, scope) {
     if (!ruleCache.has(directory)) {
       const path = `${directory ? `${directory}/` : ''}.gitignore`;
       const stat = containedStat(root, path);
-      const source = stat ? readFileSync(join(root, path), { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }) : '';
-      if (stat && !sameStat(stat, containedStat(root, path))) throw new Error('Ignore policy changed during indexing.');
-      ruleCache.set(directory, ignore().add(source));
+      if (!stat) ruleCache.set(directory, null);
+      else {
+        const source = readFileSync(join(root, path), { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK });
+        if (!sameStat(stat, containedStat(root, path))) throw new Error('Ignore policy changed during indexing.');
+        ruleCache.set(directory, ignore().add(source));
+      }
     }
     return ruleCache.get(directory);
+  }
+  const ignoredDirectories = new Map([['', false]]);
+  function dirIgnored(directory) {
+    if (!ignoredDirectories.has(directory)) {
+      const parts = directory.split('/');
+      let ignored = dirIgnored(parts.slice(0, -1).join('/'));
+      for (let depth = 0; !ignored && depth < parts.length; depth += 1) {
+        const rule = rules(parts.slice(0, depth).join('/'));
+        if (rule) ignored = rule.ignores(`${parts.slice(depth).join('/')}/`);
+      }
+      ignoredDirectories.set(directory, ignored);
+    }
+    return ignoredDirectories.get(directory);
   }
   return (path, corpus) => {
     const parts = path.split('/');
@@ -42,12 +58,11 @@ export function pathEligibility(root, config, scope) {
     if (corpus === 'code' && (!SOURCE_EXTENSIONS.has(extname(path)) || !shouldIndexPath(path, config))) return false;
     const exclude = scope === 'outline' ? [] : config.load.documentationSummary.exclude;
     if (exclude.some((pattern) => matchPathPattern(path, pattern) || path.startsWith(`${pattern}/`))) return false;
+    if (dirIgnored(parts.slice(0, -1).join('/'))) return false;
     let ignored = false;
     for (let depth = 0; depth < parts.length; depth += 1) {
       const rule = rules(parts.slice(0, depth).join('/'));
-      for (let end = depth + 1; end < parts.length; end += 1) {
-        if (rule.ignores(`${parts.slice(depth, end).join('/')}/`)) return false;
-      }
+      if (!rule) continue;
       const result = rule.test(parts.slice(depth).join('/') + (corpus === 'directory' ? '/' : ''));
       if (result.ignored) ignored = true;
       else if (result.unignored) ignored = false;

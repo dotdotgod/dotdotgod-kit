@@ -64,8 +64,8 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 				}
 				if (loaded.isError) return loaded;
 				if (payload?.ok !== true || !Array.isArray(payload.documentationTree)) throw new Error("Project memory load failed.");
-				// Keep Pi's compact narrative/UI; only service execution moves to MCP.
-				const snapshot = collectSnapshot(ctx.cwd);
+				// MCP already supplied the documentation tree; only local markers and settings are needed.
+				const snapshot = collectSnapshot(ctx.cwd, { includeDirectories: false });
 				const documentationMap = { ok: true as const, command: "MCP project_load", data: {
 					ok: true as const, root: ctx.cwd, documentationRoot: payload.documentationRoot ?? snapshot.documentationRoot ?? "docs",
 					depth: focus ? 3 : 5, exclude: snapshot.exclude ?? [], paths: [], tree: payload.documentationTree.join("\n"),

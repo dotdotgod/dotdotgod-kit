@@ -5,7 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { isValidNormalizedVectorValues, readVectorCache, profileFingerprint, vectorCachePaths } from './store.mjs';
 import { decodeVector, inspectIndexPath, openReadOnly, openWriter } from '../storage/index-store.mjs';
 import { textFingerprint } from './chunks.mjs';
-import { HNSW_THRESHOLD, HnswIndex, appendGraphDelta, checkpointGraph, discardUncommittedDelta, exactSearch, graphPath, loadGraph, vectorTier, warmGraph } from './hnsw-index.mjs';
+import { HNSW_THRESHOLD, HnswIndex, appendGraphDelta, checkpointGraph, discardUncommittedDelta, exactSearch,
+  graphPath, loadGraph, readGraphGeneration, shouldCheckpointWal, vectorTier, warmGraph } from './hnsw-index.mjs';
 
 export function readPreparedVectorSnapshot(root, identity, chunks, corpora) {
   const cache = join(root, '.dotdotgod');
@@ -143,7 +144,7 @@ export function readImpactDocsVectors(store, profileFp, liveHash, cachedCorpus) 
   return { ...identity, vectorToken, corpus: { vectorToken, chunks, vectors, manifest: { dimensions } } };
 }
 
-export function sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit) {
+export function sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit, { lazyGraph = false } = {}) {
   const profile = profileFingerprint(identity);
   const args = [profile, corpora[0], corpora[1] ?? corpora[0]];
   const from = `FROM chunks c JOIN corpus_fingerprints f ON f.fingerprint=c.fingerprint AND f.corpus=c.corpus
@@ -160,30 +161,59 @@ export function sqliteVectorSnapshot(root, store, identity, corpora, allowed, li
   }
   const budget = Math.max(limit * 4, 120);
   const generation = Number(store.meta(`hnsw_generation:${profile}`) ?? 0);
+  const instance = store.meta('instance');
   let graph;
-  if (generation && vectorTier(count) === 'hnsw') {
-    try { graph = warmGraph(graphPath(root, profile), generation, store.meta('instance')); } catch { /* Derived index unavailable; use committed SQLite vectors. */ }
-  }
-  return { ready: true, manifest: { dimensions: first.dimensions }, rank(query) {
-    const cmp = (rows) => rows.map(({ chunk, score }) => ({ ...chunk, vectorScore: Math.max(-1, Math.min(1, score)) }));
-    const get = store.sql(`${view} ${from} AND v.id=?`);
-    if (graph?.dimensions === first.dimensions) {
-      const candidates = new Map();
-      const ranked = graph.search(query, budget, Math.max(64, limit * 4, budget * 3), (id) => {
-        const row = get.get(...args, id);
-        if (!row || !allowed(row.path, row.corpus)) return false;
-        candidates.set(id, JSON.parse(row.meta_json));
-        return true;
-      });
+  let prepared = false;
+  const prepareGraph = () => {
+    if (prepared) return;
+    prepared = true;
+    if (generation > 0 && vectorTier(count) === 'hnsw') {
+      try { graph = warmGraph(graphPath(root, profile), generation, instance, count); }
+      catch { /* Derived index unavailable; use committed SQLite vectors. */ }
+    }
+  };
+  if (!lazyGraph) prepareGraph();
+  return { ready: true, manifest: { dimensions: first.dimensions }, prepareGraph, rank(query) {
+    prepareGraph();
+    const materialize = (picks) => picks.map(({ row, score }) => ({
+      ...JSON.parse(row.meta_json), vectorScore: Math.max(-1, Math.min(1, score)),
+    }));
+    function fetchRowsByIds(ids) {
+      const rows = new Map();
+      const distinct = [...new Set(ids)];
+      for (let i = 0; i < distinct.length; i += 500) {
+        const batch = distinct.slice(i, i + 500);
+        // Keep vectors first so SQLite probes candidate rowids rather than scanning the corpus.
+        const statement = store.sql(`SELECT v.id,c.id AS chunk_id,c.kind,c.path,c.corpus,c.meta_json
+          FROM vectors v NOT INDEXED CROSS JOIN corpus_fingerprints f ON f.profile_fp=v.profile_fp AND f.fingerprint=v.fingerprint
+          CROSS JOIN chunks c INDEXED BY chunks_fp ON c.fingerprint=f.fingerprint AND c.corpus=f.corpus
+          WHERE f.profile_fp=? AND f.corpus IN (?,?) AND v.id IN (${batch.map(() => '?').join(',')})
+          ORDER BY v.id,f.corpus,c.rowid`);
+        for (const row of statement.iterate(...args, ...batch)) {
+          if (!rows.has(row.id) && allowed(row.path, row.corpus)) rows.set(row.id, row);
+        }
+      }
+      return rows;
+    }
+    // Another snapshot may have advanced this shared graph beyond our SQLite read transaction.
+    if (graph?.generation === generation && graph.dimensions === first.dimensions) {
+      const efSearch = Math.max(64, limit * 4, budget * 3);
+      const raw = graph.search(query, efSearch, efSearch);
+      const candidates = fetchRowsByIds(raw.map(({ id }) => id));
       const unique = new Set();
-      const picks = ranked.flatMap(({ id, score }) => {
-        const chunk = candidates.get(id);
-        const key = chunk.kind === 'symbol' ? chunk.id : chunk.path;
-        if (unique.has(key)) return [];
+      const picks = [];
+      let accepted = 0;
+      for (const { id, score } of raw) {
+        const row = candidates.get(id);
+        if (!row) continue;
+        if (accepted === budget) break;
+        accepted += 1;
+        const key = row.kind === 'symbol' ? row.chunk_id : row.path;
+        if (unique.has(key)) continue;
         unique.add(key);
-        return { chunk, score };
-      });
-      if (picks.length >= Math.min(limit, count)) return cmp(picks);
+        picks.push({ row, score });
+      }
+      if (picks.length >= Math.min(limit, count)) return materialize(picks);
     }
     function* rows() {
       for (const row of store.sql(`SELECT c.path,c.corpus,v.id,v.vec_f32 ${from}`).iterate(...args)) {
@@ -192,7 +222,8 @@ export function sqliteVectorSnapshot(root, store, identity, corpora, allowed, li
       }
     }
     const ranked = exactSearch(query, rows(), budget);
-    return cmp(ranked.map(({ id, score }) => ({ chunk: JSON.parse(get.get(...args, id).meta_json), score })));
+    const candidates = fetchRowsByIds(ranked.map(({ id }) => id));
+    return materialize(ranked.map(({ id, score }) => ({ row: candidates.get(id), score })));
   } };
 }
 
@@ -205,12 +236,13 @@ export function updateVectorGraph(root, profile, store, dimensions, total, inser
     ? !store.sql('SELECT 1 FROM vectors WHERE profile_fp=? LIMIT 1 OFFSET ?').get(profile, HNSW_THRESHOLD - 1)
     : total < HNSW_THRESHOLD)) return null;
   const path = graphPath(root, profile);
-  if (!graph || graph.generation !== previous) {
-    try {
+  try {
+    // Idle maintenance can replace the base without changing SQLite's generation.
+    if (!graph || graph.generation !== previous || graph.baseGeneration !== readGraphGeneration(path)) {
       graph = previous ? loadGraph(path, previous) : null;
       if (graph) discardUncommittedDelta(path, graph);
-    } catch { graph = null; }
-  }
+    }
+  } catch { graph = null; }
   if (!graph) {
     graph = new HnswIndex(dimensions, Math.max(32, total ?? HNSW_THRESHOLD));
     store.sql('DELETE FROM hnsw_nodes WHERE profile_fp=?').run(profile);
@@ -241,7 +273,12 @@ export function updateVectorGraph(root, profile, store, dimensions, total, inser
     if (graph.compact()) {
       checkpointGraph(path, graph);
       store.sql('DELETE FROM hnsw_nodes WHERE profile_fp=? AND deleted=1').run(profile);
-    } else appendGraphDelta(path, graph.generation, dimensions, nodes, deleted);
+    } else if (shouldCheckpointWal(path, graph, nodes.length)) {
+      checkpointGraph(path, graph);
+    } else {
+      graph.deltaBytes = appendGraphDelta(path, graph.generation, dimensions, nodes, deleted);
+      graph.walInserted += nodes.length;
+    }
   }
   store.setMeta(generationKey, String(graph.generation));
   return graph;

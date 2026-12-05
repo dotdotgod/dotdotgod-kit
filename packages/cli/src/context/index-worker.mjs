@@ -16,6 +16,8 @@ import { resolveEmbedder, withEmbeddingOperation } from '../query/embedder.mjs';
 import { embeddingProfileIdentity, resolveEmbeddingProfile } from '../query/embedding-config.mjs';
 import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
 import { updateVectorGraph } from '../query/cache-session.mjs';
+import { HNSW_WAL_MAX_BYTES, HNSW_WAL_MAX_GENERATIONS, checkpointGraph, graphPath, graphWalSize,
+  loadGraph, readGraphGeneration } from '../query/hnsw-index.mjs';
 
 const REVOKED = Symbol('background index work revoked');
 const REVOKED_FILE = new Error('Source changed while indexing.');
@@ -310,8 +312,8 @@ export class BackgroundIndexWorker {
     }
     this.ready(token);
     if (this.scan || this.store.sql('SELECT 1 FROM dirty_queue WHERE enqueued_at<=? LIMIT 1').get(Date.now())) return;
-    if ((rows.length || this.policy.scanUnpublished) && !this.store.sql('SELECT 1 FROM dirty_queue LIMIT 1').get()) this.publishMetadata(token, config);
-    this.scheduleEmbeddings(token, config);
+    const queueEmpty = !this.store.sql('SELECT 1 FROM dirty_queue LIMIT 1').get();
+    if ((rows.length || this.policy.scanUnpublished) && queueEmpty) this.publishMetadata(token, config);
     if (this.structuralDirty && Date.now() >= this.tier1Due) {
       const refreshed = refreshStructuralIndexIfStale(this.root, { nonblocking: true, checkReady: () => {
         if (!this.config()) return false;
@@ -319,6 +321,36 @@ export class BackgroundIndexWorker {
         return true;
       } });
       if (refreshed) this.structuralDirty = false;
+    }
+    if (queueEmpty && !this.structuralDirty && !this.tier2Pending) this.maybeCheckpointStaleHnsw(token, config);
+    this.scheduleEmbeddings(token, config);
+  }
+
+  maybeCheckpointStaleHnsw(token, config) {
+    const store = this.store;
+    let profile, path, genKey, committedGen, graph;
+    try {
+      const resolved = resolveEmbeddingProfile(this.root, this.options).profile;
+      if (!resolved) return;
+      profile = profileFingerprint(embeddingProfileIdentity(resolved));
+      genKey = `hnsw_generation:${profile}`;
+      committedGen = Number(store.meta(genKey));
+      if (!(committedGen > 0)) return;
+      path = graphPath(this.root, profile);
+      const bytes = graphWalSize(path);
+      if (!bytes || (bytes < HNSW_WAL_MAX_BYTES && committedGen - readGraphGeneration(path) < HNSW_WAL_MAX_GENERATIONS)) return;
+      graph = loadGraph(path, committedGen);
+    } catch { return; /* The derived graph is unavailable; SQLite remains authoritative. */ }
+    if (!graph) return;
+    this.ready(token);
+    const checkpointed = this.write(token, () => {
+      if (Number(store.meta(genKey)) !== committedGen || store.sql('SELECT 1 FROM dirty_queue LIMIT 1').get()) return false;
+      checkpointGraph(path, graph);
+      return true;
+    });
+    if (checkpointed) {
+      this.graph = graph;
+      this.graphProfile = profile;
     }
   }
 

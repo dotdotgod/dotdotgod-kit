@@ -98,29 +98,35 @@ export function listReadmeFiles(cwd: string, directory: string, limit?: number):
 	return limit === undefined ? files : files.slice(0, limit);
 }
 
-export function collectSnapshot(cwd: string): ProjectMemorySnapshot {
-	const documentation = configuredDocumentation(cwd);
-	const markers = MARKER_FILES.map((file) => file.replace(/^docs(?=\/|$)/, documentation.root));
-	const present = markers.filter((file) => pathExists(cwd, file));
-	const missing = markers.filter((file) => !pathExists(cwd, file));
-	const exclude = documentation.exclude;
+export function collectSnapshot(cwd: string, { includeDirectories = true }: { includeDirectories?: boolean } = {}): ProjectMemorySnapshot {
+	const { root: documentationRoot, exclude } = configuredDocumentation(cwd);
+	const present: string[] = [];
+	const missing: string[] = [];
+	for (const marker of MARKER_FILES) {
+		const file = marker.replace(/^docs(?=\/|$)/, documentationRoot);
+		if (pathExists(cwd, file)) present.push(file);
+		else missing.push(file);
+	}
+	if (!includeDirectories) return { present, missing, directories: [], exclude, documentationRoot };
 	let documentationDirectories: string[] = [];
 	try {
-		documentationDirectories = readdirSync(join(cwd, documentation.root), { withFileTypes: true, encoding: "utf8" })
+		documentationDirectories = readdirSync(join(cwd, documentationRoot), { withFileTypes: true, encoding: "utf8" })
 			.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED_DIRECTORY_NAMES.has(entry.name))
-			.map((entry) => `${documentation.root}/${entry.name}`)
+			.map((entry) => `${documentationRoot}/${entry.name}`)
 			.filter((path) => !isExcluded(path, exclude))
 			.sort();
 	} catch {
 		documentationDirectories = [];
 	}
-	const directories = documentationDirectories.map((directory) => ({
-		path: directory,
-		exists: true,
-		markdownFiles: walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase().endsWith(".md"), exclude),
-		readmeFiles: walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase() === "readme.md", exclude),
-	}));
-	return { present, missing, directories, exclude, documentationRoot: documentation.root };
+	const directories = documentationDirectories.map((directory) => {
+		const markdownFiles = walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase().endsWith(".md"), exclude);
+		const readmeFiles = markdownFiles.filter((file) => {
+			const lower = file.toLowerCase();
+			return lower.endsWith("/readme.md") || lower === "readme.md";
+		});
+		return { path: directory, exists: true, markdownFiles, readmeFiles };
+	});
+	return { present, missing, directories, exclude, documentationRoot };
 }
 
 export function hasOtherLoadCommand(commands: readonly LoadCommandInfo[]): boolean {

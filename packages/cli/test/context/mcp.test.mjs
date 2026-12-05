@@ -2,12 +2,15 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { join, resolve, relative } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PHASE3_TOOL_INPUT_SCHEMAS, formatToolMarkdown } from '../../src/context/index.mjs';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ImpactState } from '../../src/context/impact-state.mjs';
+import { buildVectorIndex } from '../../src/commands/query.mjs';
 
 const expected = ['execute', 'execute_file', 'index', 'search', 'fetch_and_index', 'session_resume', 'ingestion_job_start', 'ingestion_job_status', 'ingestion_job_cancel', 'context_heal', 'stats', 'doctor', 'purge', 'project_load', 'embedding_status', 'embedding_install', 'project_impact', 'project_initialize', 'impact_status'];
 
@@ -275,12 +278,12 @@ test('MC-01/MC-02: isolated server reports sessionBound and static guidance with
   }
 });
 
-test('MCP roots/list resolves workspace root when DOTDOTGOD_PROJECT_ROOT is unset', async () => {
+test('MCP roots/list resolves workspace root and clears cached embeddings on root changes', async () => {
   const { ListRootsRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
   const { pathToFileURL } = await import('node:url');
   const workspace = mkdtempSync(join(tmpdir(), 'dotdotgod-mcp-roots-ws-'));
   const pluginDir = mkdtempSync(join(tmpdir(), 'dotdotgod-mcp-roots-plugin-'));
-  const env = { ...process.env };
+  const env = { ...process.env, HOME: pluginDir, USERPROFILE: pluginDir };
   delete env.DOTDOTGOD_PROJECT_ROOT;
   delete env.DOTDOTGOD_SESSION_ID;
   const transport = new StdioClientTransport({
@@ -291,17 +294,50 @@ test('MCP roots/list resolves workspace root when DOTDOTGOD_PROJECT_ROOT is unse
     stderr: 'pipe',
   });
   const client = new Client({ name: 'test-roots', version: '1.0.0' }, { capabilities: { roots: { listChanged: true } } });
+  let currentRoot = workspace;
   client.setRequestHandler(ListRootsRequestSchema, async () => ({
-    roots: [{ uri: pathToFileURL(workspace).href }],
+    roots: [{ uri: pathToFileURL(currentRoot).href }],
   }));
+  let requests = 0;
+  const embeddings = createServer((req, res) => {
+    requests += 1;
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+  });
+  const other = mkdtempSync(join(tmpdir(), 'dotdotgod-mcp-roots-other-'));
   try {
+    await once(embeddings.listen(0, '127.0.0.1'), 'listening');
+    const profile = { provider: 'ollama', model: 'fixture', baseUrl: `http://127.0.0.1:${embeddings.address().port}` };
+    for (const root of [workspace, other]) {
+      mkdirSync(join(root, 'docs'));
+      writeFileSync(join(root, 'docs/README.md'), '# Needle\n\nNeedle body.\n');
+      writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ embedding: profile }));
+      await buildVectorIndex(root, { profile, embed: async (texts) => texts.map(() => [1, 0]) });
+    }
     await client.connect(transport);
     const doctor = await client.callTool({ name: 'doctor', arguments: {} });
     assert.equal(doctor.isError, undefined);
     assert.equal(realpathSync(doctor.structuredContent.root), realpathSync(workspace));
     assert.equal(existsSync(join(pluginDir, '.dotdotgod')), false);
+
+    const load = () => client.callTool({ name: 'project_load', arguments: { focus: 'Needle' } });
+    const cold = await load();
+    assert.equal(cold.isError, undefined);
+    assert.equal(cold.structuredContent.query.limit, 30);
+    assert.deepEqual(cold.structuredContent.query.results[0].retrieval, ['keyword', 'vector']);
+    assert.deepEqual(await load(), cold);
+    assert.equal(requests, 1);
+    currentRoot = other;
+    await client.sendRootsListChanged();
+    const switched = await load();
+    assert.equal(realpathSync(switched.structuredContent.root), realpathSync(other));
+    assert.deepEqual(switched.structuredContent.query.results, cold.structuredContent.query.results);
+    assert.equal(requests, 2);
   } finally {
     await client.close();
+    await new Promise((resolve) => embeddings.close(resolve));
+    rmSync(other, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });
     rmSync(pluginDir, { recursive: true, force: true });
   }

@@ -43,8 +43,7 @@ export function fuseCandidates(keyword, vector, limit) {
     seen.add(key); return true;
   }).slice(0, limit);
 }
-export async function projectCorpus(root, scope, readOnly, { preparedOnly = false, stageOutlines = false } = {}) {
-  const config = readMemoryConfig(root);
+export async function projectCorpus(root, scope, readOnly, { preparedOnly = false, stageOutlines = false, config = readMemoryConfig(root) } = {}) {
   const shared = scope === 'shared';
   const documentationRoot = config.documentation.root;
   if ((readOnly || shared || preparedOnly) && config.errors?.length) throw new Error('Project configuration is invalid.');

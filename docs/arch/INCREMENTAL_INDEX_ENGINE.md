@@ -65,8 +65,23 @@ committed graph generation; readers use only that prefix, ignoring appended
 uncommitted frames. If compaction replaced the checkpoint during an older read,
 that reader falls back to its SQLite snapshot. On a writable refresh, derived
 files can be rebuilt from SQLite. Compaction triggers above 20% tombstones with
-at least 500 deletions and atomically replaces the binary checkpoint. Warm handles
-are cached in-process by project, profile, SQLite instance and generation.
+at least 500 deletions. Writers also checkpoint without compaction at 32 generations,
+64 accumulated inserts or a WAL already at 512 KiB. This replaces the base and
+removes the WAL, but retains tombstones in both the graph and SQLite.
+
+A warm reader verifies the base generation and validates the committed WAL tail
+before applying it in place. If the base changed or the tail is invalid, it
+reopens the checkpoint. When a full replay would read a WAL over 512 KiB and
+the corpus has fewer than 10,000 vectors, the reader uses exact SQLite search
+instead. The idle worker checkpoints a stale WAL off the request loop after
+rechecking its lease and the committed generation under the SQLite write lock.
+
+Focused MCP loads check index readiness before requesting a query embedding.
+Embedding overlaps the documentation walk, graph preparation and lexical search.
+The server caches up to 64 query vectors by profile and query for five minutes;
+root changes and shutdown clear the cache. Local inference leases one helper per
+runtime and model exclusively. Helpers expire after three idle minutes; aborting
+an active lease kills that helper, and shutdown closes the pool.
 
 ## Continuous MCP Indexing
 

@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { buildDocumentationMap, DotdotgodServiceError } from '../commands/map.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
 import { buildDecisionDocsMap, checkedDocumentationRoot } from '../memory/documentation-map.mjs';
@@ -25,22 +26,39 @@ export async function projectLoad(input) {
 export async function loadProject(input, validDepth = true) {
   const root = resolve(input.root || process.cwd());
   const focus = input.focus?.trim() ?? '';
-  const { readOnly, signal, refs } = input;
+  const { readOnly, signal, refs, queryVectorCache, poolLocal } = input;
   signal?.throwIfAborted();
   let documentationMap;
+  let config;
+  let queryPromise;
+  let queryController;
+  const startQuery = (querySignal) => queryProject(root, focus, {
+    limit: Math.min(input.limit ?? 30, 30), signal: querySignal, cwd: root, readOnly, config,
+    ...(readOnly ? { scope: 'shared' } : { scope: 'all', indexPolicy: 'prepared-only', queryVectorCache, poolLocal }),
+  });
   try {
     if (!validDepth) throw new DotdotgodServiceError('INVALID_DEPTH', '--depth requires a positive integer.');
-    if (readOnly) documentationMap = buildDecisionDocsMap(root);
+    config = readMemoryConfig(root);
+    if (readOnly) documentationMap = buildDecisionDocsMap(root, { config });
     else {
-      const config = readMemoryConfig(root);
       if (config.errors?.length) throw new Error('Project configuration is invalid.');
       const documentationRoot = config.documentation.root;
-      documentationMap = checkedDocumentationRoot(root, documentationRoot)
-        ? buildDocumentationMap(root, { depth: input.maxDepth ?? (focus ? 3 : 5), signal })
-        : { ok: true, documentationRoot, paths: [] };
+      if (checkedDocumentationRoot(root, documentationRoot)) {
+        if (focus) {
+          queryController = new AbortController();
+          queryPromise = startQuery(signal ? AbortSignal.any([signal, queryController.signal]) : queryController.signal);
+          void queryPromise.catch(() => {});
+          // Let embedder startup reach fetch or IPC before traversing the map.
+          await yieldTurn();
+          if (!checkedDocumentationRoot(root, documentationRoot)) throw new Error('MAP_UNAVAILABLE');
+        }
+        documentationMap = buildDocumentationMap(root, { depth: input.maxDepth ?? (focus ? 3 : 5), signal, config });
+      } else documentationMap = { ok: true, documentationRoot, paths: [] };
     }
     if (!documentationMap.ok) throw new Error('MAP_UNAVAILABLE');
   } catch {
+    queryController?.abort();
+    await queryPromise?.catch(() => {});
     signal?.throwIfAborted();
     return { ok: false, root, focus, documentationTree: [], query: null,
       mapUnavailable: { code: 'MAP_UNAVAILABLE', message: 'Configured documentation map is unavailable; inspect project settings and README indexes with host tools. Do not treat this as an empty project map.' } };
@@ -51,7 +69,7 @@ export async function loadProject(input, validDepth = true) {
   let vectorUnavailable;
   if (focus) {
     try {
-      query = await queryProject(root, focus, { limit: Math.min(input.limit ?? 30, 30), signal, cwd: root, readOnly, ...(readOnly ? { scope: 'shared' } : { scope: 'all', indexPolicy: 'prepared-only' }) });
+      query = await (queryPromise ?? startQuery(signal));
       if (query.warnings?.some((warning) => warning.includes('Optional local embedding runtime is not installed'))) vectorUnavailable = embeddingRuntimeRecovery();
     } catch (error) {
       signal?.throwIfAborted();
