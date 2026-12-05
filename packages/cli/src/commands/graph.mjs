@@ -51,6 +51,7 @@ export async function computeGraphImpact(root, paths, { compact, json, yml, sign
     const requestedPaths = paths.map((path) => [String(path ?? ''), canonicalizeChangedPath(root, path)]);
     const changed = [...new Set(requestedPaths.map(([, path]) => path).filter(Boolean))];
     const state = runtimeCache?.root(root);
+    const lifecycleToken = state?.lifecycleToken;
     const { status, index, metadata } = readFreshIndex(root, { forceHashPaths: changed, cachedIndex: state?.index });
     if (state) retainImpactIndex(state, index);
     const preparedCorpus = prepareVectorImpactCorpus(root, index, { signal, cachedCorpus: state?.corpus });
@@ -65,11 +66,11 @@ export async function computeGraphImpact(root, paths, { compact, json, yml, sign
       const preparedPprGraph = (reusable && state.ppr) || prepareImpactRankingGraph(preparedReferences.index);
       if (reusable) state.ppr = preparedPprGraph;
       const overlay = await withEmbeddingOperation({ signal, cwd }, (options) =>
-        buildVectorImpactOverlay(root, index, changed, { ...options, preparedCorpus }));
+        buildVectorImpactOverlay(root, index, changed, { ...options, preparedCorpus, requestedPaths, runtimeCache }));
       signal?.throwIfAborted();
       const report = buildImpactReport(index, changed, { overlay, verboseSemantic: json, preparedReferences, preparedPprGraph });
       impact = mode ? buildCompactImpactReport(report) : report;
-      if (key && overlay.cacheable && overlay.vectorToken === preparedCorpus.vectorToken &&
+      if (key && state.lifecycleToken === lifecycleToken && overlay.cacheable && overlay.vectorToken === preparedCorpus.vectorToken &&
         state.index.generation === index.generation && state.index.memoryConfigHash === index.memoryConfigHash) {
         impact = retainImpactReport(state, key, impact, preparedReferences);
       }
@@ -77,6 +78,7 @@ export async function computeGraphImpact(root, paths, { compact, json, yml, sign
     return { ok: status.ok, command: 'graph impact', compact: compact || undefined, root, status, metadata, changed: changed[0], changedFiles: changed, related: impact.related, impact };
   } catch (error) {
     signal?.throwIfAborted();
+    if (error?.name === 'AbortError') throw error;
     throw DotdotgodServiceError.from(error, 'GRAPH_IMPACT_FAILED');
   }
 }

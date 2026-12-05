@@ -68,8 +68,9 @@ function extractPackageGraph(root, file, graph, content) {
   }
 }
 
-export function buildGraph(root, files, config = defaultMemoryConfig(), contentByPath) {
+export function buildGraph(root, files, config = defaultMemoryConfig(), contentByPath, traceabilityTargetExists) {
   const graph = { nodes: [], edges: [] };
+  if (traceabilityTargetExists) Object.defineProperty(graph, 'traceabilityTargetExists', { value: traceabilityTargetExists });
   for (const file of files) {
     const path = rel(root, file);
     const fileId = `file:${path}`;

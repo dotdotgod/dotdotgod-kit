@@ -3,7 +3,7 @@
 The validator owns dotdotgod-specific structure checks:
 
 - Markdown files matched by the resolved traceability policy include valid fenced `json dotdotgod` traceability blocks as the final section. The default policy matches `docs/spec/**` and excludes README files.
-- Optional `--check-index` validation compares current markdown fingerprints with `.dotdotgod/manifest.json` so stale graph indexes are visible without running `status` separately.
+- Optional `--check-index` validation verifies eligible file bytes and the committed outline identity against the structural SQLite cache without migration, repair, or new sidecars. A v15-only cache reports `schema-mismatch` so stale graph indexes are visible without running `status` separately.
 - `docs/` directory names are kebab-case.
 - Markdown files under `docs/` are UPPER_SNAKE_CASE or `README.md`.
 - Markdown files stay within configurable line and character budgets unless explicitly excluded; generated traceability-link regions and canonical `json dotdotgod` traceability blocks are ignored for these budgets.

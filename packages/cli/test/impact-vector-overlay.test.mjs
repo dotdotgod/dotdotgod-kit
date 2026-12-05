@@ -8,6 +8,7 @@ import { computeGraphImpact } from '../src/commands/graph.mjs';
 import { projectImpact } from '../src/context/project.mjs';
 import { buildVectorIndex } from '../src/commands/query.mjs';
 import { readFreshIndex } from '../src/index/cache.mjs';
+import { ImpactRuntimeCache } from '../src/impact/runtime-cache.mjs';
 import { buildVectorImpactOverlay, prepareVectorImpactCorpus as prepare } from '../src/impact/vector-overlay.mjs';
 import { chunkMarkdown } from '../src/query/chunks.mjs';
 import { embeddingProfileIdentity } from '../src/query/embedding-config.mjs';
@@ -295,4 +296,41 @@ test('abort before and during inference rejects instead of returning a cacheable
   const calls = countEmbed();
   await assert.rejects(build(root, fresh, { profile, signal: controller.signal, embed: calls.embed }), (error) => error === reason);
   assert.equal(calls.count, 0);
+  const providerAbort = Object.assign(new Error('cancel impact'), { name: 'AbortError' });
+  await assert.rejects(build(root, fresh, { profile, embed: async () => { throw providerAbort; } }), (error) => error === providerAbort);
+});
+
+test('injected callbacks and builders never read or write an existing query-vector entry', async (t) => {
+  const root = fixture(t);
+  const remote = { ...profile, provider: 'ollama', baseUrl: 'http://127.0.0.1:1' };
+  await buildVectorIndex(root, { profile: remote, embed: async (texts) => texts.map((text) => text.includes('docs/A.md') ? unit : orthogonal) });
+  const fresh = index(root);
+  const runtimeCache = new ImpactRuntimeCache();
+  t.after(() => runtimeCache.clear());
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ embeddings: [unit] }));
+  const preparedCorpus = prepare(root, fresh, { profile: remote });
+  const opts = { runtimeCache, preparedCorpus };
+  assert.equal((await build(root, fresh, opts)).edges[0].target, 'file:docs/A.md');
+  const { queryVectors } = runtimeCache.root(root);
+  const entries = [...queryVectors];
+  assert.equal(entries.length, 1);
+  for (const [vector, winner] of [[orthogonal, 'B'], [unit, 'A']]) {
+    const result = await build(root, fresh, { ...opts, embed: async () => [vector] });
+    assert.equal(result.edges[0].target, `file:docs/${winner}.md`);
+    assert.equal(result.queryCacheHits, undefined);
+  }
+  const built = await build(root, fresh, { ...opts, buildIndex: async () => ({ ...preparedCorpus.corpus,
+    embedding: { profile: remote, embed: async () => [orthogonal] } }) });
+  assert.equal(built.edges[0].target, 'file:docs/B.md');
+  assert.equal(built.queryCacheHits, undefined);
+  for (const bypass of [
+    await build(root, fresh, { ...opts, preparedCorpus: { status: 'unavailable' } }),
+    await build(root, { ...fresh, memoryConfig: { impactRanking: { semantic: { enabled: false } } } }, opts),
+  ]) {
+    assert.equal(bypass.queryCacheHits, undefined);
+    assert.deepEqual(bypass.edges, []);
+  }
+  assert.deepEqual([...queryVectors], entries);
+  assert.equal(queryVectors.get(entries[0][0]), entries[0][1]);
+  assert.equal(fetch.mock.callCount(), 1);
 });

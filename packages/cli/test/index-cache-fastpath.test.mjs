@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +21,7 @@ function fixture(t) {
   return fs.realpathSync(dir);
 }
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const manifest = (root) => join(root, '.dotdotgod/manifest.json');
+const graphDb = (root) => join(root, '.dotdotgod/graph.sqlite');
 const cli = fileURLToPath(new URL('../bin/dotdotgod.mjs', import.meta.url));
 const run = (root, command, ...args) => spawnSync(process.execPath, [cli, command, root, '--json', ...args], { encoding: 'utf8' });
 
@@ -51,7 +52,13 @@ function normalGraph(graph) {
   return Object.fromEntries(['nodes', 'edges'].map((kind) => [kind, graph[kind].map((row) => JSON.stringify(row)).sort()]));
 }
 
-test('fresh cache loads one six-shard graph or none with a matching in-memory index', (t) => {
+test('fresh cache expands SQLite graph rows only without a matching in-memory index', (t) => {
+  const prepare = DatabaseSync.prototype.prepare;
+  let expansions = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (sql === 'SELECT * FROM node_contributions') expansions++;
+    return prepare.call(this, sql);
+  });
   const root = fixture(t);
   const seed = join(root, 'README.md');
   const other = join(root, 'other.txt');
@@ -65,18 +72,26 @@ test('fresh cache loads one six-shard graph or none with a matching in-memory in
   const reads = countReads(t);
   const options = { forceHashPaths: ['README.md', '../outside.md', '/not-a-candidate', '.env'] };
   fs.writeFileSync(join(root, '.env'), 'not indexable');
+  expansions = 0;
   const cold = readFreshIndex(root, options);
   assert.equal(cold.metadata.cacheRefreshed, false);
-  assert.equal(reads.filter((path) => path === manifest(root)).length, 1);
-  assert.equal(reads.filter((path) => path.includes('/graph/')).length, 6);
+  assert.equal(expansions, 1);
   assert.equal(reads.filter((path) => path === seed).length, 1);
   assert.equal(reads.filter((path) => path === other || path.endsWith('/.env')).length, 0);
   assert.equal(cold.index.files.find((file) => file.path === 'README.md').sha256, sha('# Seed\n'));
   reads.length = 0;
   const warm = readFreshIndex(root, { ...options, cachedIndex: cold.index });
   assert.equal(warm.index.graph, cold.index.graph);
-  assert.equal(reads.filter((path) => path.includes('/graph/')).length, 0);
-  assert.equal(reads.filter((path) => path === manifest(root)).length, 1);
+  assert.equal(expansions, 1);
+  assert.equal(reads.filter((path) => path === seed).length, 1);
+
+  const db = new DatabaseSync(graphDb(root));
+  try { db.exec("UPDATE meta SET value='replacement-instance' WHERE key='instance'"); } finally { db.close(); }
+  const replacement = readFreshIndex(root, { ...options, cachedIndex: warm.index });
+  assert.equal(replacement.index.generation, warm.index.generation);
+  assert.notEqual(replacement.index.instance, warm.index.instance);
+  assert.notEqual(replacement.index.graph, warm.index.graph);
+  assert.equal(expansions, 2);
 });
 
 test('same-size and backdated mtime edits refresh, and coarse stat always hashes', (t) => {
@@ -104,9 +119,8 @@ test('same-size and backdated mtime edits refresh, and coarse stat always hashes
   patch(t, 'lstatSync', (...args) => coarse(lstat(...args)));
   patch(t, 'fstatSync', (...args) => coarse(fstat(...args)));
   // Seed the saved stat fields with the same coarse tuple to exercise precision, not a tuple mismatch.
-  const stored = JSON.parse(fs.readFileSync(manifest(root), 'utf8'));
-  stored.files[0].ctimeNs = '1000000';
-  fs.writeFileSync(manifest(root), JSON.stringify(stored));
+  const db = new DatabaseSync(graphDb(root));
+  try { db.exec("UPDATE structural_files SET ctime_ns='1000000'"); } finally { db.close(); }
   const reads = countReads(t);
   fs.writeFileSync(file, '# Six\n');
   fs.utimesSync(file, time, time);
@@ -142,7 +156,7 @@ test('permission uncertainty cannot publish a deletion; confirmed absence can', 
   const file = join(root, 'package.json');
   fs.writeFileSync(file, '{"name":"original"}');
   const { index } = readFreshIndex(root);
-  const saved = fs.readFileSync(manifest(root));
+  const saved = fs.readFileSync(graphDb(root));
   const lstat = fs.lstatSync;
   let denied = true;
   patch(t, 'lstatSync', (path, ...args) => {
@@ -150,7 +164,7 @@ test('permission uncertainty cannot publish a deletion; confirmed absence can', 
     return lstat(path, ...args);
   });
   assert.throws(() => readFreshIndex(root), { code: 'EACCES' });
-  assert.deepEqual(fs.readFileSync(manifest(root)), saved);
+  assert.deepEqual(fs.readFileSync(graphDb(root)), saved);
   denied = false;
   fs.unlinkSync(file);
   const result = readFreshIndex(root);
@@ -193,6 +207,30 @@ test('config-only area and traceability changes rebuild unchanged source bytes',
   assert.equal(next.metadata.fullRebuild, true);
   assert.notEqual(next.index.memoryConfigHash, first.memoryConfigHash);
   assert.equal(next.index.graph.nodes.find((node) => node.id === `file:${path}`).retrievalPriority, 62);
+});
+
+test('ignored curated target transitions refresh unchanged source and only touch the referring owner', (t) => {
+  const root = fixture(t);
+  assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+  fs.writeFileSync(join(root, '.gitignore'), 'ignored.txt\n');
+  fs.mkdirSync(join(root, 'docs/spec'), { recursive: true });
+  const spec = 'docs/spec/A.md';
+  fs.writeFileSync(join(root, spec), '# Spec\n```json dotdotgod\n{"kind":"spec","implementedBy":["./ignored.txt"]}\n```\n');
+  const first = readFreshIndex(root).index;
+  for (const exists of [true, false]) {
+    const target = join(root, 'ignored.txt');
+    if (exists) fs.writeFileSync(target, 'outside structural inventory');
+    else fs.unlinkSync(target);
+    assert.equal(getStatus(root).reason, 'targets-changed');
+    const { index, metadata } = readFreshIndex(root, { cachedIndex: first });
+    assert.equal(metadata.refreshReason, 'targets-changed');
+    assert.equal(metadata.changedFiles, 0);
+    assert.equal(index.incremental.fileRowsWritten, 0);
+    assert.deepEqual(index.incremental.touchedOwners, [['file', spec]]);
+    assert.deepEqual(index.files, first.files);
+    assert.deepEqual(normalGraph(index.graph), normalGraph(buildIndex(root, null).graph));
+    assert.equal(getStatus(root).ok, true);
+  }
 });
 
 test('root .gitignore preserves parsed imports and symbol declarations in the structural graph', async (t) => {
@@ -251,16 +289,15 @@ test('status and validate --check-index independently hash bytes and leave cache
   const before = snapshot();
   fs.writeFileSync(file, '# Two\n');
   fs.utimesSync(file, time, time);
-  // Make even the high-resolution tuple in the manifest match the changed file.
-  const original = fs.readFileSync(manifest(root));
-  const saved = JSON.parse(original);
+  // Make even the high-resolution tuple in SQLite match the changed file.
   const stat = fs.statSync(file, { bigint: true });
-  saved.files[0].ctimeNs = String(stat.ctimeNs);
-  saved.files[0].mtimeNs = String(stat.mtimeNs);
-  saved.files[0].ino = String(stat.ino);
-  fs.writeFileSync(manifest(root), JSON.stringify(saved));
+  const db = new DatabaseSync(graphDb(root));
+  try {
+    db.prepare('UPDATE structural_files SET ctime_ns=?, mtime_ns=?, ino=? WHERE path=?')
+      .run(String(stat.ctimeNs), String(stat.mtimeNs), String(stat.ino), 'docs/README.md');
+  } finally { db.close(); }
   const beforeVerify = snapshot();
-  assert.ok(before.length > 1);
+  assert.equal(before.length, 1);
   assert.equal(getStatus(root).status, 'stale');
   const status = run(root, 'status');
   assert.equal(status.status, 1, status.stderr);

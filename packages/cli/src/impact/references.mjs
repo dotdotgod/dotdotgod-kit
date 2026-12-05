@@ -25,8 +25,9 @@ export function prepareImpactReferences(index, root, changedPaths, { anchorCache
   const graph = index?.graph ?? { nodes: [], edges: [] };
   const externalExistenceTargets = new Map();
   const externalAnchorTargets = new Map();
+  const indexedAnchorTargets = new Map();
   const mutations = { missing: 0, deletedSeeds: 0, brokenAnchors: 0, externalAddedNodes: 0 };
-  const evidence = { externalExistenceTargets, externalAnchorTargets, hasUnavailableReference: false, mutations };
+  const evidence = { externalExistenceTargets, externalAnchorTargets, indexedAnchorTargets, hasUnavailableReference: false, mutations };
   if (!root) return { index, warnings: { items: [], total: 0, omitted: 0 }, ...evidence };
   // Normalize the root alias, not the reference: symlinked targets must be read live.
   root = resolve(root);
@@ -52,7 +53,7 @@ export function prepareImpactReferences(index, root, changedPaths, { anchorCache
     if (anchorChecks.has(path)) return anchorChecks.get(path);
     const absolute = resolve(root, path);
     const tuple = statTuple(stat);
-    let cacheable = (anchorCache || !indexedPaths.has(path)) && anchorStatProof(absolute, stat, root);
+    let cacheable = anchorStatProof(absolute, stat, root);
     const entry = anchorCache?.get(absolute);
     anchorCache?.delete(absolute);
     let anchors;
@@ -132,9 +133,10 @@ export function prepareImpactReferences(index, root, changedPaths, { anchorCache
   for (const [path, { status, stat }] of checks) {
     const anchor = anchorChecks.get(path);
     if (status === 'missing' || anchor?.status === 'missing') mutations.missing += 1;
-    if (indexedPaths.has(path)) continue;
-    if (anchor) externalAnchorTargets.set(path, { ...statTuple(stat), status: anchor.status, cacheable: anchor.cacheable });
-    else externalExistenceTargets.set(path, { status, ...(stat && statTuple(stat)) });
+    if (anchor) {
+      const targets = indexedPaths.has(path) ? indexedAnchorTargets : externalAnchorTargets;
+      targets.set(path, { ...statTuple(stat), status: anchor.status, cacheable: anchor.cacheable });
+    } else if (!indexedPaths.has(path)) externalExistenceTargets.set(path, { status, ...(stat && statTuple(stat)) });
   }
   const items = [...warnings.values()].sort((a, b) => a.source.localeCompare(b.source) || (a.line ?? 0) - (b.line ?? 0) || a.target.localeCompare(b.target) || a.reason.localeCompare(b.reason));
   return { index: { ...index, graph: { nodes: [...nodes.values()], edges: edges.filter((edge) => nodes.has(edge.source) && nodes.has(edge.target)) } }, warnings: { items: items.slice(0, WARNING_LIMIT), total: items.length, omitted: Math.max(0, items.length - WARNING_LIMIT) }, ...evidence };

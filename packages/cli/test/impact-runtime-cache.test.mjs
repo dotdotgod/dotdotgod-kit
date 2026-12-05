@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, mkdirSync, readFileSync, realpathSync, utimesSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, utimesSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { computeGraphImpact } from '../src/commands/graph.mjs';
 import { formatCompactImpactOutput } from '../src/impact/format.mjs';
-import { ImpactRuntimeCache } from '../src/impact/runtime-cache.mjs';
+import { prepareImpactReferences } from '../src/impact/references.mjs';
+import { ImpactRuntimeCache, lookupImpactReport, retainImpactReport } from '../src/impact/runtime-cache.mjs';
 import { buildIndex } from '../src/index/cache.mjs';
 import { buildVectorIndex } from '../src/commands/query.mjs';
 import { embeddingProfileIdentity } from '../src/query/embedding-config.mjs';
@@ -193,18 +194,84 @@ test('external existence and anchor proof stay live across edits, missing target
   assert.deepEqual(policy.impact, uncached(root, [seed]));
 });
 
-test('the external target cutoff and anchor LRU are independent of index generation', async (t) => {
+test('indexed anchor access on M2 hits matches a cold report with mixed references', (t) => {
+  if (process.getuid?.() === 0 || process.platform === 'win32') {
+    t.skip('requires chmod to deny reads for an unprivileged user');
+    return;
+  }
+  const root = fixture(t);
+  const indexedPath = 'target.md';
+  const target = join(root, indexedPath);
+  mkdirSync(join(root, 'vendor'));
+  const externalAnchor = join(root, 'vendor/anchor.md');
+  const externalFile = join(root, 'vendor/plain.md');
+  for (const path of [target, externalAnchor, externalFile]) {
+    writeFileSync(path, '# Live\n');
+    utimesSync(path, 1_700_000_000.123456, 1_700_000_000.123456);
+  }
+  writeFileSync(join(root, seed), '# Start\n[Indexed](target.md#live)\n[External](vendor/anchor.md#live)\n[Plain](vendor/plain.md)\n');
+  // Hold structural freshness fixed, as on the clean Git path in Rev 4.
+  const index = buildIndex(root, null);
+  assert(index.files.some(({ path }) => path === indexedPath));
+  assert(!index.files.some(({ path }) => path.startsWith('vendor/')));
+  const state = new ImpactRuntimeCache().root(root);
+  const cold = () => buildCompactImpactReport(buildImpactReport(index, [seed], { root }));
+  const review = () => {
+    const hit = lookupImpactReport(state, 'report');
+    if (hit) return hit;
+    const preparedReferences = prepareImpactReferences(index, root, [seed], { anchorCache: state.anchors });
+    const report = buildCompactImpactReport(buildImpactReport(index, [seed], { preparedReferences }));
+    return retainImpactReport(state, 'report', report, preparedReferences);
+  };
+  const initial = review();
+  assert.strictEqual(review(), initial);
+  assert.deepEqual(initial, cold());
+  assert.equal(initial.warnings.total, 0);
+
+  const { ctimeNs } = fs.statSync(target, { bigint: true });
+  chmodSync(target, 0o000);
+  assert.throws(() => fs.accessSync(target, fs.constants.R_OK), { code: 'EACCES' });
+  // Keep the proof tuple unchanged so stat invalidation cannot mask a missing R_OK check.
+  mockFs(t, 'statSync', (stat, path, options) => {
+    const result = stat(path, options);
+    if (path === target && options?.bigint) result.ctimeNs = ctimeNs;
+    return result;
+  });
+  const denied = review();
+  assert.notStrictEqual(denied, initial);
+  assert.deepEqual(denied, cold());
+  assert.deepEqual(denied.warnings.items.map(({ targetPath, reason }) => [targetPath, reason]), [[indexedPath, 'REFERENCE_UNAVAILABLE']]);
+  assert.equal(state.reports.size, 0);
+  assert.equal(state.anchors.has(target), false);
+
+  chmodSync(target, 0o600);
+  const restored = review();
+  assert.deepEqual(restored, cold());
+  assert.deepEqual(restored, initial);
+  assert.strictEqual(review(), restored);
+  writeFileSync(externalAnchor, '# Gone\n');
+  const changed = review();
+  assert.deepEqual(changed, cold());
+  assert.deepEqual(changed.warnings.items.map(({ reason }) => reason), ['BROKEN_ANCHOR']);
+  assert.strictEqual(review(), changed);
+  rmSync(externalFile);
+  const removed = review();
+  assert.deepEqual(removed, cold());
+  assert.deepEqual(removed.warnings.items.map(({ reason }) => reason), ['BROKEN_ANCHOR', 'MISSING_FILE']);
+});
+
+test('the mixed target cutoff and anchor LRU are independent of index generation', async (t) => {
   const root = fixture(t);
   const cache = new ImpactRuntimeCache();
   mkdirSync(join(root, 'vendor'));
   const links = [];
+  const stamp = 1_700_000_000.123456;
   for (let i = 0; i < 513; i++) {
-    const path = `vendor/${i}.md`;
+    const path = i === 511 ? 'indexed.md' : `vendor/${i}.md`;
     writeFileSync(join(root, path), '# Heading\n');
+    utimesSync(join(root, path), stamp, stamp);
     links.push(`[${i}](${path}#heading)`);
   }
-  const stamp = 1_700_000_000.123456;
-  for (let i = 0; i < 513; i++) utimesSync(join(root, `vendor/${i}.md`), stamp, stamp);
   writeFileSync(join(root, seed), links.slice(0, 512).join('\n'));
   const bounded = await review(root, cache);
   assert.strictEqual((await review(root, cache)).impact, bounded.impact);
@@ -266,7 +333,9 @@ test('validated SQLite slab reuse, profile and instance misses, transient retry,
   assert.notStrictEqual(state.corpus, beforeReplacement);
   assert.notEqual(winner(replacement), winner(originalProfile));
   assert.equal(winner(replacement), 'docs/B.md');
+  assert.equal(fetch.mock.callCount(), 4, 'corpus replacement re-ranks without embedding');
   assert.deepEqual(replacement.impact, (await review(root, undefined)).impact);
+  assert.equal(fetch.mock.callCount(), 5, 'standalone review bypasses the query-vector cache');
   rmSync(indexPath(root));
   const directory = join(root, '.dotdotgod/vectors');
   mkdirSync(directory, { recursive: true });
@@ -275,9 +344,13 @@ test('validated SQLite slab reuse, profile and instance misses, transient retry,
     const path = `docs/${name}.md`;
     writeFileSync(snapshotPath, JSON.stringify({ schema: 1, dimensions: 2, profile: profileFingerprint(embeddingProfileIdentity(profile)),
       docs: [{ chunk: chunkMarkdown(path, readFileSync(join(root, path), 'utf8'))[0], vector: [1, 0] }] }));
-    assert.equal(winner(await review(root, cache)), path);
+    const first = await review(root, cache);
+    const second = await review(root, cache);
+    assert.equal(winner(first), path);
+    assert.equal(winner(second), path);
+    assert.notStrictEqual(first.impact, second.impact, 'legacy reports bypass M2');
     assert.equal(state.corpus, undefined);
   }
   assert.equal(winner(await review(root, cache)), 'docs/B.md');
-  assert.equal(fetch.mock.callCount(), 10, 'legacy requests all embed and profile/instance changes miss');
+  assert.equal(fetch.mock.callCount(), 5, 'ready legacy corpora reuse only query vectors');
 });

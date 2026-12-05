@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { startImpactGraphServer } from '../src/core.mjs';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -196,14 +197,14 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(missingChanged.stdout, '');
     assert.match(missingChanged.stderr, /Missing required option: --changed <path>/);
     assert.match(missingChanged.stderr, /dotdotgod graph impact <root> --changed <path>/);
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
 
     const removedQuery = run(['graph', 'query', root, '--changed', 'packages/app/index.mjs', '--compact', '--json']);
     assert.equal(removedQuery.status, 2);
     assert.equal(removedQuery.stdout, '');
     assert.match(removedQuery.stderr, /Unknown graph command: query/);
     assert.match(removedQuery.stderr, /dotdotgod graph impact <root> --changed <path>/);
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
 
     const missingChangedJson = run(['graph', 'impact', root, '--json']);
     assert.equal(missingChangedJson.status, 2);
@@ -228,13 +229,13 @@ describe('dotdotgod CLI e2e', () => {
     const missingChangedValueJson = run(['graph', 'impact', root, '--changed', '--json']);
     assert.equal(missingChangedValueJson.status, 2);
     assert.equal(JSON.parse(missingChangedValueJson.stdout).error.code, 'MISSING_CHANGED');
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
 
     const tooManyArgs = Array.from({ length: 21 }, (_, index) => ['--changed', `packages/app/file-${index}.mjs`]).flat();
     const tooManyChanged = run(['graph', 'impact', root, ...tooManyArgs, '--json']);
     assert.equal(tooManyChanged.status, 2);
     assert.equal(JSON.parse(tooManyChanged.stdout).error.code, 'TOO_MANY_CHANGED');
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
   });
 
   it('resolves and expands references from the graph index', () => {
@@ -245,13 +246,13 @@ describe('dotdotgod CLI e2e', () => {
     const missingResolve = run(['resolve', root]);
     assert.equal(missingResolve.status, 2);
     assert.match(missingResolve.stderr, /Missing required argument: <ref>/);
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
 
     const resolved = json(run(['resolve', root, 'APP', '--json']));
     assert.equal(resolved.command, 'resolve');
     assert.equal(resolved.metadata.cacheRefreshed, true);
     assert.equal(resolved.refs[0].top.path, 'docs/spec/APP.md');
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), true);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), true);
 
     const expanded = json(run(['expand', root, 'Update [[APP]] and [[ROUTING_POLICY_NOTES|notes]]', '--json']));
     assert.equal(expanded.command, 'expand');
@@ -321,7 +322,7 @@ describe('dotdotgod CLI e2e', () => {
     assert(gitignoreEntries.includes('docs/plan'));
     assert(gitignoreEntries.includes('docs/archive'));
     assert(gitignoreEntries.includes('.dotdotgod'));
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
     assert.equal(json(run(['validate', root, '--include-local-memory', '--json'])).ok, true);
 
     const skipped = json(run(['init', root, '--json']));
@@ -501,7 +502,7 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(showDefault.config.impactRanking.fixed.ppr.reference, 0.4);
     assert(showDefault.config.referenceExpansion.fuzzy.lowSignal.terms.includes('version'));
     assert(showDefault.config.areas.some((area) => area.id === 'active-plan'));
-    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(root, '.dotdotgod/graph.sqlite')), false);
 
     const init = json(run(['config', 'init', root, '--json']));
     assert.equal(init.command, 'config init');
@@ -566,7 +567,7 @@ describe('dotdotgod CLI e2e', () => {
     const invalidReference = run(['config', invalidReferenceRoot, '--json']);
     assert.equal(invalidReference.status, 1);
     assert(JSON.parse(invalidReference.stdout).errors.some((error) => error.code === 'REFERENCE_EXPANSION_CONFIG_INVALID_LOW_SIGNAL_TERMS'));
-    assert.equal(existsSync(join(invalidRoot, '.dotdotgod/manifest.json')), false);
+    assert.equal(existsSync(join(invalidRoot, '.dotdotgod/graph.sqlite')), false);
 
     const metadataRoot = createFixture();
     writeConfig(metadataRoot, {
@@ -688,9 +689,13 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(index.ok, true);
     assert(index.nodes > 0);
     assert(index.edges > 0);
-    assert(existsSync(join(root, '.dotdotgod/manifest.json')));
-    assert(existsSync(join(root, index.shards.nodes.docs)));
-    assert(existsSync(join(root, index.shards.edges['docs-links'])));
+    assert.equal(index.storageEngine, 'sqlite-wal');
+    assert.equal(index.cachePath, '.dotdotgod/graph.sqlite');
+    assert(existsSync(join(root, index.cachePath)));
+    assert.equal(existsSync(join(root, '.dotdotgod/manifest.json')), false);
+    assert.equal(index.shards, null);
+    assert.equal(index.walBytes, 0);
+    assert.equal(index.indexSizeBytes, statSync(join(root, index.cachePath)).size);
     assert.equal(index.schemaVersion, CACHE_VERSION);
     assert.equal(typeof index.incremental.elapsedMs, 'number');
     assert(index.indexSizeBytes > 0);
@@ -703,6 +708,9 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(status.ok, true);
     assert.equal(status.schemaOk, true);
     assert.equal(status.reason, 'fresh');
+    assert.equal(status.structuralEngine, 'sqlite-wal');
+    assert.equal(status.cachePath, index.cachePath);
+    assert.equal(status.indexSizeBytes, index.indexSizeBytes);
 
     const communities = json(run(['graph', 'communities', root, '--json']));
     assert.equal(communities.command, 'graph communities');
@@ -991,9 +999,10 @@ describe('dotdotgod CLI e2e', () => {
   it('rebuilds incompatible cache schemas during lazy refresh', () => {
     const root = createFixture();
     assert.equal(run(['index', root, '--json']).status, 0);
-    const manifestPath = join(root, '.dotdotgod/manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: 1, schemaVersion: 1 }, null, 2));
+    const path = join(root, '.dotdotgod/graph.sqlite');
+    const db = new DatabaseSync(path);
+    try { db.exec("UPDATE meta SET value='1' WHERE key='cache_version'"); } finally { db.close(); }
+    const inode = statSync(path).ino;
 
     const validate = run(['validate', root, '--check-index', '--json']);
     assert.notEqual(validate.status, 0);
@@ -1009,6 +1018,7 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(refreshed.metadata.cacheRefreshed, true);
     assert.equal(refreshed.metadata.refreshReason, 'schema-mismatch');
     assert.equal(refreshed.metadata.fullRebuild, true);
+    assert.equal(statSync(path).ino, inode);
   });
 
   it('checks only indexable markdown files for index freshness', () => {

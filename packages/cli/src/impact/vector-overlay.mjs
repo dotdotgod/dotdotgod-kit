@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readMemoryConfig } from '../memory/config.mjs';
@@ -7,6 +8,7 @@ import { DEFAULT_EMBEDDING_PROFILE, embeddingProfileIdentity, resolveEmbeddingPr
 import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
 import { containedStat, documentationChunks, inspectFile, pathEligibility } from '../storage/change-detector.mjs';
 import { inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
+import { hasCanonicalSeedSpelling } from './runtime-cache.mjs';
 import { buildChangedFileProfile, canonicalizeChangedPath } from './vector-profile.mjs';
 
 export const VECTOR_RELATION_WEIGHT = 2;
@@ -89,8 +91,29 @@ function exactFileMatches(query, { chunks, vectors }, dimensions, changed, thres
   return [...best.values()].sort(compareMatches);
 }
 
-export async function buildVectorImpactOverlay(root, index, changedPaths, options = {}) {
+async function embedMissingSeeds(root, options, { injected, profile, source, corpus, misses, vectors, dimensions }) {
   const { signal } = options;
+  const batch = await awaitInference(signal, async () => {
+    const embed = injected ? corpus.embedding?.embed ?? options.embed
+      : (await resolveEmbedder(root, { ...options, profile, source })).embed;
+    signal?.throwIfAborted();
+    return embed(misses.map(({ text }) => text), 'query');
+  });
+  signal?.throwIfAborted();
+  dimensions ??= batch?.[0]?.length;
+  if (!Array.isArray(batch) || batch.length !== misses.length || Array.from(batch).some((vector) =>
+    vector?.length !== dimensions || !isValidNormalizedVectorValues(vector, dimensions))) {
+    return { error: 'Invalid changed-file embedding batch.' };
+  }
+  if (injected && (corpus.vectors?.length !== corpus.chunks.length * dimensions || !isValidNormalizedVectorValues(corpus.vectors, dimensions))) {
+    return { error: 'Invalid prepared document vectors.' };
+  }
+  for (const [i, { position }] of misses.entries()) vectors[position] = Float64Array.from(batch[i]);
+  return { dimensions };
+}
+
+export async function buildVectorImpactOverlay(root, index, changedPaths, options = {}) {
+  const { signal, runtimeCache } = options;
   signal?.throwIfAborted();
   const semantic = index?.memoryConfig?.impactRanking?.semantic ?? {};
   const threshold = semantic.threshold ?? 0.5;
@@ -104,50 +127,62 @@ export async function buildVectorImpactOverlay(root, index, changedPaths, option
       : options.preparedCorpus ?? prepareVectorImpactCorpus(root, index, options);
     const { status, diagnostics, cacheable, vectorToken, corpus } = state;
     if (status !== 'ready') return { status, diagnostics, cacheable, vectorToken, edges: [] };
-    const paths = [...new Set(changedPaths.map((path) => canonicalizeChangedPath(root, path)).filter(Boolean))];
+    const requestedPaths = options.requestedPaths ?? changedPaths.map((path) => [String(path ?? ''), canonicalizeChangedPath(root, path)]);
+    const paths = [...new Set(requestedPaths.map(([, path]) => path).filter(Boolean))];
     const profiles = paths.map((path) => buildChangedFileProfile(root, path, index?.graph)).filter(Boolean);
     const edges = [];
     const { profile, source } = injected ? corpus.embedding ?? {} : state;
-    if (profiles.length) {
-      const batch = await awaitInference(signal, async () => {
-        const embed = injected ? corpus.embedding?.embed ?? options.embed
-          : (await resolveEmbedder(root, { ...options, profile, source })).embed;
-        signal?.throwIfAborted();
-        return embed(profiles.map(({ text }) => text), 'query');
-      });
+    const { manifest } = corpus;
+    let dimensions = manifest?.dimensions;
+    const cacheRoot = runtimeCache && !injected && !options.embed && profile && Number.isInteger(dimensions) && dimensions > 0 &&
+      Array.isArray(corpus.chunks) && corpus.vectors?.length === corpus.chunks.length * dimensions && runtimeCache.root(root);
+    const token = cacheRoot?.lifecycleToken;
+    const providerIdentityFp = cacheRoot && profileFingerprint(embeddingProfileIdentity(profile));
+    // Compare the original spelling verbatim: normalization would hide aliases.
+    const unsafeSeeds = cacheRoot && new Set(requestedPaths.filter(([original, canonical]) =>
+      canonical && !hasCanonicalSeedSpelling(cacheRoot.root, original, canonical)).map(([, path]) => path));
+    const vectors = new Array(profiles.length);
+    const misses = [];
+    for (const [position, { path, text }] of profiles.entries()) {
+      const key = cacheRoot && !unsafeSeeds.has(path) ? createHash('sha256')
+        .update(`impact-seed-vec-v1\0${cacheRoot.root}\0${providerIdentityFp}\0${dimensions}\0${text}`).digest('hex') : null;
+      const vector = key && runtimeCache.lookupQueryVector(cacheRoot, key, dimensions);
+      if (vector) vectors[position] = vector;
+      else misses.push({ position, key, text });
+    }
+    const counters = cacheRoot ? { queryCacheHits: profiles.length - misses.length, queryCacheMisses: misses.length } : {};
+    if (misses.length) {
+      const batch = await embedMissingSeeds(root, options, { injected, profile, source, corpus, misses, vectors, dimensions });
       signal?.throwIfAborted();
-      const dimensions = corpus.manifest?.dimensions ?? batch?.[0]?.length;
-      if (!Array.isArray(batch) || batch.length !== profiles.length || Array.from(batch).some((vector) =>
-        vector?.length !== dimensions || !isValidNormalizedVectorValues(vector, dimensions))) {
-        return { ...unavailable('Invalid changed-file embedding batch.'), edges: [] };
-      }
-      if (injected && (corpus.vectors?.length !== corpus.chunks.length * dimensions || !isValidNormalizedVectorValues(corpus.vectors, dimensions))) {
-        return { ...unavailable('Invalid prepared document vectors.'), edges: [] };
-      }
-      for (const [position, { path }] of profiles.entries()) {
-        const matches = exactFileMatches(batch[position], corpus, dimensions, path, threshold).slice(0, topK);
-        for (const match of matches) {
-          edges.push({
-            source: `file:${path}`,
-            target: `file:${match.path}`,
-            relation: 'vector_similarity',
-            weight: VECTOR_RELATION_WEIGHT * match.vectorScore,
-            score: Number(match.vectorScore.toFixed(6)),
-            confidence: 'INFERRED_VECTOR_SEMANTIC',
-            heading: boundedEvidence(match.heading, MAX_VECTOR_EVIDENCE_HEADING_CHARS),
-            chunkId: boundedEvidence(match.id, MAX_VECTOR_EVIDENCE_CHUNK_ID_CHARS),
-          });
-        }
+      if (batch.error) return { ...unavailable(batch.error), ...counters, edges: [] };
+      dimensions = batch.dimensions;
+      for (const { key, position } of misses) {
+        if (key) runtimeCache.retainQueryVector(cacheRoot, token, key, vectors[position]);
       }
     }
-    const { manifest } = corpus;
-    return { status: 'available', cacheable, vectorToken, edges, diagnostics: { enabled: true,
+    for (const [position, { path }] of profiles.entries()) {
+      const matches = exactFileMatches(vectors[position], corpus, dimensions, path, threshold).slice(0, topK);
+      for (const match of matches) {
+        edges.push({
+          source: `file:${path}`,
+          target: `file:${match.path}`,
+          relation: 'vector_similarity',
+          weight: VECTOR_RELATION_WEIGHT * match.vectorScore,
+          score: Number(match.vectorScore.toFixed(6)),
+          confidence: 'INFERRED_VECTOR_SEMANTIC',
+          heading: boundedEvidence(match.heading, MAX_VECTOR_EVIDENCE_HEADING_CHARS),
+          chunkId: boundedEvidence(match.id, MAX_VECTOR_EVIDENCE_CHUNK_ID_CHARS),
+        });
+      }
+    }
+    return { status: 'available', cacheable, vectorToken, edges, ...counters, diagnostics: { enabled: true,
       provider: profile?.provider ?? 'injected', model: profile?.model ?? 'injected', source: source ?? 'injected',
       corpusChunks: corpus.chunks.length, threshold, topK,
       embedded: injected ? manifest?.embedded : (manifest?.embedded ?? 0),
       reused: injected ? manifest?.reused : (manifest?.reused ?? corpus.chunks.length) } };
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (error?.name === 'AbortError') throw error;
     // Provider errors may echo changed-file inputs; never surface those strings.
     return { ...unavailable('Changed-file semantic inference failed.'), edges: [] };
   }

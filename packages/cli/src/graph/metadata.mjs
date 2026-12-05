@@ -72,7 +72,8 @@ export function addReferenceEvidence(graph, sourceId, reference) {
 function addTraceabilityTarget(graph, sourceId, root, relation, targetPath, data = {}, config = defaultMemoryConfig()) {
   if (!isLocalRelativeTraceabilityPath(targetPath)) return;
   addReferenceEvidence(graph, sourceId, { targetPath, href: targetPath, relation, data: { confidence: 'CURATED_TRACEABILITY', ...data } });
-  if (!existsSync(resolve(root, targetPath))) return;
+  const exists = graph.traceabilityTargetExists ?? existsSync;
+  if (!exists(resolve(root, targetPath))) return;
   const targetId = `file:${targetPath}`;
   addNode(graph, targetId, 'file', fileNodeMetadata(targetPath, null, config));
   addEdge(graph, sourceId, targetId, relation, { confidence: 'CURATED_TRACEABILITY', ...data });

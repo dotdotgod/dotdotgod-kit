@@ -4,8 +4,7 @@
 
 The derived project-local `.dotdotgod/index.sqlite` uses Node's `DatabaseSync`,
 WAL journal mode and schema version 1. No new runtime dependency is required.
-The [structural graph](validation/CACHE_AND_INDEX.md) remains JSON-backed; the
-advisory impact store is also separate.
+The [structural graph](validation/CACHE_AND_INDEX.md) uses a separate WAL database, `.dotdotgod/graph.sqlite`. Structural-only publication updates changed owners there, not the retrieval queue or advisory impact store.
 
 - `files` records path, source hash, stat tuple, extraction status, and imports.
   `symbols`, `chunks` and `chunks_fts` are replaced with their file in one

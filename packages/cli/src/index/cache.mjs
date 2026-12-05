@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseCommon } from '../cli/usage.mjs';
-import { CACHE_VERSION, rel } from '../primitives.mjs';
+import { CACHE_DIR, CACHE_VERSION, MANIFEST_FILE, rel } from '../primitives.mjs';
 import { readMemoryConfig, memoryConfigSummary } from '../memory/config.mjs';
-import { acquireGraphLock, addEdge, addNode, graphStats, publishGraph, readGraphManifest, readGraphShards } from '../graph/store.mjs';
-import { assertIndexSource, cacheFile, collectIndexFiles, verifyIndexSource } from './files.mjs';
+import { graphStats } from '../graph/store.mjs';
+import { publishStructuralGraph, readStructuralGraph } from '../graph/sqlite-store.mjs';
+import { assertIndexSource, cacheFile, configuredLocalIndexCandidates, discoverIndexPaths, eligibleIndexPaths, missingPath, safeSegments, StructuralInputRace, verifyIndexSource } from './files.mjs';
+import { readGitProof } from './git-checkpoint.mjs';
 import { buildGraph } from '../graph/extract.mjs';
 import { buildOutlines, outlineRecord, readLegacyOutlines } from '../symbols/store.mjs';
 import { DECLARATIONS, EXTRACTOR_ID, LANGUAGE_EXTENSIONS } from '../symbols/languages.mjs';
@@ -35,135 +37,126 @@ function withOutlineState(root, run) {
   } finally { store.close(); }
 }
 
-function fileSnapshot(root, manifest, { mode, forceHashPaths = [], collectContent, config = readMemoryConfig(root) }) {
+function fileSnapshot(root, manifest, { incremental, publication, forceHashPaths = [], collectContent, config = readMemoryConfig(root) }) {
   const memoryConfig = memoryConfigSummary(config);
   const memoryConfigHash = digest(orderedKeys(memoryConfig));
   const old = new Map((Array.isArray(manifest?.files) ? manifest.files : []).map((file) => [file.path, file]));
+  const local = eligibleIndexPaths(configuredLocalIndexCandidates(root, config), config);
+  const checkpoint = manifest?.gitCheckpoint;
+  const priorLocal = manifest?.localIndexCandidates;
+  const fastOptions = incremental && compatible(manifest) && manifest.memoryConfigHash === memoryConfigHash && checkpoint &&
+    Array.isArray(priorLocal) && priorLocal.every(safeSegments) ? { checkpoint, memberPaths: [...priorLocal, ...local] } : null;
+  const fast = fastOptions && readGitProof(root, fastOptions);
+  const proof = fast || (publication ? readGitProof(root) : null);
+  const affected = fast && new Set([...fast.delta, ...checkpoint.symlinkCandidates, ...priorLocal, ...local]);
+  // Seeds can verify existing members but cannot override a removal from discovery.
   const forced = new Set(forceHashPaths);
+  const seeds = fast ? [...forced].filter((path) => old.has(path) && !affected.has(path)) : [];
+  const paths = fast ? eligibleIndexPaths([...affected, ...seeds], config) : discoverIndexPaths(root, config, local);
+  const members = fast && new Set([...fast.members, ...local, ...seeds]);
   const records = new Map();
-  const missing = new Set();
   const content = new Map();
   const changed = [];
-  const files = [];
-  for (const abs of collectIndexFiles(root, config, { candidatesOnly: true })) {
-    const path = rel(root, abs);
-    const record = verifyIndexSource(root, path, config, old.get(path), { mode, force: forced.has(path), keepContent: collectContent && extracts(path) });
-    if (!record) { missing.add(path); continue; }
-    records.set(path, record.source);
-    files.push(record.file);
+  const files = fast ? new Map(old) : new Map();
+  const symlinks = new Set();
+  for (const path of paths) {
+    files.delete(path);
+    if (fast && !members.has(path)) continue;
+    const record = verifyIndexSource(root, path, config, { keepContent: collectContent && extracts(path), onSymlink: () => symlinks.add(path),
+      previous: incremental && !fast && !forced.has(path) ? old.get(path) : undefined });
+    records.set(path, record?.source);
+    if (!record) continue;
+    files.set(path, record.file);
     if (record.content !== undefined) content.set(path, record.content);
     if (old.get(path)?.sha256 !== record.file.sha256) changed.push(path);
-    old.delete(path);
   }
-  return { config, memoryConfig, memoryConfigHash, files, records, missing, content, changed, removed: [...old.keys()] };
+  return { config, memoryConfig, memoryConfigHash, records, content, changed, paths, local, proof, fastOptions: fast ? fastOptions : null, symlinks,
+    files: [...files.keys()].sort().map((path) => files.get(path)), removed: [...old.keys()].filter((path) => !files.has(path)),
+    gitCheckpoint: proof ? { ...proof.state, symlinkCandidates: [...symlinks].sort() } : null };
 }
 
-function refreshReason(manifest, snapshot, outlineStateHash) {
+function refreshReason(manifest, snapshot, outlineStateHash, targetsChanged) {
   if (!manifest) return 'missing';
   if (!compatible(manifest)) return 'schema-mismatch';
   if (manifest.memoryConfigHash !== snapshot.memoryConfigHash) return 'config-changed';
   if (snapshot.removed.length) return 'content-removed';
   if (snapshot.changed.length) return 'content-changed';
   if (manifest.outlineStateHash !== outlineStateHash) return 'outline-changed';
-  return 'fresh';
+  return targetsChanged ? 'targets-changed' : 'fresh';
 }
 
-function nodeOwnedByPath(node, paths) {
-  return paths.has(node.path) || paths.has(node.id?.replace(/^file:/, '')) || paths.has(node.id?.replace(/^test:/, ''));
+function expectedOutlinePolicy(snapshot, committedPolicy) {
+  if (!committedPolicy) return null;
+  try {
+    const { config, files } = snapshot;
+    const ignores = files.filter(({ path, isSymlink }) => basename(path) === '.gitignore' && !isSymlink).map(({ path, sha256 }) => [path, sha256]);
+    return digest({ areas: config.areas, ignores, extractor: EXTRACTOR_ID, declarations: DECLARATIONS, extensions: LANGUAGE_EXTENSIONS, parser: parserIdentity() });
+  } catch { return null; } // The outline runtime is optional for structural extraction.
 }
 
-function mergeIncrementalGraph(previousGraph, changedGraph, changedPaths) {
-  if (!previousGraph) return changedGraph;
-  const changedSet = new Set(changedPaths);
-  const changedNodeIds = new Set(previousGraph.nodes.filter((node) => nodeOwnedByPath(node, changedSet)).map((node) => node.id));
-  for (const node of changedGraph.nodes) if (nodeOwnedByPath(node, changedSet)) changedNodeIds.add(node.id);
-  const graph = { nodes: [], edges: [] };
-  for (const node of previousGraph.nodes) if (!changedNodeIds.has(node.id) && !nodeOwnedByPath(node, changedSet)) addNode(graph, node.id, node.type, Object.fromEntries(Object.entries(node).filter(([key]) => key !== 'id' && key !== 'type')));
-  for (const edge of previousGraph.edges) if (!changedNodeIds.has(edge.source) && !changedNodeIds.has(edge.target)) addEdge(graph, edge.source, edge.target, edge.relation, Object.fromEntries(Object.entries(edge).filter(([key]) => key !== 'source' && key !== 'target' && key !== 'relation')));
-  for (const node of changedGraph.nodes) addNode(graph, node.id, node.type, Object.fromEntries(Object.entries(node).filter(([key]) => key !== 'id' && key !== 'type')));
-  for (const edge of changedGraph.edges) addEdge(graph, edge.source, edge.target, edge.relation, Object.fromEntries(Object.entries(edge).filter(([key]) => key !== 'source' && key !== 'target' && key !== 'relation')));
-  return graph;
-}
-
-function buildFromSnapshot(root, previous, snapshot, reason, outlineStateHash, policy, readOutlineFiles, startedAt) {
-  const { files, records, content, config, memoryConfig, memoryConfigHash, changed, removed } = snapshot;
-  const fullRebuild = !previous?.graph || !compatible(previous) || previous.memoryConfigHash !== memoryConfigHash;
-  const changedPaths = [...changed, ...removed];
-  const selected = new Set(changed);
-  const inputs = fullRebuild ? files : files.filter(({ path }) => selected.has(path));
-  for (const file of inputs) {
-    if (!extracts(file.path) || content.has(file.path)) continue;
-    const record = verifyIndexSource(root, file.path, config, null, { mode: 'verify', keepContent: true });
-    if (record?.file.sha256 !== file.sha256) throw new Error(`Source changed before structural extraction: ${file.path}`);
-    content.set(file.path, record.content);
-    records.set(file.path, record.source);
-  }
-  const extracted = buildGraph(root, inputs.map(({ path }) => join(root, path)), config, content);
-  const rawGraph = fullRebuild ? extracted : mergeIncrementalGraph(previous.graph, extracted, changedPaths);
-  const graph = { nodes: rawGraph.nodes.filter((node) => !['symbol', 'unresolved_import'].includes(node.type)), edges: rawGraph.edges.filter((edge) => !['declares_symbol', 'contains_symbol', 'imports'].includes(edge.relation)) };
-  let currentPolicy;
-  if (policy) {
-    try {
-      // Same identity as outlinePolicy(), using the verified policy-file hashes, not another discovery/read pass.
-      const ignores = files.filter(({ path }) => (path === '.gitignore' || path.endsWith('/.gitignore')) && !records.get(path)?.symlink).map(({ path, sha256 }) => [path, sha256]);
-      currentPolicy = digest({ areas: config.areas, ignores, extractor: EXTRACTOR_ID, declarations: DECLARATIONS, extensions: LANGUAGE_EXTENSIONS, parser: parserIdentity() });
-    } catch { /* The outline runtime is optional for structural extraction. */ }
-  }
-  if (policy && policy === currentPolicy) {
-    const hashes = new Map(files.map(({ path, sha256 }) => [path, sha256]));
-    addOutlineGraph(graph, { files: readOutlineFiles().filter((file) => file.status === 'parsed' && hashes.get(file.path) === file.hash) });
-  }
-  const archiveBodiesIncluded = config.areas.some((area) => area.id === 'archive-body' && area.includeBodiesByDefault !== false);
-  return { version: CACHE_VERSION, schemaVersion: CACHE_VERSION, generatedAt: new Date().toISOString(), archiveBodiesIncluded,
-    memoryConfig, memoryConfigHash, outlineStateHash, files, graph, stats: graphStats(graph),
-    incremental: { enabled: true, fullRebuild, changedFiles: changedPaths.length, refreshReason: reason, elapsedMs: Date.now() - startedAt } };
+function snapshotContent(root, snapshot) {
+  const hashes = new Map(snapshot.files.map(({ path, sha256 }) => [path, sha256]));
+  return (path) => {
+    const record = verifyIndexSource(root, path, snapshot.config, { keepContent: true });
+    if (!record || record.file.sha256 !== hashes.get(path)) throw new StructuralInputRace(`Source changed before structural extraction: ${path}`);
+    if (!snapshot.records.has(path)) snapshot.records.set(path, record.source);
+    return record.content;
+  };
 }
 
 export function buildIndex(root, previous = readIndex(root)) {
   root = realpathSync(root);
   const startedAt = Date.now();
-  const snapshot = fileSnapshot(root, previous, { mode: 'verify', collectContent: true });
-  return withOutlineState(root, (hash, policy, outlines) => buildFromSnapshot(root, previous, snapshot, refreshReason(previous, snapshot, hash), hash, policy, outlines, startedAt));
-}
-
-export function readIndexFromManifest(root, manifest, { cachedIndex } = {}) {
-  for (let attempt = 0; manifest && attempt <= 2; attempt++) {
-    try {
-      const graph = manifest.generation && cachedIndex?.generation === manifest.generation && cachedIndex.memoryConfigHash === manifest.memoryConfigHash && compatible(manifest)
-        ? cachedIndex.graph : readGraphShards(root, manifest);
-      return graph ? { ...manifest, graph } : null;
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      if (attempt < 2) manifest = readGraphManifest(root);
+  const snapshot = fileSnapshot(root, previous, { collectContent: true });
+  const { config, files, content, memoryConfig, memoryConfigHash, changed, removed } = snapshot;
+  return withOutlineState(root, (outlineStateHash, policy, readOutlines) => {
+    const graph = buildGraph(root, files.map(({ path }) => join(root, path)), config, content);
+    if (policy && policy === expectedOutlinePolicy(snapshot, policy)) {
+      const hashes = new Map(files.map(({ path, sha256 }) => [path, sha256]));
+      addOutlineGraph(graph, { files: readOutlines().filter((file) => file.status === 'parsed' && hashes.get(file.path) === file.hash) });
     }
-  }
-  return null;
+    return { version: CACHE_VERSION, schemaVersion: CACHE_VERSION, generatedAt: new Date().toISOString(),
+      archiveBodiesIncluded: archiveBodiesIncluded(config), memoryConfig, memoryConfigHash, outlineStateHash, files, graph, stats: graphStats(graph),
+      gitCheckpoint: snapshot.gitCheckpoint, incremental: { enabled: true, fullRebuild: true, changedFiles: changed.length + removed.length,
+        refreshReason: refreshReason(previous, snapshot, outlineStateHash), elapsedMs: Date.now() - startedAt } };
+  });
 }
 
 export function readIndex(root) {
-  root = realpathSync(root);
-  return readIndexFromManifest(root, readGraphManifest(root));
+  const result = readStructuralGraph(realpathSync(root));
+  if (result.error) throw result.error;
+  return result.index ?? null;
 }
 
-function statusOf(root, index, snapshot, reason, stats = index?.graph) {
+const archiveBodiesIncluded = (config) => config.areas.some((area) => area.id === 'archive-body' && area.includeBodiesByDefault !== false);
+const legacyPath = `${CACHE_DIR}/${MANIFEST_FILE}`;
+const sameBase = (index, base) => Boolean(base && index?.instance === base.instance && index?.generation === base.generation);
+
+function statusOf(root, result, snapshot, reason) {
+  const { index, state } = result;
   const incrementalIndex = incrementalIndexStatus(root);
   const stale = [...snapshot.changed, ...snapshot.removed];
   const ok = reason === 'fresh';
-  return { incrementalIndex, indexEngine: incrementalIndex.present ? 'sqlite-wal' : null,
-    ok, status: ok ? 'fresh' : index ? 'stale' : 'missing', cachePath: rel(root, cacheFile(root)),
+  const structuralEngine = index?.storageEngine ?? (state === 'schema-mismatch' ? 'sqlite-wal' : null);
+  return { incrementalIndex, indexEngine: incrementalIndex.present ? 'sqlite-wal' : null, structuralEngine,
+    ok, status: ok ? 'fresh' : state === 'missing' ? 'missing' : result.error ? 'unavailable' : 'stale',
+    cachePath: structuralEngine === 'json-legacy' ? legacyPath : rel(root, cacheFile(root)),
     indexedFiles: index?.files?.length ?? 0, currentFiles: snapshot.files.length, staleFiles: index ? stale.length : snapshot.files.length,
-    ...(index ? { examples: stale.slice(0, 10), graph: graphStats(stats) } : {}),
-    archiveBodiesIncluded: index?.archiveBodiesIncluded === true, schemaVersion: schemaOf(index), expectedSchemaVersion: CACHE_VERSION,
-    schemaOk: Boolean(index && compatible(index)), reason };
+    ...(index ? { examples: stale.slice(0, 10), graph: index.graph ? graphStats(index.graph) : index.stats } : {}),
+    ...(index?.indexSizeBytes == null ? {} : { indexSizeBytes: index.indexSizeBytes, shards: index.shards }),
+    archiveBodiesIncluded: index?.archiveBodiesIncluded === true, schemaVersion: schemaOf(index) ?? result.cacheVersion ?? null,
+    expectedSchemaVersion: CACHE_VERSION, schemaOk: state === 'sqlite', reason };
 }
 
 // Explicit verification is independent of stat hints; validate uses the full path lists.
 export function verifyIndex(root, config) {
   root = realpathSync(root);
-  const index = readIndex(root);
-  const snapshot = fileSnapshot(root, index, { mode: 'verify', config });
-  const reason = withOutlineState(root, (hash) => refreshReason(index, snapshot, hash));
-  return { status: statusOf(root, index, snapshot, reason), changed: snapshot.changed, removed: snapshot.removed,
+  const result = readStructuralGraph(root);
+  const { index, state, error, targetsChanged } = result;
+  const snapshot = fileSnapshot(root, index, { config });
+  const reason = state === 'sqlite' ? withOutlineState(root, (hash) => refreshReason(index, snapshot, hash, targetsChanged))
+    : state === 'legacy' ? 'schema-mismatch' : state;
+  return { status: statusOf(root, result, snapshot, reason), changed: snapshot.changed, removed: snapshot.removed, error,
     indexedPaths: new Set(index?.files?.map(({ path }) => path)) };
 }
 
@@ -171,70 +164,110 @@ export function getStatus(root) {
   return verifyIndex(root).status;
 }
 
-function assertPublishInputs(root, snapshot, paths, outlineStateHash) {
-  for (const path of paths) assertIndexSource(root, path, snapshot.config, snapshot.records.get(path));
-  if (snapshot.memoryConfigHash !== digest(orderedKeys(memoryConfigSummary(readMemoryConfig(root))))) throw new Error('Configuration changed during structural indexing.');
-  if (outlineStateHash !== withOutlineState(root, (hash) => hash)) throw new Error('Outline index changed during structural indexing.');
+function assertPublishInputs(root, snapshot, outlineStateHash) {
+  const config = readMemoryConfig(root);
+  const local = eligibleIndexPaths(configuredLocalIndexCandidates(root, config), config);
+  if (snapshot.memoryConfigHash !== digest(orderedKeys(memoryConfigSummary(config)))) throw new StructuralInputRace('Configuration changed during structural indexing.');
+  if (outlineStateHash !== withOutlineState(root, (hash) => hash)) throw new StructuralInputRace('Outline index changed during structural indexing.');
+  const proof = readGitProof(root, snapshot.fastOptions ?? undefined);
+  if (digest(proof) !== digest(snapshot.proof) || digest(local) !== digest(snapshot.local) ||
+    (!snapshot.fastOptions && digest(discoverIndexPaths(root, config, local)) !== digest(snapshot.paths))) {
+    throw new StructuralInputRace('Git state or source membership changed during structural indexing.');
+  }
+  const symlinks = new Set();
+  for (const [path, source] of snapshot.records) assertIndexSource(root, path, config, source, () => symlinks.add(path));
+  if (digest([...symlinks].sort()) !== digest([...snapshot.symlinks].sort())) throw new StructuralInputRace('Source aliases changed during structural indexing.');
 }
 
-function refresh(root, options, forcePublish = false) {
-  root = realpathSync(root);
+function refreshOnce(root, options, forcePublish, ready) {
   const startedAt = Date.now();
-  const { cachedIndex, nonblocking, checkReady, forceHashPaths } = options;
-  const scan = (manifest) => fileSnapshot(root, manifest, { mode: forcePublish ? 'verify' : 'fast', forceHashPaths, collectContent: true });
-  let manifest = readGraphManifest(root);
-  let snapshot;
-  let reason;
-  let index;
-  if (manifest && !forcePublish) {
-    snapshot = scan(manifest);
-    reason = withOutlineState(root, (hash) => refreshReason(manifest, snapshot, hash));
+  const { cachedIndex, nonblocking, forceHashPaths } = options;
+  if (!ready()) return null;
+  const result = readStructuralGraph(root, { withGraph: false });
+  if (result.error) throw result.error;
+  const { index: previous, state, base, targetsChanged } = result;
+  let snapshot, reason;
+  if (state === 'sqlite' && !forcePublish) {
+    snapshot = fileSnapshot(root, previous, { incremental: true, publication: true, forceHashPaths });
+    reason = withOutlineState(root, (hash) => refreshReason(previous, snapshot, hash, targetsChanged));
     if (reason === 'fresh') {
-      index = readIndexFromManifest(root, manifest, { cachedIndex });
-      if (index && index.generation === manifest.generation) {
-        index.files = snapshot.files;
-        return { status: statusOf(root, index, snapshot, 'fresh'), index,
-          metadata: { cacheRefreshed: false, elapsedMs: Date.now() - startedAt, refreshReason: 'fresh', schemaVersion: CACHE_VERSION } };
-      }
-    }
-  }
-  if (checkReady && !checkReady()) return null;
-  const release = acquireGraphLock(root, nonblocking);
-  if (!release) return null;
-  try {
-    const authoritative = readGraphManifest(root);
-    const sameBase = manifest?.generation && manifest.generation === authoritative?.generation && manifest.generatedAt === authoritative.generatedAt
-      && manifest.version === authoritative.version && manifest.schemaVersion === authoritative.schemaVersion
-      && manifest.memoryConfigHash === authoritative.memoryConfigHash && manifest.outlineStateHash === authoritative.outlineStateHash;
-    if (!snapshot || !sameBase) snapshot = scan(authoritative);
-    manifest = authoritative;
-    const previous = readIndexFromManifest(root, manifest);
-    const built = withOutlineState(root, (hash, policy, outlines) => {
-      reason = refreshReason(previous, snapshot, hash);
-      if (!forcePublish && reason === 'fresh') return null;
-      return buildFromSnapshot(root, previous, snapshot, reason, hash, policy, outlines, startedAt);
-    });
-    if (!built) {
-      // If the optimistic snapshot is reused, the writer window must not turn it into stale success.
-      if (sameBase) assertPublishInputs(root, snapshot, [...snapshot.records.keys(), ...snapshot.missing], previous.outlineStateHash);
-      index = { ...previous, files: snapshot.files };
-      return { status: statusOf(root, index, snapshot, 'fresh'), index,
+      // A matching in-memory graph avoids expanding any SQLite graph rows.
+      const current = sameBase(cachedIndex, base) && cachedIndex.graph ? { ...previous, graph: cachedIndex.graph }
+        : readCommitted(root, base);
+      if (!ready()) return null;
+      const index = { ...current, files: snapshot.files };
+      return { status: statusOf(root, { ...result, index }, snapshot, 'fresh'), index,
         metadata: { cacheRefreshed: false, elapsedMs: Date.now() - startedAt, refreshReason: 'fresh', schemaVersion: CACHE_VERSION } };
     }
-    const published = publishGraph(root, built, () => {
-      assertPublishInputs(root, snapshot, [...snapshot.records.keys(), ...snapshot.missing], built.outlineStateHash);
-      return !checkReady || checkReady();
+  }
+  const published = publishStructuralGraph(root, (locked) => {
+    snapshot ??= fileSnapshot(root, locked, { publication: true, forceHashPaths, collectContent: true });
+    return withOutlineState(root, (outlineStateHash, policy) => {
+      reason = locked ? refreshReason(locked, snapshot, outlineStateHash, targetsChanged)
+        : state === 'missing' ? 'missing' : 'schema-mismatch';
+      const { config, files, memoryConfig, memoryConfigHash, gitCheckpoint, local, content } = snapshot;
+      return { files, config, memoryConfig, memoryConfigHash, archiveBodiesIncluded: archiveBodiesIncluded(config),
+        gitCheckpoint, localIndexCandidates: local, outlineStateHash, outlinePolicy: expectedOutlinePolicy(snapshot, policy), committedOutlinePolicy: policy ?? null,
+        content, readContent: snapshotContent(root, snapshot), readOutlines: () => withOutlineState(root, (hash, _policy, outlines) => {
+          if (hash !== outlineStateHash) throw new StructuralInputRace('Outline index changed during structural indexing.');
+          return outlines();
+        }), checkInputs: () => { assertPublishInputs(root, snapshot, outlineStateHash); } };
     });
-    if (!published) return null;
-    index = { ...built, generation: published.generation };
-    const { indexSizeBytes, manifestBytes, shardBytes } = published;
-    const status = statusOf(root, index, { ...snapshot, changed: [], removed: [] }, 'fresh');
-    const metadata = { cacheRefreshed: true, previousStatus: previous ? 'stale' : 'missing', previousReason: reason,
-      refreshReason: reason, changedFiles: built.incremental.changedFiles, fullRebuild: built.incremental.fullRebuild,
-      indexedFiles: index.files.length, indexSizeBytes, manifestBytes, shardBytes, elapsedMs: Date.now() - startedAt,
-      indexElapsedMs: built.incremental.elapsedMs, schemaVersion: CACHE_VERSION, archiveBodiesIncluded: index.archiveBodiesIncluded };
-    return { status, index, metadata, manifest: published };
-  } finally { release(); }
+  }, { base, nonblocking, checkReady: ready });
+  if (!published) return null;
+  const elapsedMs = Date.now() - startedAt;
+  const incremental = { enabled: true, ...published.incremental, refreshReason: reason, elapsedMs };
+  const manifest = { ...published, incremental };
+  if (forcePublish) return { manifest };
+  const current = readCommitted(root, published);
+  if (!ready()) return null;
+  const index = { ...manifest, graph: current.graph };
+  const status = statusOf(root, { state: 'sqlite', index }, { ...snapshot, changed: [], removed: [] }, 'fresh');
+  const { indexSizeBytes, walBytes } = published;
+  const metadata = { cacheRefreshed: true, previousStatus: state === 'missing' ? 'missing' : 'stale', previousReason: reason,
+    refreshReason: reason, changedFiles: incremental.changedFiles, fullRebuild: incremental.fullRebuild,
+    indexedFiles: index.files.length, indexSizeBytes, walBytes, elapsedMs, indexElapsedMs: incremental.elapsedMs,
+    schemaVersion: CACHE_VERSION, archiveBodiesIncluded: index.archiveBodiesIncluded };
+  return { status, index, metadata, manifest };
+}
+
+function readCommitted(root, base) {
+  const read = readStructuralGraph(root);
+  if (read.error) throw read.error;
+  if (!sameBase(read.index, base) || read.targetsChanged) {
+    throw new StructuralInputRace('Structural graph changed during materialization.');
+  }
+  return read.index;
+}
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+function refresh(requestedRoot, options, forcePublish = false) {
+  const root = realpathSync(requestedRoot);
+  const rootStat = lstatSync(root, { bigint: true });
+  // Retries belong to the original root and must not retarget a replacement.
+  let canceled = false;
+  const ready = () => {
+    if (canceled) return false;
+    if (options.checkReady?.() === false) { canceled = true; return false; }
+    try {
+      const live = lstatSync(root, { bigint: true });
+      canceled = rootStat.dev !== live.dev || rootStat.ino !== live.ino || realpathSync(requestedRoot) !== root;
+    } catch (error) { if (!missingPath(error)) throw error; canceled = true; }
+    return !canceled;
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = refreshOnce(root, options, forcePublish, ready);
+      if (result || options.nonblocking) return result;
+      throw new StructuralInputRace('Structural graph publication was superseded or canceled.');
+    } catch (error) {
+      const busy = error.code === 'GRAPH_DB_BUSY';
+      if (!busy && !(error instanceof StructuralInputRace)) throw error;
+      if (options.nonblocking) return null;
+      if (attempt || canceled) throw error;
+      if (busy) Atomics.wait(pause, 0, 0, 10);
+    }
+  }
 }
 
 export function readFreshIndex(root, options = {}) {
@@ -252,9 +285,13 @@ export function writeIndex(root, _index) {
 
 export async function runIndex(argv) {
   const options = parseCommon(argv);
+  const preflight = readStructuralGraph(realpathSync(options.root), { withGraph: false });
+  if (preflight.error && preflight.error.code !== 'GRAPH_DB_BUSY') throw preflight.error;
   const outlines = await buildOutlines(options.root);
-  const { index, manifest } = refresh(options.root, {}, true);
-  const result = { ok: true, cachePath: rel(options.root, cacheFile(options.root)), schemaVersion: CACHE_VERSION, indexedFiles: index.files.length, outlines: { refresh: outlines.refresh, unsupported: outlines.files.filter((file) => file.status === 'unsupported').map((file) => file.path), partial: outlines.files.filter((file) => file.status === 'partial').map((file) => file.path) }, nodes: index.graph.nodes.length, edges: index.graph.edges.length, indexSizeBytes: manifest.indexSizeBytes, shards: manifest.graph.shards, incremental: index.incremental, archiveBodiesIncluded: index.archiveBodiesIncluded === true, memoryConfig: index.memoryConfig };
+  const { cachePath, storageEngine, schemaVersion, files, stats, indexSizeBytes, walBytes, shards, incremental, archiveBodiesIncluded, memoryConfig } = writeIndex(options.root);
+  const result = { ok: true, cachePath, storageEngine, schemaVersion, indexedFiles: files.length,
+    outlines: { refresh: outlines.refresh, unsupported: outlines.files.filter((file) => file.status === 'unsupported').map((file) => file.path), partial: outlines.files.filter((file) => file.status === 'partial').map((file) => file.path) },
+    ...stats, indexSizeBytes, walBytes, shards, incremental, archiveBodiesIncluded, memoryConfig };
   if (options.json) console.log(JSON.stringify(result, null, 2));
   else console.log(`✅ index written (${result.indexedFiles} files, ${result.nodes} nodes, ${result.edges} edges, ${(result.indexSizeBytes / 1024).toFixed(1)} KiB, cache: ${result.cachePath})`);
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import fs, { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
@@ -16,6 +17,8 @@ import { buildVectorIndex } from '../src/commands/query.mjs';
 import { ImpactState, withImpactReview } from '../src/context/impact-state.mjs';
 import { reviewProjectImpact } from '../src/context/project.mjs';
 import { ImpactRuntimeCache } from '../src/impact/runtime-cache.mjs';
+import { embeddingProfileIdentity } from '../src/query/embedding-config.mjs';
+import { profileFingerprint } from '../src/query/store.mjs';
 
 const bin = fileURLToPath(new URL('../bin/dotdotgod.mjs', import.meta.url));
 const stateModule = new URL('../src/context/impact-state.mjs', import.meta.url).href;
@@ -46,6 +49,11 @@ function pending(root) {
 test('stdio MCP reuses reports without replaying advisory state; CAS, cancellation and root changes stay live', { timeout: 20000 }, async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'ddg-impact-mcp-')));
   let calls = 0;
+  const canary = 'stdio-private-source-4ebc7da7';
+  const rawVector = [7, 1.23456789012345];
+  const normalized = rawVector.map((value) => value / Math.sqrt(rawVector[0] ** 2 + rawVector[1] ** 2));
+  const responses = [];
+  const logs = [];
   let held;
   const received = Promise.withResolvers();
   const provider = createServer(async (req, res) => {
@@ -54,7 +62,8 @@ test('stdio MCP reuses reports without replaying advisory state; CAS, cancellati
     const { input } = JSON.parse(Buffer.concat(chunks));
     calls += 1;
     if (held) { received.resolve(); await held.promise; }
-    res.end(JSON.stringify({ embeddings: input.map(() => [1, 0]) }));
+    assert(input.every((text) => text.startsWith('query: ')));
+    res.end(JSON.stringify({ embeddings: input.map(() => rawVector) }));
   });
   let client;
   try {
@@ -63,6 +72,7 @@ test('stdio MCP reuses reports without replaying advisory state; CAS, cancellati
     const a = fixture(base, 'A', profile);
     const b = fixture(base, 'B', profile);
     const cli = fixture(base, 'cli-oracle', profile, 'A');
+    for (const root of [a, cli]) writeFileSync(join(root, seed), `// ${canary}\n`);
     for (const root of [a, b, cli]) await buildVectorIndex(root, { profile, embed: async (texts) => texts.map(() => [1, 0]) });
     const env = { ...process.env, HOME: base };
     delete env.DOTDOTGOD_PROJECT_ROOT;
@@ -88,11 +98,13 @@ test('stdio MCP reuses reports without replaying advisory state; CAS, cancellati
     client = new Client({ name: 'impact-cache-session-test', version: '1' }, { capabilities: { roots: { listChanged: true } } });
     let root = a;
     client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: [{ uri: pathToFileURL(root).href }] }));
+    transport.stderr?.on('data', (bytes) => logs.push(bytes));
     await client.connect(transport);
     const call = (contextSessionId, options) => client.callTool({ name: 'project_impact', arguments: { paths: [seed], contextSessionId } }, undefined, options);
     const review = async (session) => {
       const result = await call(session);
       assert.equal(result.isError, undefined, JSON.stringify(result));
+      responses.push(result);
       return result.structuredContent;
     };
     const first = await review();
@@ -148,7 +160,24 @@ test('stdio MCP reuses reports without replaying advisory state; CAS, cancellati
     root = a;
     await client.sendRootsListChanged();
     assert.match((await review()).summary, /docs\/A\.md/);
-    assert.equal(calls, 6, 'switching back must not revive the old report');
+    assert.equal(calls, 6, 'switching back must not revive the old report or query vectors');
+    const fp = profileFingerprint(embeddingProfileIdentity(profile));
+    const key = createHash('sha256').update(`impact-seed-vec-v1\0${a}\0${fp}\0${2}\0Path: ${seed}\n\nText:\n// ${canary}\n`).digest('hex');
+    const fingerprints = [canary, key, 'queryCacheHits', ...normalized.map(String)];
+    for (const value of normalized) {
+      const bytes = Buffer.alloc(8);
+      bytes.writeDoubleLE(value);
+      fingerprints.push(bytes, Buffer.from(bytes).reverse());
+    }
+    assert(existsSync(join(a, '.dotdotgod/graph.sqlite')));
+    assert(existsSync(join(a, '.dotdotgod/index.sqlite')));
+    assert(existsSync(join(a, advisory)));
+    const directory = join(a, '.dotdotgod');
+    const artifacts = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+      .map(({ parentPath, name }) => readFileSync(join(parentPath, name)));
+    for (const bytes of [...artifacts, Buffer.concat(logs), Buffer.from(JSON.stringify(responses))]) {
+      for (const fingerprint of fingerprints) assert(!bytes.includes(fingerprint));
+    }
   } finally {
     held?.resolve();
     await client?.close();

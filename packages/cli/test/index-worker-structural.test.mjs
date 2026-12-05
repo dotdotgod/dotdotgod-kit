@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,6 @@ import { openWriter, workerLease } from '../src/storage/index-store.mjs';
 const cli = fileURLToPath(new URL('../bin/dotdotgod.mjs', import.meta.url));
 const run = promisify(execFile);
 const cache = new URL('../src/index/cache.mjs', import.meta.url).href;
-const manifest = (root) => JSON.parse(fs.readFileSync(join(root, '.dotdotgod/manifest.json'), 'utf8'));
 const headings = (index) => index.graph.nodes.filter(({ type }) => type === 'heading').map(({ title }) => title);
 
 function fixture(t, config = {}) {
@@ -85,7 +84,7 @@ test('package, rules, ignored local memory, policy and directory events publish 
   const baseline = { files: ['docs/README.md'], vectors: 1, queue: 0 };
   assert.deepEqual(retrieval(f.worker), baseline);
   assert.equal(f.resolveEmbedder.mock.callCount(), 1);
-  let generation = manifest(f.root).generation;
+  let generation = readIndex(f.root).generation;
 
   async function verify(path, edit, event = 'change') {
     edit();
@@ -94,7 +93,7 @@ test('package, rules, ignored local memory, policy and directory events publish 
     assert.ok(f.schedule.mock.callCount() > scheduled, `scheduled ${path}`);
     assert.deepEqual(retrieval(f.worker), baseline);
     await f.tick();
-    const next = manifest(f.root).generation;
+    const next = readIndex(f.root).generation;
     assert.notEqual(next, generation, path);
     generation = next;
     assert.deepEqual(retrieval(f.worker), baseline);
@@ -111,37 +110,37 @@ test('package, rules, ignored local memory, policy and directory events publish 
   assert.ok(!readIndex(f.root).files.some(({ path }) => path === 'manual/intro.txt'));
   await f.tick();
   await f.worker.tier2Pending;
-  assert.equal(manifest(f.root).generation, generation);
+  assert.equal(readIndex(f.root).generation, generation);
   assert.equal(f.worker.structuralDirty, false);
   assert.equal(f.resolveEmbedder.mock.callCount(), 1);
 });
 
-test('foreground in a separate process holds graph.lock while the worker defers and retries', { timeout: 12_000 }, async (t) => {
+test('foreground in a separate process holds the WAL writer lock while the worker defers and retries', { timeout: 12_000 }, async (t) => {
   const f = fixture(t, { indexing: { backgroundEmbeddings: false } });
   await f.tick();
-  const old = manifest(f.root).generation;
+  const old = readIndex(f.root).generation;
   f.write('AGENTS.md', '# Published by foreground\n');
   f.event('AGENTS.md');
   const staged = join(f.home, 'staged');
   const resume = join(f.home, 'resume');
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
+    import { DatabaseSync } from 'node:sqlite';
     import { readFreshIndex } from ${JSON.stringify(cache)};
     const [root, staged, resume] = process.argv.slice(1);
-    const write = fs.writeFileSync;
-    fs.writeFileSync = (path, ...args) => {
-      write(path, ...args);
-      if (typeof path !== 'string' || !path.includes('/generations/') || !path.endsWith('/other.json')) return;
-      write(staged, '');
-      const state = new Int32Array(new SharedArrayBuffer(4));
-      const deadline = Date.now() + 6000;
-      while (!fs.existsSync(resume)) {
-        if (Date.now() > deadline) throw new Error('foreground was not resumed');
-        Atomics.wait(state, 0, 0, 5);
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (sql === 'SELECT total_changes() AS count') {
+        fs.writeFileSync(staged, '');
+        const state = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + 6000;
+        while (!fs.existsSync(resume)) {
+          if (Date.now() > deadline) throw new Error('foreground was not resumed');
+          Atomics.wait(state, 0, 0, 5);
+        }
       }
+      return prepare.call(this, sql);
     };
-    syncBuiltinESMExports();
     console.log(readFreshIndex(root).index.generation);
   `, f.root, staged, resume], { env: { ...process.env, HOME: f.home }, cwd: f.root, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = once(child, 'close');
@@ -150,33 +149,30 @@ test('foreground in a separate process holds graph.lock while the worker defers 
   let stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
-  await until(() => fs.existsSync(staged), 'foreground stages shards');
+  await until(() => fs.existsSync(staged), 'foreground stages graph rows');
   await f.tick();
   assert.equal(f.worker.structuralDirty, true);
   assert.equal(retrieval(f.worker).queue, 0);
-  assert.equal(manifest(f.root).generation, old);
+  assert.equal(readIndex(f.root).generation, old);
   assert.ok(headings(readIndex(f.root)).includes('Rules'));
   fs.writeFileSync(resume, '');
   assert.deepEqual(await closed, [0, null], stderr);
-  const published = manifest(f.root);
+  const published = readIndex(f.root);
   assert.notEqual(published.generation, old);
   assert.equal(published.generation, stdout.trim());
-  const shards = Object.values(published.graph.shards).flatMap(Object.values);
-  assert.equal(shards.length, 6);
-  for (const path of shards) {
-    assert.ok(path.startsWith(`.dotdotgod/graph/generations/${published.generation}/`));
-    assert.ok(Array.isArray(JSON.parse(fs.readFileSync(join(f.root, path), 'utf8'))));
-  }
+  assert.equal(published.storageEngine, 'sqlite-wal');
+  assert.equal(published.shards, null);
+  assert.ok(headings(published).includes('Published by foreground'));
   assert.ok(headings(readIndex(f.root)).includes('Published by foreground'));
   await f.tick();
   assert.equal(f.worker.structuralDirty, false);
-  assert.equal(manifest(f.root).generation, published.generation, 'retry does not republish an already fresh index');
+  assert.equal(readIndex(f.root).generation, published.generation, 'retry does not republish an already fresh index');
   f.write('AGENTS.md', '# Published by worker\n');
   f.event('AGENTS.md');
   await f.tick();
   const { stdout: cliOutput } = await run(process.execPath, [cli, 'graph', 'impact', f.root, '--changed', 'AGENTS.md', '--json'],
     { cwd: f.root, env: { ...process.env, HOME: f.home } });
-  assert.notEqual(manifest(f.root).generation, published.generation);
+  assert.notEqual(readIndex(f.root).generation, published.generation);
   assert.ok(headings(readIndex(f.root)).includes('Published by worker'));
   assert.equal(JSON.parse(cliOutput).metadata.cacheRefreshed, false);
 });
@@ -185,14 +181,14 @@ for (const reason of ['lease loss', 'root switch/shutdown']) {
   test(`staged work does not publish after ${reason}`, async (t) => {
     const f = fixture(t, { indexing: { backgroundEmbeddings: false } });
     await f.tick();
-    const before = manifest(f.root).generation;
+    const before = readIndex(f.root).generation;
     f.write('AGENTS.md', '# Revoked work\n');
     f.event('AGENTS.md');
     let revoked = false;
-    const write = fs.writeFileSync;
-    const hook = t.mock.method(fs, 'writeFileSync', (path, ...args) => {
-      write(path, ...args);
-      if (revoked || typeof path !== 'string' || !path.includes('/generations/') || !path.endsWith('/other.json')) return;
+    const prepare = DatabaseSync.prototype.prepare;
+    const hook = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      const statement = prepare.call(this, sql);
+      if (revoked || sql !== 'SELECT total_changes() AS count') return statement;
       revoked = true;
       if (reason === 'lease loss') {
         const db = openWriter(f.root, undefined, { nonblocking: true });
@@ -200,13 +196,13 @@ for (const reason of ['lease loss', 'root switch/shutdown']) {
           db.setMeta('worker_lease', JSON.stringify({ pid: process.pid, token: 'successor', expiresAt: Date.now() + 30_000 }));
         } finally { db.close(); }
       } else Atomics.store(f.stopped, 0, 1); // The same fence used by the server before switching roots or shutting down.
+      return statement;
     });
-    syncBuiltinESMExports();
     try { await f.tick(); }
-    finally { hook.mock.restore(); syncBuiltinESMExports(); }
+    finally { hook.mock.restore(); }
     assert.equal(revoked, true);
-    assert.equal(manifest(f.root).generation, before);
-    assert.deepEqual(fs.readdirSync(join(f.root, '.dotdotgod/graph/generations')), [before]);
+    assert.equal(readIndex(f.root).generation, before);
+    assert.ok(!headings(readIndex(f.root)).includes('Revoked work'));
     if (reason === 'lease loss') assert.equal(workerLease(f.worker.store).token, 'successor');
     await f.worker.close();
     assert.equal(f.worker.structuralDirty, false);

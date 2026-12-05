@@ -24,7 +24,7 @@ export { buildDocumentationMap, formatDocumentationTree } from './memory/documen
 export { isReadmeIndexPath, retrievalMetadataForPath } from './graph/metadata.mjs';
 export { buildGraph } from './graph/extract.mjs';
 export { addDeterministicSemanticEdges } from './graph/semantic.mjs';
-export { buildIndex, writeIndex, readIndex, getStatus, runIndex, runStatus, readFreshIndex, graphSummary } from './index/cache.mjs';
+export { buildIndex, writeIndex, readIndex, getStatus, verifyIndex, runIndex, runStatus, readFreshIndex, graphSummary } from './index/cache.mjs';
 export { runValidate } from './validate/run.mjs';
 export { buildImpactReport, buildCompactImpactReport } from './impact/report.mjs';
 export { startImpactGraphServer } from './graph-view/server.mjs';

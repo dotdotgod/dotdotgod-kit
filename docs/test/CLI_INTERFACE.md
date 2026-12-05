@@ -22,12 +22,13 @@ Use disposable roots and deterministic local embeddings; never race writers
 against a shared cache. From the repository root:
 
 ```bash
-node --test packages/cli/test/{index-cache-fastpath,index-atomic-publish,index-worker-structural}.test.mjs
+node --test packages/cli/test/{index-git-freshness,index-cache-fastpath,index-atomic-publish,index-worker-structural}.test.mjs
 node --test packages/cli/test/context/{mcp,impact-state}.test.mjs
 ```
 
-- Freshness fixtures compare hashes and the rebuilt graph with live bytes and count shard parses. On an edited fixture, `status` and `validate --check-index` must detect stale bytes even with matching stat hints. Compare paths and bytes under `.dotdotgod/` before and after: no writes or new sidecars.
-- Publication fixtures interleave separate writers/readers, kill a staging writer, prune generations and reject bad shard paths. Inspect the manifest: all six shards must belong to the same committed generation. A structural-only watcher edit must publish with an empty retrieval queue, without adding SQLite rows; lease revocation or shutdown must prevent publication.
+- Freshness fixtures compare hashes and the rebuilt graph with live bytes and check cold materialization and matching-generation graph reuse. On an edited fixture, `status` and `validate --check-index` must detect stale bytes even with matching stat hints. Compare paths and bytes under `.dotdotgod/` before and after: no writes or new sidecars.
+- Compare supported Git lookup with independent discovery after staged edits, reverts, local-area changes and symlink retargets. Count path probes, including forced seeds. Unsupported settings must fall back; a clean non-Git file with a matching high-resolution tuple must not be reopened on lazy lookup. Test an unrelated access change separately from loss of read access to a checked Markdown anchor: the latter must invalidate an MCP report hit.
+- Publication fixtures exercise v15 no-write reads, transactional migration, reader snapshots, writer crashes, lease revocation and input races. Verify corrupt/unsafe databases and siblings stay intact. A structural-only worker edit must publish without retrieval or advisory writes. Run `node --test packages/cli/test/graph-sqlite-*.test.mjs` for store compatibility and unchanged-owner assertions.
 - For CLI/MCP parity, use equivalent independent project states and the same ordered seeds. Compare CLI `graph impact --compact` output with the stdio MCP `project_impact` compact summary, normalizing only fixture roots/transport framing. Check candidates, order, explanations, scores, warnings, omissions and semantic status, not the CLI JSON envelope or session fields. Check the first post-edit call reports refreshed and a safe repeated hit reports fresh, not refreshed.
 - For clearance on a warmed report cache, exercise two session IDs at one root. Inspect `impact.sqlite` to confirm a hit clears only the caller's unchanged revisions; interleave a re-edit to prove compare-and-swap protects it. Abort on hits and misses, switch roots, and check an unbound call does not open the advisory store. Assert cache and work counters, not just identical summaries.
 

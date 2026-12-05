@@ -174,6 +174,7 @@ export function runValidate(argv) {
       }
     }
   }
+  let indexStatus;
   if (options.checkIndex) {
     let outlines;
     try { outlines = outlineStatus(root); }
@@ -181,12 +182,15 @@ export function runValidate(argv) {
     if (!outlines.ok) addError(existsSync(indexPath(root)) ? indexPath(root) : outlinePath(root), 'OUTLINE_INDEX_STALE', `Outline index: ${outlines.reason}${outlines.paths.length ? ` (${outlines.paths.join(', ')})` : ''}`, null, 'run `dotdotgod index <root>` to refresh outlines and graph metadata; validation does not parse, embed or repair.');
     for (const path of outlines.unsupported ?? []) addWarning(join(root, path), 'OUTLINE_LANGUAGE_UNSUPPORTED', 'Source language is not supported by the current outline extraction matrix.');
     try {
-      const { status, changed, removed, indexedPaths } = verifyIndex(root, memoryConfig);
+      const { status, changed, removed, indexedPaths, error } = verifyIndex(root, memoryConfig);
+      indexStatus = status;
+      if (error) throw error;
+      const structuralPath = join(root, status.cachePath);
       const fix = 'run `dotdotgod index <root>` to refresh the graph index.';
-      if (status.status === 'missing') addError(cacheFile(root), 'INDEX_MISSING', 'Expected .dotdotgod index cache.', null, 'run `dotdotgod index <root>` to build the graph index.');
+      if (status.status === 'missing') addError(structuralPath, 'INDEX_MISSING', 'Expected .dotdotgod index cache.', null, 'run `dotdotgod index <root>` to build the graph index.');
       else {
-        if (!status.schemaOk) addError(cacheFile(root), 'INDEX_SCHEMA_MISMATCH', `Index schema is ${String(status.schemaVersion)}; expected ${CACHE_VERSION}.`, null, 'run `dotdotgod index <root>` to rebuild the cache with the current schema.');
-        if (status.reason === 'config-changed' || status.reason === 'outline-changed') addError(cacheFile(root), 'INDEX_STALE', `Graph index: ${status.reason}.`, null, fix);
+        if (!status.schemaOk) addError(structuralPath, 'INDEX_SCHEMA_MISMATCH', `Index schema is ${String(status.schemaVersion)}; expected ${CACHE_VERSION}.`, null, 'run `dotdotgod index <root>` to rebuild the cache with the current schema.');
+        if (['config-changed', 'outline-changed', 'targets-changed'].includes(status.reason)) addError(structuralPath, 'INDEX_STALE', `Graph index: ${status.reason}.`, null, fix);
         for (const path of changed) {
           if (!indexedPaths.has(path)) addError(join(root, path), 'INDEX_MISSING_FILE', 'File is not present in the current graph index.', null, fix);
           else addError(join(root, path), 'INDEX_STALE', 'File fingerprint differs from the current graph index.', null, fix);
@@ -216,7 +220,7 @@ export function runValidate(argv) {
     const content = readFileSync(gitignore, 'utf8').split('\n').map((line) => line.trim());
     for (const required of requiredIgnores) if (!content.includes(required)) addError(gitignore, 'MISSING_GITIGNORE_ENTRY', `Expected .gitignore entry: ${required}`, null, `add ${required} to .gitignore so it stays untracked.`);
   }
-  if (options.json) console.log(JSON.stringify({ ok: errors.length === 0, errors, warnings }, null, 2));
+  if (options.json) console.log(JSON.stringify({ ok: errors.length === 0, errors, warnings, ...(indexStatus ? { indexStatus } : {}) }, null, 2));
   else {
     for (const w of warnings) {
       console.log(`⚠ ${w.file} [${w.code}] ${w.message}`);

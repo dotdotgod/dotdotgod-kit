@@ -185,9 +185,9 @@ test('read-only expansion on cold or mismatched caches succeeds empty, never ref
   const impact = run('expand', ...args, '--with-impact', '--', '[[PUBLIC]]');
   assert.equal(impact.status, 2);
   assert.match(impact.stderr, /--with-impact.*--no-write/);
-  for (const schemaVersion of [undefined, CACHE_VERSION]) {
+  for (const schemaVersion of [CACHE_VERSION - 2, CACHE_VERSION]) {
     write('.dotdotgod/manifest.json', JSON.stringify({
-      version: CACHE_VERSION - 1, schemaVersion,
+      version: schemaVersion === CACHE_VERSION ? 15 : CACHE_VERSION - 2, schemaVersion,
       graph: { nodes: [{ id: 'file:docs/PUBLIC.md', type: 'file', path: 'docs/PUBLIC.md' }], edges: [] },
     }));
     const stale = snapshot(root);
@@ -204,7 +204,7 @@ test('shared expansion filters explicit and fuzzy candidates before ranking and 
   });
   const paths = ['docs/PUBLIC_DOC.md', 'docs/private/PUBLIC_DOC.md', 'docs/private/PRIVATE_DOC.md', 'docs/plan/PRIVATE_PLAN.md', 'docs/archive/PRIVATE_ARCHIVE.md', 'docs/credentials.md'];
   const nodes = paths.map((path) => ({ id: `file:${path}`, type: 'file', path }));
-  write('.dotdotgod/manifest.json', JSON.stringify({ version: CACHE_VERSION, graph: { nodes, edges: [] } }));
+  write('.dotdotgod/manifest.json', JSON.stringify({ version: 15, graph: { nodes, edges: [] } }));
   const before = snapshot(root);
   const options = { readOnly: true, scope: 'shared', includeArchive: true, fuzzy: true, maxResults: 1 };
   const prompt = '[[PUBLIC_DOC]] [[PRIVATE_PLAN]] [[docs/credentials.md]] PRIVATE_DOC PRIVATE_ARCHIVE';

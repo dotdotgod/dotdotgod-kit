@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, extname, isAbsolute, join, relative } from 'node:path';
-import { CACHE_DIR, MANIFEST_FILE, rel } from '../primitives.mjs';
+import { CACHE_DIR, rel } from '../primitives.mjs';
 import { defaultMemoryConfig, isSecretLikePathPattern, readMemoryConfig, resolveMemoryArea } from '../memory/config.mjs';
 
 const INDEX_TEXT_EXTENSIONS = new Set([
@@ -48,10 +48,12 @@ export function shouldIndexPath(path, config = defaultMemoryConfig()) {
 }
 
 function gitIndexCandidates(root) {
-  const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0 && /not a git repository/i.test(result.stderr)) return null;
-  if (result.status !== 0) throw new Error(`Cannot discover index files: ${result.stderr.trim()}`);
+  if (result.status !== 0 || result.stderr || (result.stdout && !result.stdout.endsWith('\0'))) {
+    throw new Error(`Cannot discover index files: ${result.stderr.trim() || 'invalid Git output'}`);
+  }
   return result.stdout.split('\0').filter(Boolean);
 }
 
@@ -71,7 +73,9 @@ function walkIndexCandidates(root, config = readMemoryConfig(root)) {
   return files;
 }
 
-function addConfiguredLocalMemoryCandidates(root, candidates, config, limit = 5000) {
+export function configuredLocalIndexCandidates(root, config) {
+  const candidates = new Set();
+  const limit = 5000;
   let added = 0;
   const addPath = (path) => {
     if (added >= limit) return;
@@ -98,12 +102,14 @@ function addConfiguredLocalMemoryCandidates(root, candidates, config, limit = 50
       addPath(join(root, base));
     }
   }
+  return candidates;
 }
 
 export const missingPath = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 export const safeReadFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-const safeSegments = (path) => !/[\\\\\0]/.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..');
-const sourceChanged = (path) => new Error(`Source changed during structural indexing: ${path}`);
+export const safeSegments = (path) => typeof path === 'string' && !isAbsolute(path) && !/[\\\\\0]/.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..');
+export class StructuralInputRace extends Error {}
+const sourceChanged = (path) => new StructuralInputRace(`Source changed during structural indexing: ${path}`);
 
 // Stop at the first symlink (including ancestors); never stat through it blindly.
 function inspectPath(root, path) {
@@ -123,10 +129,11 @@ function inspectPath(root, path) {
   return null;
 }
 
-function indexSource(root, path, config) {
+function indexSource(root, path, config, onSymlink) {
   const entry = inspectPath(root, path);
   if (entry?.stat.isFile()) return entry;
   if (!entry?.stat.isSymbolicLink()) return null;
+  onSymlink?.(path);
   let target;
   try { target = relative(root, realpathSync(join(root, path))); }
   catch (error) { if (missingPath(error) || error.code === 'ELOOP') return null; throw error; }
@@ -135,12 +142,18 @@ function indexSource(root, path, config) {
   return resolved?.stat.isFile() ? { ...resolved, symlink: true } : null;
 }
 
+export const eligibleIndexPaths = (paths, config) => [...new Set(paths)]
+  .filter((path) => safeSegments(path) && shouldIndexPath(path, config)).sort();
+
+export function discoverIndexPaths(root, config, local = configuredLocalIndexCandidates(root, config)) {
+  const paths = gitIndexCandidates(root) ?? walkIndexCandidates(root, config);
+  return eligibleIndexPaths([...paths, ...local], config);
+}
+
 export function collectIndexFiles(root, config = readMemoryConfig(root), { candidatesOnly = false } = {}) {
   const canonicalRoot = realpathSync(root);
-  const candidates = new Set(gitIndexCandidates(canonicalRoot) ?? walkIndexCandidates(canonicalRoot, config));
-  addConfiguredLocalMemoryCandidates(canonicalRoot, candidates, config);
-  return [...candidates].filter((path) => safeSegments(path) && shouldIndexPath(path, config))
-    .sort().filter((path) => candidatesOnly || indexSource(canonicalRoot, path, config)).map((path) => join(root, path));
+  return discoverIndexPaths(canonicalRoot, config)
+    .filter((path) => candidatesOnly || indexSource(canonicalRoot, path, config)).map((path) => join(root, path));
 }
 
 function statFields(stat) {
@@ -151,30 +164,30 @@ function sameStat(a, b) {
   return a && b && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
 }
 
-export function verifyIndexSource(root, path, config, previous, { mode, force, keepContent }) {
+export function verifyIndexSource(root, path, config, { keepContent, onSymlink, previous } = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const source = indexSource(root, path, config);
+    const source = indexSource(root, path, config, onSymlink);
     if (!source) {
       if (attempt) throw sourceChanged(path);
       return null;
     }
     const fields = statFields(source.stat);
     const highRes = source.stat.mtimeNs % 1_000_000n !== 0n || source.stat.ctimeNs % 1_000_000n !== 0n;
-    if (mode === 'fast' && !force && !source.symlink && highRes && previous?.sha256 && sameStat(fields, previous)) {
+    if (!source.symlink && highRes && previous?.sha256 && sameStat(fields, previous)) {
       accessSync(source.abs, constants.R_OK);
-      return { file: { path, sha256: previous.sha256, ...fields }, source };
+      return { file: { path, sha256: previous.sha256, ...fields, isSymlink: false }, source };
     }
     try {
       const fd = openSync(source.abs, safeReadFlags);
       try {
         const before = fstatSync(fd, { bigint: true });
-        const opened = indexSource(root, path, config);
+        const opened = indexSource(root, path, config, onSymlink);
         if (!before.isFile() || before.dev !== source.stat.dev || !sameStat(before, source.stat) || opened?.abs !== source.abs || !sameStat(opened.stat, before)) continue;
         const bytes = readFileSync(fd);
         const after = fstatSync(fd, { bigint: true });
-        const live = indexSource(root, path, config);
+        const live = indexSource(root, path, config, onSymlink);
         if (live?.abs !== source.abs || !sameStat(before, after) || !sameStat(after, live.stat)) continue;
-        return { file: { path, sha256: createHash('sha256').update(bytes).digest('hex'), ...fields }, source,
+        return { file: { path, sha256: createHash('sha256').update(bytes).digest('hex'), ...fields, isSymlink: Boolean(source.symlink) }, source,
           content: keepContent ? bytes.toString('utf8') : undefined };
       } finally { closeSync(fd); }
     } catch (error) {
@@ -184,10 +197,10 @@ export function verifyIndexSource(root, path, config, previous, { mode, force, k
   throw sourceChanged(path);
 }
 
-export function assertIndexSource(root, path, config, source) {
-  const live = indexSource(root, path, config);
+export function assertIndexSource(root, path, config, source, onSymlink) {
+  const live = indexSource(root, path, config, onSymlink);
   if (!source && !live) return;
-  if (!source || live?.abs !== source.abs || !sameStat(live.stat, source.stat)) throw sourceChanged(path);
+  if (!source || live?.abs !== source.abs || live.symlink !== source.symlink || live.stat.dev !== source.stat.dev || !sameStat(live.stat, source.stat)) throw sourceChanged(path);
   accessSync(live.abs, constants.R_OK);
 }
 
@@ -197,6 +210,6 @@ export function fingerprint(file) {
 }
 
 export function cacheFile(root) {
-  return join(root, CACHE_DIR, MANIFEST_FILE);
+  return join(root, CACHE_DIR, 'graph.sqlite');
 }
 

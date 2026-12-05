@@ -142,10 +142,9 @@ export function readGraphShards(root, manifest) {
   }
 }
 
-const lockPath = `${CACHE_DIR}/graph.lock`;
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
-function recoverLock(root) {
+function recoverLock(root, lockPath) {
   let owner;
   try { owner = readCacheJson(root, lockPath); }
   catch (error) {
@@ -172,7 +171,7 @@ function recoverLock(root) {
   return true;
 }
 
-export function acquireGraphLock(root, nonblocking) {
+export function acquireGraphLock(root, nonblocking, lockPath = `${CACHE_DIR}/graph.lock`) {
   cacheStat(root, CACHE_DIR, true, true);
   const lock = join(root, lockPath);
   const token = randomUUID();
@@ -183,7 +182,7 @@ export function acquireGraphLock(root, nonblocking) {
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (performance.now() >= deadline) throw new Error('Structural graph lock timed out.');
-      if (recoverLock(root)) continue;
+      if (recoverLock(root, lockPath)) continue;
       if (nonblocking) return null;
       Atomics.wait(pause, 0, 0, 10);
       continue;
