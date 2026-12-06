@@ -32,6 +32,19 @@ node --test packages/cli/test/context/{mcp,impact-state}.test.mjs
 - For CLI/MCP parity, use equivalent independent project states and the same ordered seeds. Compare CLI `graph impact --compact` output with the stdio MCP `project_impact` compact summary, normalizing only fixture roots/transport framing. Check candidates, order, explanations, scores, warnings, omissions and semantic status, not the CLI JSON envelope or session fields. Check the first post-edit call reports refreshed and a safe repeated hit reports fresh, not refreshed.
 - For clearance on a warmed report cache, exercise two session IDs at one root. Inspect `impact.sqlite` to confirm a hit clears only the caller's unchanged revisions; interleave a re-edit to prove compare-and-swap protects it. Abort on hits and misses, switch roots, and check an unbound call does not open the advisory store. Assert cache and work counters, not just identical summaries.
 
+## Flexible Documentation Paths
+
+Run these fixture suites from the repository root. They use disposable projects; do not rebuild the checkout’s index for these checks.
+
+```bash
+node --test packages/cli/test/flexible-{init,corpus,retrieval,hosts,graph}.test.mjs
+```
+
+- Init: compare all six bundled templates under `docs`, `docs/team`, `handbook` and `.` between CLI and POSIX fallback. Assert dry-run/no writes, repeat/no changes, byte-exact existing README preservation and root-conflict denial. Use `git check-ignore --no-index` to distinguish `plan/x.md` from `packages/app/plan/x.md`.
+- Map and retrieval: compare canonical IDs across cold, prepared and worker refresh paths. Check external discovery with a missing primary, `./` rendering at `.`, policy changes, alias retargeting and unchanged code selection.
+- MCP: check `documentationRoot`, dry-run and write confirmation; check canonical impact IDs and ordinary `project_load` selection under configured exclusions. Do not use Pi’s shared-only `/dd:load` as the ordinary MCP map oracle.
+- Graph export: verify safe canonical endpoints, local/unsafe omissions and Markdown-only grouping at `.`; run `pnpm --filter @dotdotgod/obsidian run test` for vault payload and graph-path validation.
+
 ## Smoke Commands
 
 Successful smoke commands:

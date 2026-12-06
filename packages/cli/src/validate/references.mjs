@@ -1,7 +1,8 @@
-import { statSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import { posix } from 'node:path';
 import { findTraceabilityLinksRegion } from '../docs/traceability.mjs';
 import { resolveMemoryArea } from '../memory/config.mjs';
+import { joinDocRoot, resolveContainedPath } from '../memory/paths.mjs';
+import { rel } from '../primitives.mjs';
 
 const blank = (text) => text.replace(/[^\n\r]/g, ' ');
 const unescape = (text) => text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
@@ -12,9 +13,9 @@ const escaped = (text, index) => {
   return count % 2 === 1;
 };
 
-function visibleContent(content) {
+function visibleContent(content, includeGeneratedLinks) {
   const region = findTraceabilityLinksRegion(content);
-  let text = region.status === 'present'
+  let text = !includeGeneratedLinks && region.status === 'present'
     ? content.slice(0, region.start) + blank(content.slice(region.start, region.end)) + content.slice(region.end)
     : content;
   const tokens = /<!--[\s\S]*?(?:-->|(?![\s\S]))|^ {0,3}(`{3,}|~{3,})[^\n]*/gm;
@@ -54,8 +55,8 @@ function destination(text, start) {
   return depth === 0 && i > begin ? { href: text.slice(begin, i), end: i } : null;
 }
 
-export function extractMemoryReferences(content) {
-  let text = visibleContent(content);
+export function extractMemoryReferences(content, { includeGeneratedLinks = false } = {}) {
+  let text = visibleContent(content, includeGeneratedLinks);
   const references = [];
   const code = [];
   const lineAt = (offset) => content.slice(0, offset).split('\n').length;
@@ -67,6 +68,8 @@ export function extractMemoryReferences(content) {
   });
   const definitions = new Map();
   text = text.replace(/^ {0,3}\[([^\]\n]+)\]:[ \t]*(.*)$/gm, (match, label, value) => {
+    // Footnote bodies are prose, not destinations. Leave them visible for link parsing.
+    if (label.startsWith('^')) return match;
     const parsed = destination(value, 0);
     if (parsed && !definitions.has(labelKey(label))) definitions.set(labelKey(label), parsed.href);
     return blank(match);
@@ -107,26 +110,37 @@ export function extractMemoryReferences(content) {
   return references;
 }
 
+export const isExternalReference = href => /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href) && !/^[a-z]:/i.test(href);
+
+// Keep parent segments intact until resolveContainedPath has inspected them.
+export function rawReferencePath(sourceId, path, sourceRelative) {
+  return /^(?:[/\\]|[a-z]:)/i.test(path.trimStart()) || !sourceRelative
+    ? path : joinDocRoot(posix.dirname(sourceId), path);
+}
+
 export function sharedLocalReferences(content, root, file, config) {
-  const source = resolveMemoryArea(relative(root, file).split('\\').join('/'), config);
+  const sourceId = rel(root, file);
+  const source = resolveMemoryArea(sourceId, config);
   if (source?.scope !== 'shared') return [];
   const errors = [];
   for (const item of extractMemoryReferences(content)) {
-    if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(item.href)) continue;
+    if (isExternalReference(item.href)) continue;
     let path;
     try { path = decodeURIComponent(item.href.split(/[?#]/)[0]); } catch { continue; }
     if (!path) continue;
-    const base = item.kind === 'markdown-link' || /^\.\.?\//.test(path) ? dirname(file) : root;
-    const target = relative(root, resolve(base, path)).split('\\').join('/');
-    if (target === '..' || target.startsWith('../')) continue;
-    if (item.kind === 'inline-code') {
-      const configuredDirectory = (config.areas ?? []).some((area) => (area.paths ?? []).some((pattern) => pattern === `${target}/**`));
-      let directory = configuredDirectory;
-      try { directory ||= statSync(resolve(root, target)).isDirectory(); } catch { /* Missing concrete paths still receive scope checks. */ }
-      if (directory) continue;
+    const raw = rawReferencePath(sourceId, path, item.kind === 'markdown-link' || /^\.\.?[/\\]/.test(path));
+    let checked;
+    try { checked = resolveContainedPath(root, raw, { allowRoot: true, mustExist: false }); }
+    catch { continue; } // Invalid targets are handled by link integrity, not scope classification.
+    const logical = posix.normalize(raw.replaceAll('\\', '/')).replace(/\/$/, '');
+    if (item.kind === 'inline-code' && (checked.stat?.isDirectory()
+      || config.areas.some(area => area.paths.includes(logical + '/**')))) continue;
+    for (const target of new Set([logical, checked.canonicalId])) {
+      const area = resolveMemoryArea(target, config);
+      if (area?.scope !== 'local') continue;
+      errors.push({ ...item, target, sourceArea: source.id, targetArea: area.id });
+      break;
     }
-    const area = resolveMemoryArea(target, config);
-    if (area?.scope === 'local') errors.push({ ...item, target, sourceArea: source.id, targetArea: area.id });
   }
   return errors;
 }

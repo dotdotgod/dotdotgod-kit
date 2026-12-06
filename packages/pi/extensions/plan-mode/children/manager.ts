@@ -6,6 +6,7 @@ import { createParentRegistry, type PendingLaunch, type ChildBinding } from "./p
 import type { Json } from "./channel.ts";
 import { PolicyRuntime } from "../policy/runtime.ts";
 import { resolveInvocation, type Invocation } from "../policy/invocation.ts";
+import { readPlanRoutes } from "../runtime/paths.ts";
 import { planWriteTarget } from "../policy/markdown.ts";
 
 interface ManagedChild {terminalId:string;launch:PendingLaunch;generation:number;status:string;root:string;planDirectory:string}
@@ -25,7 +26,7 @@ export class ChildManager {
  }
  private async decide(binding:ChildBinding,operation:Json){
   const child=this.children.get(binding.terminalId);
-  this.policy.refresh(binding.root);
+  this.policy.refresh(binding.root, readPlanRoutes(binding.root).planDirectory);
   if(!child||child.generation!==this.policy.generation||child.launch.signal.aborted)return {allow:false,reasonCode:"Parent policy changed or run revoked"};
   if(!operation||typeof operation!=="object"||Array.isArray(operation))return {allow:false,reasonCode:"Invalid child operation"};
   const op=operation as Record<string,unknown>;

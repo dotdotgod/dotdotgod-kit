@@ -66,7 +66,7 @@ describe("load-project discovery", () => {
 			markdownFiles: ["docs/spec/README.md", "docs/spec/domain/DETAILS.md", "docs/spec/domain/ReadMe.MD"],
 			readmeFiles: ["docs/spec/README.md", "docs/spec/domain/ReadMe.MD"],
 		}]);
-		assert.deepEqual(reads.mock.calls.map(({ arguments: [path] }) => path), ["docs", "docs/spec", "docs/spec/domain"].map(path => join(root, path)));
+		assert.deepEqual(reads.mock.calls.map(({ arguments: [path] }) => path), ["docs", "docs/spec", "docs/spec/domain"].map(path => join(fs.realpathSync(root), path)));
 	});
 
 	it("checks each marker once without reading directories when opted out", (t) => {

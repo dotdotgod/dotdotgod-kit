@@ -72,11 +72,16 @@ The graph also creates `memory_area:*` nodes with area label, role, scope, fresh
 
 Impact ranking uses this metadata as the bounded memory-policy component capped at `20`. Structural, configured traceability, and request-local vector relations affect ranking only through weighted PPR; direct, curated, test, semantic, and node-type evidence receive no separate score or ordering bonus. Memory policy complements rather than replaces graph connectivity, while reasons preserve the strongest direct relation as explanation evidence.
 
-## Load Documentation Summary Policy
+## Documentation Corpus and Selection
 
-`load.documentationSummary.exclude` is separate from `memory.areas` on purpose. Memory areas classify retrieval roles and graph-index inclusion, while the documentation-summary policy controls both the Markdown tree rendered by Pi and the CLI vector-query corpus. Both built-in and materialized workspace defaults exclude `docs/plan` and `docs/archive`, but neither policy is derived from local-memory scope. An explicit empty exclusion list opts both directories into the tree and query corpus without changing their memory classification or graph archive-body policy.
+`memory/paths.mjs` separates normalized roots, file IDs, patterns and real targets. It keeps raw spellings for component checks against the real workspace root, including existing ancestors of missing targets. Internal `..` cannot cancel an unsafe ancestor; outside, dangling and looping links fail. Safety checks apply to both logical and canonical paths. Reads verify regular-file identity; init, traceability and Pi write checks reject symlink traversal and multiply linked files and recheck preconditions. Those checks are not atomic with host mutations.
 
-The CLI owns validation, normalization, fallback defaults, and config display. The Pi adapter reads the root config directly, discovers included Markdown recursively, and renders a prefix-compressed documentation tree. CLI query applies the same exclusion policy before vector indexing.
+`memory/corpus.mjs` supplies common Markdown membership for map, query, validation and traceability. The primary root is `docs` by default, can be nested, or can be `.`. For a non-workspace root the corpus can include explicit external exact Markdown paths and `dir/**` roots, not baseline entrypoints. Eligible external areas still work if the primary is missing. Reserved and secret-like paths, dependencies and build/cache directories are pruned. Hidden paths such as `.github` require concrete opt-in; a catch-all does not opt them in. Directory symlinks are not walked. Internal file aliases must pass safety and selection at both ends and deduplicate by canonical ID.
+
+- Ordinary CLI map and MCP `project_load` map honor `load.documentationSummary.exclude`. Omission defaults to the resolved plan/archive routes; explicit `[]` removes only that filter. Query additionally applies gitignore and the requested scope.
+- The read-only decision map uses its bounded shared view. Pi `/dd:load` applies shared-only selection as well as the configured exclusions; Pi's focused results use prepared shared query. Plan/archive routes are local for shared-only corpus selection, independently of graph area labels or Git ignore policy.
+- Validation adds local documents on request; it and traceability sync can reach eligible required targets independently of that flag. Traceability sync also excludes `traceability.exclude` and otherwise uses the shared corpus.
+- The versioned documentation cache policy includes root, load exclusions and external area selections. Prepared reads recheck alias eligibility; policy or alias changes must not surface stale docs. The code corpus and command traceability fields are outside this change.
 
 ## Legacy Load Pinned Fields
 
@@ -84,11 +89,11 @@ The CLI owns validation, normalization, fallback defaults, and config display. T
 
 ## Validation Policy
 
-Validation owns schema checks for the optional config. Projects may omit the config file. Memory scope and git tracking are related but separate: local-memory defaults still require `docs/plan`, `docs/archive`, and `.dotdotgod` to be ignored. Custom memory scopes do not automatically create gitignore rules.
+Validation owns schema checks for the optional config. Projects may omit the config file. Memory scope and git tracking are related but separate: resolved plan and archive routes are ignored by default, with top-level routes anchored; `.dotdotgod` is always required. Explicit whole-tree sharing can remove the requirement for a route, but arbitrary local areas do not generate ignore entries.
 
 Optional `description` and `clarify` fields are metadata for humans and agent skills. They must be valid strings/arrays when present, but they do not affect path matching, inclusion policy, traceability enforcement, impact ranking weights, or default config initialization. Load documentation-summary exclusions are validated independently and do not reclassify memory areas.
 
-The same config file can define `traceability.required` and `traceability.exclude` arrays. When absent, the default traceability policy requires `docs/spec/**` and excludes `**/README.md`. Custom required arrays replace the default list, which lets projects move behavior-traceability enforcement to other shared documentation areas while keeping the traceability block schema unchanged.
+The same config file can define `traceability.required` and `traceability.exclude` arrays. When absent, the default traceability policy requires the documentation root’s `spec/**` and excludes `**/README.md`. Custom required arrays replace the default list, which lets projects move behavior-traceability enforcement to other shared documentation areas while keeping the traceability block schema unchanged.
 
 ## Related Behavior and Verification
 
@@ -96,14 +101,6 @@ The same config file can define `traceability.required` and `traceability.exclud
 - Verification doc: [`docs/test/MEMORY_AREA_CONFIG.md`](../test/MEMORY_AREA_CONFIG.md).
 - Neighboring config specs: [`docs/spec/TRACEABILITY_CONFIG.md`](../spec/TRACEABILITY_CONFIG.md), [`docs/spec/VALIDATION_CONFIG.md`](../spec/VALIDATION_CONFIG.md), and [`docs/spec/CONFIG_COMMAND.md`](../spec/CONFIG_COMMAND.md).
 
-## Future Extension Points
+## Root Resolution and Routing
 
-Possible later additions:
-
-- a load policy enum such as `eager`, `indexed`, `targeted`, or `excluded`
-- per-command memory profiles
-- explicit archive-body opt-in command flags
-
-## Root Resolution
-
-The CLI config resolver is the canonical boundary for `documentation.root`. It validates and normalizes the root, derives default areas and policies from it, then overlays explicitly configured policy properties without rewriting their paths. Runtime consumers use the resolved root or resolved memory-area metadata rather than inferring ownership from a literal `docs/` prefix.
+The resolver derives defaults from the root once, then overlays explicit properties without rebasing them. At `.` the default `docs` area matches Markdown only (`**/*.md`) and there is no second area for the workspace README. `active-task-intent` resolves the active plan route; archive body takes precedence over archive map. Only absence of a corresponding role permits the root-relative default. Native grants separately verify concrete, contained routes and host representability; broader discovery never broadens writes.

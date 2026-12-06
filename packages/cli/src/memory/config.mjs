@@ -1,8 +1,11 @@
-import { isAbsolute, join, normalize, resolve } from 'node:path';
+import { isAbsolute, join, normalize, posix, resolve } from 'node:path';
+import { isValidDocumentationRoot, isValidPathPattern, joinDocRoot, matchPathPattern, normalizeDocumentationRoot, normalizePathPattern } from './paths.mjs';
 import { rel } from '../primitives.mjs';
 import { isKebabCase } from '../docs/markdown.mjs';
 import { validateEmbeddingProfile } from '../query/embedding-config.mjs';
 import { readConfigJson, validateDecisionProfile } from '../decision/config.mjs';
+
+export { isSecretLikePathPattern, isValidDocumentationRoot, isValidPathPattern, matchPathPattern, normalizeDocumentationRoot, normalizePathPattern } from './paths.mjs';
 
 const MEMORY_CONFIG_FILE = 'dotdotgod.config.json';
 export const DEFAULT_DOCUMENTATION_ROOT = 'docs';
@@ -65,20 +68,20 @@ const DEFAULT_FUZZY_LOW_SIGNAL_TERMS = [
   '계획', '문서', '수정', '업데이트', '버전', '정보', '확인', '테스트',
 ];
 function memoryAreasForRoot(documentationRoot = DEFAULT_DOCUMENTATION_ROOT) {
-  const d = (path = '') => path ? `${documentationRoot}/${path}` : documentationRoot;
+  const d = path => joinDocRoot(documentationRoot, path);
   return [
   { id: 'rules', label: 'Agent Rules', paths: ['AGENTS.md'], scope: 'shared', freshness: 'fresh', role: 'agent-working-rules', priority: 100, includeBodiesByDefault: true },
   { id: 'agent-entrypoint', label: 'Agent Entrypoints', paths: ['CLAUDE.md', 'CODEX.md'], scope: 'shared', freshness: 'fresh', role: 'agent-specific-entrypoint', priority: 85, includeBodiesByDefault: true },
   { id: 'project-overview', label: 'Project Overview', paths: ['README.md'], scope: 'shared', freshness: 'fresh', role: 'project-map', priority: 85, includeBodiesByDefault: true },
-  { id: 'docs-index', label: 'Docs Index', paths: ['docs/README.md'], scope: 'shared', freshness: 'fresh', role: 'documentation-routing-map', priority: 90, includeBodiesByDefault: true },
-  { id: 'spec', label: 'Product Specs', paths: ['docs/spec/**'], scope: 'shared', freshness: 'fresh', role: 'behavior-truth', priority: 80, includeBodiesByDefault: true },
-  { id: 'architecture', label: 'Architecture', paths: ['docs/arch/**'], scope: 'shared', freshness: 'fresh', role: 'architecture-rationale', priority: 75, includeBodiesByDefault: true },
-  { id: 'test', label: 'Tests', paths: ['docs/test/**'], scope: 'shared', freshness: 'fresh', role: 'verification-knowledge', priority: 70, includeBodiesByDefault: true },
-  { id: 'active-plan', label: 'Active Plans', paths: ['docs/plan/**'], scope: 'local', freshness: 'fresh', role: 'active-task-intent', priority: 95, includeBodiesByDefault: true },
-  { id: 'archive-map', label: 'Archive Map', paths: ['docs/archive/README.md'], scope: 'local', freshness: 'stale', role: 'historical-memory-map', priority: 65, includeBodiesByDefault: true },
-  { id: 'archive-body', label: 'Archive Body', paths: ['docs/archive/**'], excludePaths: ['docs/archive/README.md'], scope: 'local', freshness: 'stale', role: 'historical-memory-body', priority: 20, includeBodiesByDefault: false },
-  { id: 'docs', label: 'Project Documentation', paths: [d('**')], scope: 'shared', freshness: 'fresh', role: 'project-documentation', priority: 60, includeBodiesByDefault: true },
-  ].map(area => ({ ...area, paths: area.paths.map(path => path.replace(/^docs(?=\/|$)/, documentationRoot)), excludePaths: (area.excludePaths ?? []).map(path => path.replace(/^docs(?=\/|$)/, documentationRoot)) }));
+  { id: 'docs-index', label: 'Docs Index', paths: [d('README.md')], scope: 'shared', freshness: 'fresh', role: 'documentation-routing-map', priority: 90, includeBodiesByDefault: true },
+  { id: 'spec', label: 'Product Specs', paths: [d('spec/**')], scope: 'shared', freshness: 'fresh', role: 'behavior-truth', priority: 80, includeBodiesByDefault: true },
+  { id: 'architecture', label: 'Architecture', paths: [d('arch/**')], scope: 'shared', freshness: 'fresh', role: 'architecture-rationale', priority: 75, includeBodiesByDefault: true },
+  { id: 'test', label: 'Tests', paths: [d('test/**')], scope: 'shared', freshness: 'fresh', role: 'verification-knowledge', priority: 70, includeBodiesByDefault: true },
+  { id: 'active-plan', label: 'Active Plans', paths: [d('plan/**')], scope: 'local', freshness: 'fresh', role: 'active-task-intent', priority: 95, includeBodiesByDefault: true },
+  { id: 'archive-map', label: 'Archive Map', paths: [d('archive/README.md')], scope: 'local', freshness: 'stale', role: 'historical-memory-map', priority: 65, includeBodiesByDefault: true },
+  { id: 'archive-body', label: 'Archive Body', paths: [d('archive/**')], excludePaths: [d('archive/README.md')], scope: 'local', freshness: 'stale', role: 'historical-memory-body', priority: 20, includeBodiesByDefault: false },
+  { id: 'docs', label: 'Project Documentation', paths: [documentationRoot === '.' ? '**/*.md' : d('**')], scope: 'shared', freshness: 'fresh', role: 'project-documentation', priority: 60, includeBodiesByDefault: true },
+  ].filter(area => documentationRoot !== '.' || area.id !== 'docs-index');
 }
 const DEFAULT_MEMORY_AREAS = memoryAreasForRoot();
 
@@ -204,45 +207,68 @@ export function clonePlanModePolicy(policy = DEFAULT_PLAN_MODE_POLICY) {
   };
 }
 
-export function normalizeDocumentationRoot(value = DEFAULT_DOCUMENTATION_ROOT) {
-  return String(value).trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '');
-}
-export function isValidDocumentationRoot(value) {
-  if (typeof value !== 'string' || !value.trim() || /^[A-Za-z]:[\\/]/.test(value) || /^[/\\]{2}/.test(value) || value.trim().startsWith('/')) return false;
-  const root = normalizeDocumentationRoot(value);
-  if (!root || root === '.' || root.split('/').some(part => part === '..' || !part || /[*?\[\]{}]/.test(part)) || isSecretLikePathPattern(root)) return false;
-  const first = root.split('/')[0];
-  return first !== 'dotdotgod.config.json' && first !== '.dotdotgod';
-}
 export function defaultMemoryConfig({ documentationRoot = DEFAULT_DOCUMENTATION_ROOT } = {}) {
   const root = normalizeDocumentationRoot(documentationRoot);
-  return { source: 'default', documentation: { root }, areas: memoryAreasForRoot(root).map(cloneArea), traceability: cloneTraceabilityPolicy({ ...DEFAULT_TRACEABILITY_POLICY, required: [`${root}/spec/**`] }), validation: cloneValidationPolicy(), impactRanking: cloneImpactRankingPolicy(), referenceExpansion: cloneReferenceExpansionPolicy(), load: cloneLoadPolicy({ ...DEFAULT_LOAD_POLICY, documentationSummary: { exclude: [`${root}/plan`, `${root}/archive`] } }), planMode: clonePlanModePolicy() };
-}
-
-export function normalizePathPattern(value = '') {
-  return value.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$|^\/+/, '');
-}
-
-export function isValidPathPattern(value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
-  const normalized = normalizePathPattern(value);
-  if (!normalized || normalized.startsWith('../') || normalized.includes('/../') || normalized === '..') return false;
-  if (normalized.includes('*') && !(normalized.endsWith('/**') || normalized.startsWith('**/'))) return false;
-  return true;
-}
-
-export function matchPathPattern(path, pattern) {
-  const normalized = normalizePathPattern(path);
-  const normalizedPattern = normalizePathPattern(pattern);
-  if (normalizedPattern.endsWith('/**')) {
-    const prefix = normalizedPattern.slice(0, -3);
-    return normalized === prefix || normalized.startsWith(`${prefix}/`);
+  if (root === null) throw new TypeError('Invalid documentation root.');
+  const rawRoot = documentationRoot.trim();
+  const d = path => joinDocRoot(root, path);
+  const areas = memoryAreasForRoot(root).map(cloneArea);
+  if (rawRoot !== root) {
+    const rawAreas = memoryAreasForRoot(rawRoot.replaceAll('\\', '/').replace(/\/+$/, ''));
+    for (const area of areas) {
+      const paths = rawAreas.find(other => other.id === area.id).paths;
+      if (!area.paths.includes('**/*.md') && paths.some((path, index) => path !== area.paths[index])) area.rawPaths = paths;
+    }
   }
-  if (normalizedPattern.startsWith('**/')) {
-    const suffix = normalizedPattern.slice(3);
-    return normalized === suffix || normalized.endsWith(`/${suffix}`);
+  return { source: 'default', documentation: { root, ...(rawRoot !== root ? { rawRoot } : {}) }, areas, traceability: cloneTraceabilityPolicy({ ...DEFAULT_TRACEABILITY_POLICY, required: [d('spec/**')] }), validation: cloneValidationPolicy(), impactRanking: cloneImpactRankingPolicy(), referenceExpansion: cloneReferenceExpansionPolicy(), load: cloneLoadPolicy({ ...DEFAULT_LOAD_POLICY, documentationSummary: { exclude: [d('plan'), d('archive')] } }), planMode: clonePlanModePolicy() };
+}
+
+function roleDirectory(config, kind, raw) {
+  const areas = config.areas ?? [];
+  const role = kind === 'plan' ? 'active-task-intent' : 'historical-memory-body';
+  let selected = areas.filter(area => area.role === role);
+  if (kind === 'archive' && selected.length === 0) selected = areas.filter(area => area.role === 'historical-memory-map');
+  if (selected.length === 0) {
+    const root = config.documentation?.rawRoot ?? config.documentation?.root ?? DEFAULT_DOCUMENTATION_ROOT;
+    return directoryPath(joinDocRoot(root.replace(/\/+$/, ''), kind), raw);
   }
-  return normalized === normalizedPattern;
+
+  const paths = new Set();
+  for (const area of selected) {
+    const declared = area.rawPaths ?? area.paths;
+    if (!Array.isArray(declared) || !declared.length) return null;
+    for (const value of declared) {
+      if (!isValidPathPattern(value)) return null;
+      let path = value.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (path.endsWith('/**')) path = path.slice(0, -3);
+      // An exact Markdown map names a file; its containing directory is the archive.
+      else if (area.role === 'historical-memory-map' && /\.md$/i.test(path)) path = posix.dirname(path);
+      const directory = directoryPath(path, raw);
+      if (!directory) return null;
+      paths.add(directory);
+    }
+  }
+  return paths.size === 1 ? [...paths][0] : null;
+}
+
+function directoryPath(path, raw) {
+  const canonical = normalizePathPattern(path);
+  return canonical && canonical !== '.' && normalizeDocumentationRoot(path) ? (raw ? path : canonical) : null;
+}
+
+function resolveRoleDirectory(config, kind, raw) {
+  const directory = !config.errors?.length && roleDirectory(config, kind, raw);
+  if (!directory) throw Object.assign(new Error(`No unambiguous ${kind} directory is available.`), { code: `${kind.toUpperCase()}_DIRECTORY_UNAVAILABLE` });
+  return directory;
+}
+
+// Canonical routes are for policy matching; use raw routes for filesystem verification.
+export function resolvePlanDirectory(config, { raw = false } = {}) {
+  return resolveRoleDirectory(config, 'plan', raw);
+}
+
+export function resolveArchiveDirectory(config, { raw = false } = {}) {
+  return resolveRoleDirectory(config, 'archive', raw);
 }
 
 function areaMatchesPath(area, path) {
@@ -283,11 +309,6 @@ function normalizeValidationPolicy(raw) {
       } : undefined,
     },
   });
-}
-
-export function isSecretLikePathPattern(value = '') {
-  const normalized = normalizePathPattern(value);
-  return /(^|\/)(\.env|\.npmrc|\.pypirc|id_rsa|id_dsa|id_ed25519|credentials?|secrets?)(\.|\/|$)/i.test(normalized);
 }
 
 // Legacy planMode.writablePaths is accepted but discarded on normalization.
@@ -341,15 +362,14 @@ export function validatePlanModePolicy(policy, { allowAbsolutePaths = false } = 
   return errors;
 }
 
-function normalizeLoadPolicy(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return cloneLoadPolicy();
+function normalizeLoadPolicy(raw, fallbackExclude) {
   const normalize = (values) => (Array.isArray(values) ? [...new Set(values.map(normalizePathPattern))] : []);
   return cloneLoadPolicy({
     pinnedPaths: [],
     pinnedBodies: [],
     documentationSummary: {
-      exclude: raw.documentationSummary?.exclude === undefined
-        ? DEFAULT_LOAD_POLICY.documentationSummary.exclude
+      exclude: raw?.documentationSummary?.exclude === undefined
+        ? fallbackExclude
         : normalize(raw.documentationSummary.exclude),
     },
   });
@@ -368,10 +388,13 @@ export function requiresTraceability(path = '', config = defaultMemoryConfig()) 
 }
 
 function normalizeMemoryArea(raw) {
+  const rawPaths = Array.isArray(raw.paths) ? raw.paths : [];
+  const paths = rawPaths.map(normalizePathPattern);
   return withOptionalAreaMetadata({
     id: raw.id,
     label: raw.label ?? raw.id,
-    paths: Array.isArray(raw.paths) ? raw.paths.map(normalizePathPattern) : [],
+    paths,
+    ...(paths.some((path, index) => path !== rawPaths[index]) ? { rawPaths: [...rawPaths] } : {}),
     excludePaths: Array.isArray(raw.excludePaths) ? raw.excludePaths.map(normalizePathPattern) : [],
     scope: raw.scope,
     freshness: raw.freshness,
@@ -552,8 +575,11 @@ export function validateMemoryConfigData(data, root = '.', file = MEMORY_CONFIG_
         if (clarify.editRules !== undefined && (!Array.isArray(clarify.editRules) || clarify.editRules.some((value) => typeof value !== 'string' || !value.trim()))) add('MEMORY_CONFIG_INVALID_CLARIFY_EDIT_RULES', `${prefix}.clarify.editRules`, 'Expected an array of non-empty strings.');
       }
     }
-    for (const pattern of area.paths ?? []) {
-      if (exactIncluded.has(pattern) && !(area.excludePaths ?? []).includes(pattern)) add('MEMORY_CONFIG_OVERLAP', `${prefix}.paths`, `Path pattern also appears in ${exactIncluded.get(pattern)}: ${pattern}`);
+    const canonicalExcludes = Array.isArray(area.excludePaths) ? area.excludePaths.map(normalizePathPattern) : [];
+    for (const raw of Array.isArray(area.paths) ? area.paths : []) {
+      const pattern = normalizePathPattern(raw);
+      if (!pattern) continue;
+      if (exactIncluded.has(pattern) && !canonicalExcludes.includes(pattern)) add('MEMORY_CONFIG_OVERLAP', `${prefix}.paths`, `Path pattern also appears in ${exactIncluded.get(pattern)}: ${pattern}`);
       else exactIncluded.set(pattern, `${prefix}.paths`);
     }
   }
@@ -577,19 +603,21 @@ export function readMemoryConfig(root = '.', { data, errors } = readProjectConfi
   const indexing = { watch: true, backgroundEmbeddings: true };
   if (errors.length > 0) return { ...defaultMemoryConfig(), indexing, source: MEMORY_CONFIG_FILE, errors };
   if (data === undefined) return { ...defaultMemoryConfig(), indexing, errors: [] };
-  const documentationRoot = normalizeDocumentationRoot(data.documentation?.root ?? DEFAULT_DOCUMENTATION_ROOT);
-  const defaults = defaultMemoryConfig({ documentationRoot });
+  const defaults = defaultMemoryConfig({ documentationRoot: data.documentation?.root ?? DEFAULT_DOCUMENTATION_ROOT });
   const configuredAreas = data.memory?.areas?.map(normalizeMemoryArea) ?? [];
+  const areas = configuredAreas.length > 0 ? configuredAreas : defaults.areas;
+  const routeConfig = { documentation: defaults.documentation, areas };
+  const loadExclude = ['plan', 'archive'].map(kind => roleDirectory(routeConfig, kind, false) ?? joinDocRoot(defaults.documentation.root, kind));
   return {
     ...defaults,
     source: MEMORY_CONFIG_FILE,
     indexing: { ...indexing, ...data.indexing },
-    areas: configuredAreas.length > 0 ? configuredAreas : defaults.areas,
+    areas,
     traceability: data.traceability === undefined ? defaults.traceability : normalizeTraceabilityPolicy(data.traceability),
     validation: data.validation === undefined ? defaults.validation : normalizeValidationPolicy(data.validation),
     impactRanking: normalizeImpactRankingPolicy(data.impactRanking),
     referenceExpansion: normalizeReferenceExpansionPolicy(data.referenceExpansion),
-    load: data.load === undefined ? defaults.load : normalizeLoadPolicy(data.load),
+    load: normalizeLoadPolicy(data.load, loadExclude),
     planMode: data.planMode === undefined ? defaults.planMode : normalizePlanModePolicy(data.planMode),
     errors: [],
   };
@@ -612,7 +640,7 @@ function serializableMemoryArea(area) {
 export function defaultDotdotgodConfigData({ documentationRoot = DEFAULT_DOCUMENTATION_ROOT } = {}) {
   const config = defaultMemoryConfig({ documentationRoot });
   return {
-    documentation: { ...config.documentation },
+    documentation: { root: config.documentation.root },
     memory: {
       areas: (config.areas ?? []).map(serializableMemoryArea),
     },

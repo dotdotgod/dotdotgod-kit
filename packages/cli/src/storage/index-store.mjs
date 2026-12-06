@@ -135,6 +135,11 @@ export function openWriter(root, legacyLock, { existingOnly = false, nonblocking
         store.setMeta('schema_version', '1');
         store.setMeta('instance', randomUUID());
       }
+      if (!store.sql('PRAGMA table_info(files)').all().some(({ name }) => name === 'doc_origin')) {
+        db.exec(`ALTER TABLE files ADD COLUMN doc_origin TEXT; ALTER TABLE files ADD COLUMN doc_raw TEXT;
+          ALTER TABLE files ADD COLUMN doc_symlink INTEGER; ALTER TABLE files ADD COLUMN doc_dev TEXT;
+          ALTER TABLE files ADD COLUMN doc_ctime TEXT`);
+      }
       migrateLegacyCachesIfPresent(root, store, legacyLock);
     });
     return store;
@@ -251,9 +256,10 @@ class IndexStore {
   replaceFile(file, symbols, chunks) {
     this.clearFile(file.path);
     const dir = posix.dirname(file.path);
-    this.sql('INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(file.path, dir, file.kind ?? 'code',
+    this.sql('INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(file.path, dir, file.kind ?? 'code',
       file.mtime_ms ?? -1, file.size ?? -1, String(file.ino ?? ''), file.hash, file.status, file.language ?? null,
-      file.lineCount, file.sourceLength, JSON.stringify(file.imports ?? []), Date.now());
+      file.lineCount, file.sourceLength, JSON.stringify(file.imports ?? []), Date.now(),
+      file.doc_origin ?? null, file.doc_raw ?? null, file.doc_symlink ?? null, file.doc_dev ?? null, file.doc_ctime ?? null);
     const insertSymbol = this.sql('INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     for (const symbol of symbols) insertSymbol.run(symbol.id, file.path, symbol.name, symbol.name.toLowerCase(), symbol.qualifiedName,
       symbol.qualifiedName.toLowerCase(), symbol.ownerId, symbol.kind, symbol.signature, symbol.documentation, symbol.startLine,

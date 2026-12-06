@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
 const exports = ['.', './bin/dotdotgod.mjs', './context', './decision', './hooks',
-  './hooks/antigravity', './impact', './memory/config', './server'];
+  './hooks/antigravity', './impact', './memory/config', './memory/corpus', './memory/paths', './server'];
 const patches = ['bash', 'c-sharp', 'cpp', 'powershell', 'rust', 'tsx', 'typescript']
   .map((name) => `src/symbols/parsers/tree-sitter-${name}.wasm`);
 const parserLicenses = ['BASH', 'C', 'CPP', 'CSHARP', 'POWERSHELL', 'RUST', 'TYPESCRIPT'];

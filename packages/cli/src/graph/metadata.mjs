@@ -5,6 +5,7 @@ import { rel } from '../primitives.mjs';
 import { headingToAnchor } from '../docs/markdown.mjs';
 import { extractDotdotgodTraceabilityBlocks, isLocalRelativeTraceabilityPath } from '../docs/traceability.mjs';
 import { defaultMemoryConfig, resolveMemoryArea } from '../memory/config.mjs';
+import { isManagedDocPath } from '../memory/corpus.mjs';
 import { addEdge, addNode } from './store.mjs';
 
 export function isReadmeIndexPath(path = '') {
@@ -15,7 +16,7 @@ function retrievalSignalsForPath(path = '', config = defaultMemoryConfig()) {
   const signals = [];
   const definition = resolveMemoryArea(path, config);
   if (definition) signals.push('memory-area', `scope:${definition.scope}`, `freshness:${definition.freshness}`);
-  if (path.startsWith('docs/')) signals.push('docs-path');
+  if (isManagedDocPath(path, config)) signals.push('docs-path');
   if (isReadmeIndexPath(path)) signals.push('readme-index');
   return signals;
 }

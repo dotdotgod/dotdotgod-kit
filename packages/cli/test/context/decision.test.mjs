@@ -369,13 +369,21 @@ test('read-only prefetch makes no cache writes, uses keyword/shared and --, and 
 test('abort during read-only query processing rejects and never marks a prefetch loaded', async (t) => {
   const { root, state, config, evaluate } = fixture(t, host);
   const auth = realpathSync(join(root, 'docs/spec/AUTH.md'));
+  const open = fs.openSync;
   const read = fs.readFileSync;
+  let authFd;
   let controller;
   let reads = 0;
+  t.mock.method(fs, 'openSync', function (path, ...args) {
+    const fd = open(path, ...args);
+    if (path === auth) authFd = fd;
+    return fd;
+  });
   t.mock.method(fs, 'readFileSync', function (path, ...args) {
     const content = read(path, ...args);
-    if (path === auth) {
-      assert.match(content, /Shared auth contract/);
+    if (authFd !== undefined && path === authFd) {
+      authFd = undefined;
+      assert.match(content.toString('utf8'), /Shared auth contract/);
       reads += 1;
       controller.abort();
     }

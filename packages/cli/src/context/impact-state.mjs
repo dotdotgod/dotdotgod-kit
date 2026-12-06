@@ -8,8 +8,10 @@ import { enqueueDirtyPath, inspectIndexPath, openWriter } from '../storage/index
 import {
   impactFingerprint,
   impactPath,
+  impactPathForRoutes,
   impactReminder,
   resolveDocumentationRoot,
+  resolveImpactRoutes,
   sanitizeDisplayPath,
 } from './impact-path.mjs';
 
@@ -102,10 +104,10 @@ export class ImpactState {
   }
 
   mark(paths) {
-    const docRoot = resolveDocumentationRoot(this.root);
-    const names = [...new Set(paths.map((path) => impactPath(this.root, path, docRoot)).filter(Boolean))];
+    const routes = resolveImpactRoutes(this.root);
+    const names = [...new Set(paths.map(path => impactPathForRoutes(this.root, path, routes)).filter(Boolean))];
     if (!names.length) return { becameNonEmpty: false };
-    const entries = names.map((path) => ({ path, fingerprint: impactFingerprint(this.root, path) ?? null }));
+    const entries = names.map(path => ({ path, fingerprint: impactFingerprint(this.root, path, routes) ?? null }));
     const result = this.tx((db) => {
       const now = Date.now();
       const hadActive = Boolean(db.prepare('SELECT 1 FROM pending WHERE session=? AND expires_at > ? LIMIT 1').get(this.sessionId, now));
@@ -125,8 +127,6 @@ export class ImpactState {
   }
 
   snapshot(paths) {
-    const docRoot = paths ? resolveDocumentationRoot(this.root) : undefined;
-    const selected = paths ? new Set(paths.map((path) => impactPath(this.root, path, docRoot)).filter(Boolean)) : undefined;
     const db = this.database();
     if (!db) return [];
     try {
@@ -138,24 +138,29 @@ export class ImpactState {
         this.#legacySeenAt ??= Date.now();
         if (this.#legacySeenAt + RETENTION_MS <= Date.now()) return [];
       }
+      const routes = resolveImpactRoutes(this.root);
+      const selected = paths && new Set(paths.map(path => impactPathForRoutes(this.root, path, routes)));
       return db.prepare(`SELECT path,revision,fingerprint FROM pending WHERE session=?${expiry ? ' AND expires_at > ?' : ''} ORDER BY path`)
-        .all(this.sessionId, ...(expiry ? [Date.now()] : [])).filter((item) => !selected || selected.has(item.path));
+        .all(this.sessionId, ...(expiry ? [Date.now()] : []))
+        .filter(({ path }) => (!selected || selected.has(path)) && impactPathForRoutes(this.root, path, routes) === path);
     } finally { db.close(); }
   }
 
   complete(snapshot) {
     if (!snapshot.length || !existsSync(this.path)) return;
+    const routes = resolveImpactRoutes(this.root);
     this.tx((db) => {
       const remove = db.prepare('DELETE FROM pending WHERE session=? AND path=? AND revision=?');
       for (const item of snapshot) {
-        if (item.fingerprint && impactFingerprint(this.root, item.path) === item.fingerprint) remove.run(this.sessionId, item.path, item.revision);
+        if (item.fingerprint && impactPathForRoutes(this.root, item.path, routes) === item.path
+          && impactFingerprint(this.root, item.path, routes) === item.fingerprint) remove.run(this.sessionId, item.path, item.revision);
       }
     });
   }
 
   clearPaths(paths) {
-    const docRoot = resolveDocumentationRoot(this.root);
-    const names = [...new Set(paths.map((path) => impactPath(this.root, path, docRoot)).filter(Boolean))];
+    const routes = resolveImpactRoutes(this.root);
+    const names = [...new Set(paths.map(path => impactPathForRoutes(this.root, path, routes)).filter(Boolean))];
     if (!names.length || !existsSync(this.path)) return 0;
     return this.tx((db) => {
       const remove = db.prepare('DELETE FROM pending WHERE session=? AND path=?');
@@ -165,7 +170,17 @@ export class ImpactState {
 
   claimUnnotified(limit = 50) {
     if (!existsSync(this.path)) return { ok: true, count: 0, pending: [], truncated: false };
-    const rows = this.tx((db) => db.prepare('UPDATE pending SET notified = 1 WHERE session = ? AND notified = 0 AND expires_at > ? RETURNING path').all(this.sessionId, Date.now()));
+    const routes = resolveImpactRoutes(this.root);
+    if (!routes) return { ok: true, count: 0, pending: [], truncated: false };
+    const rows = this.tx((db) => {
+      const pending = db.prepare('SELECT path FROM pending WHERE session = ? AND notified = 0 AND expires_at > ?').all(this.sessionId, Date.now());
+      const notify = db.prepare('UPDATE pending SET notified = 1 WHERE session = ? AND path = ?');
+      return pending.filter(({ path }) => {
+        if (impactPathForRoutes(this.root, path, routes) !== path) return false;
+        notify.run(this.sessionId, path);
+        return true;
+      });
+    });
     rows.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { ok: true, count: rows.length, pending: rows.slice(0, limit).map(({ path }) => ({ path })), truncated: rows.length > limit };
   }
@@ -249,9 +264,10 @@ export class ImpactState {
 export async function withImpactReview(root, sessionId, paths, review, signal) {
   signal?.throwIfAborted();
   const state = new ImpactState(root, sessionId);
-  const snapshot = state.snapshot(paths).map((item) => ({ ...item, fingerprint: impactFingerprint(root, item.path) }));
+  const routes = resolveImpactRoutes(root);
+  const snapshot = state.snapshot(paths).map(item => ({ ...item, fingerprint: impactFingerprint(root, item.path, routes) }));
   const result = await review();
   signal?.throwIfAborted();
-  if (result.ok === true) state.complete(snapshot);
-  return { ...result, checked: result.ok === true ? paths : [], impactStatus: state.status() };
+  if (result.ok === true) state.complete(result.checked ? snapshot.filter(item => result.checked.includes(item.path)) : snapshot);
+  return { ...result, checked: result.ok === true ? result.checked ?? paths : [], impactStatus: state.status() };
 }

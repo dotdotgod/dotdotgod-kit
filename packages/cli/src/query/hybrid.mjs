@@ -1,8 +1,8 @@
 import { posix } from 'node:path';
-import { containedStat, documentationChunks, inspectFile, pathEligibility } from '../storage/change-detector.mjs';
+import { cachedDocument, containedStat, documentationChunks, documentationPolicy, inspectFile, pathEligibility } from '../storage/change-detector.mjs';
 import { inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
-import { checkedDocumentationRoot, isSharedMemoryPath } from '../memory/documentation-map.mjs';
+import { externalDocAreaSpecs, isSharedMemoryPath, resolveDocumentationDirectory } from '../memory/corpus.mjs';
 import { buildOutlines, outlineChunks, outlineRecord, readLegacyOutlines } from '../symbols/store.mjs';
 import { addOutlineGraph } from '../symbols/graph.mjs';
 
@@ -43,11 +43,19 @@ export function fuseCandidates(keyword, vector, limit) {
     seen.add(key); return true;
   }).slice(0, limit);
 }
-export async function projectCorpus(root, scope, readOnly, { preparedOnly = false, stageOutlines = false, config = readMemoryConfig(root) } = {}) {
+export async function projectCorpus(root, scope, readOnly, { preparedOnly = false, stageOutlines = false, config = readMemoryConfig(root), signal } = {}) {
   const shared = scope === 'shared';
   const documentationRoot = config.documentation.root;
   if ((readOnly || shared || preparedOnly) && config.errors?.length) throw new Error('Project configuration is invalid.');
-  if (preparedOnly && !checkedDocumentationRoot(root, documentationRoot)) return { missingDocumentationRoot: true, documentationRoot };
+  const needsDocs = scope !== 'code';
+  if (needsDocs) {
+    let primary;
+    try { primary = resolveDocumentationDirectory(root, config.documentation.rawRoot ?? documentationRoot); }
+    catch (error) { throw new Error(`Cannot use configured documentation root: ${error.message}`, { cause: error }); }
+    if (!primary && preparedOnly && !externalDocAreaSpecs(config).length && (scope === 'docs' || !inspectIndexPath(root).exists)) {
+      return { missingDocumentationRoot: true, documentationRoot };
+    }
+  }
   const eligible = pathEligibility(root, config, scope);
   const allowPath = (path, kind) => (!shared || isSharedMemoryPath(path, config)) && eligible(path, kind);
   const outlines = scope === 'docs' || readOnly || preparedOnly ? null : await buildOutlines(root, { persist: !stageOutlines });
@@ -57,21 +65,22 @@ export async function projectCorpus(root, scope, readOnly, { preparedOnly = fals
   return { config, outlines, indexExists, legacy: legacy && { ...legacy, files: legacyFiles }, allowPath,
     chunks(store, kinds = ['docs', 'code']) {
       return [
-        ...(scope === 'code' || !kinds.includes('docs') ? [] : documentationChunks(root, config, store, (path) => !shared || isSharedMemoryPath(path, config))),
+        ...(scope === 'code' || !kinds.includes('docs') ? [] : documentationChunks(root, config, store, !shared, signal)),
         ...(kinds.includes('code') ? outlineChunks({ files: (outlines?.files ?? legacyFiles ?? []).filter(({ path }) => allowPath(path, 'code')) }) : []),
       ];
     },
   };
 }
 
-export function indexPathFilter(root, store, allowPath, allowStaleCode = false) {
+export function indexPathFilter(root, store, { allowPath, config }, scope, allowStaleCode = false) {
+  const policy = documentationPolicy(root, config, scope !== 'shared');
   const memo = new Map();
   return (path, kind) => {
     if (!memo.has(path)) {
-      const old = allowPath(path, kind) && store.file(path);
+      const old = (kind === 'docs' || allowPath(path, kind)) && store.file(path);
       if (kind === 'code' && allowStaleCode) memo.set(path, Boolean(old && containedStat(root, path)));
       else {
-        const current = old && inspectFile(root, path, old, { code: kind === 'code' });
+        const current = kind === 'docs' ? cachedDocument(root, old, config, policy) : old && inspectFile(root, path, old, { code: true });
         memo.set(path, Boolean(current && current.hash === old.sha256));
       }
     }

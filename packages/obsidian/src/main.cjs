@@ -56,7 +56,7 @@ module.exports = class TraceabilityPlugin extends Plugin {
         if (!template?.querySelector('.graph-control-section-header') || !template.querySelector('.collapse-icon') ||
             !r.interactiveEl?.addEventListener || !r.containerEl?.ownerDocument ||
             !Array.isArray(r.nodes) || !Array.isArray(r.links) || !r.nodeLookup ||
-            ['setData', 'renderCallback', 'changed', 'getHighlightNode'].some(key => typeof r[key] !== 'function') ||
+            ['setData', 'renderCallback', 'changed'].some(key => typeof r[key] !== 'function') ||
             typeof view.dataEngine?.render !== 'function') throw new Error(this.t('unsupported'));
         attach.call(this, view);
       } catch (error) {

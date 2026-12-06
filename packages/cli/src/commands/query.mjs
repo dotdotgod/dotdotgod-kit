@@ -4,7 +4,7 @@ import { DotdotgodServiceError } from './map.mjs';
 import { readPreparedVectorSnapshot, sqliteVectorSnapshot, vectorCacheSession } from '../query/cache-session.mjs';
 import { usage } from '../cli/usage.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
-import { refreshDocs, documentationChunks } from '../storage/change-detector.mjs';
+import { refreshDocs, documentationChunks, docsPolicy } from '../storage/change-detector.mjs';
 import { chunkCorpus, openReadOnly, openWriter } from '../storage/index-store.mjs';
 import { ftsCandidates } from '../storage/fts-search.mjs';
 import { resolveEmbedder, withEmbeddingOperation } from '../query/embedder.mjs';
@@ -137,11 +137,11 @@ export async function buildVectorIndex(root, embedOrOptions = {}) {
   if (signal) resolved.embed = (...args) => awaitEmbedding(signal, () => embed(...args));
   signal?.throwIfAborted();
   const config = readMemoryConfig(root);
-  const exclude = config.load?.documentationSummary?.exclude ?? ['docs/plan', 'docs/archive'];
+  const exclude = config.load.documentationSummary.exclude;
   let chunks = options.chunks;
   if (!chunks) {
     const reader = openReadOnly(root);
-    try { chunks = documentationChunks(root, config, reader); }
+    try { chunks = documentationChunks(root, config, reader, true, signal); }
     finally { reader?.close(); }
   }
   const refreshed = options.corpora ?? (options.chunks ? [...new Set(chunks.map(chunkCorpus))] : ['docs']);
@@ -241,7 +241,7 @@ async function queryWithEmbedding(root, query, options) {
       try { selection = resolveProfile(); } catch (error) { configurationError = error; }
     }
     const stageOutlines = selection?.profile?.provider === 'local' && !options.embed;
-    const corpus = await projectCorpus(root, scope, options.readOnly, { preparedOnly, stageOutlines, config: options.config });
+    const corpus = await projectCorpus(root, scope, options.readOnly, { preparedOnly, stageOutlines, config: options.config, signal });
     signal?.throwIfAborted();
     const response = { ok: true, command: 'query', root, query, scope, search, limit };
     if (corpus.missingDocumentationRoot) {
@@ -258,12 +258,12 @@ async function queryWithEmbedding(root, query, options) {
       } finally { writer.close(); }
     };
     if (!writable) store = openReadOnly(root);
-    let allowed = store && indexPathFilter(root, store, corpus.allowPath, options.readOnly);
+    let allowed = store && indexPathFilter(root, store, corpus, scope, options.readOnly);
     let vector = []; let index; let vectorError; let refreshed = false; let publishedOutlines = false;
     let keyword;
     let readingKeyword = false;
     const readKeyword = () => {
-      const docsIndexed = !options.readOnly && store?.meta('docs_root') === corpus.config.documentation.root;
+      const docsIndexed = !options.readOnly && store?.meta('docs_policy') === docsPolicy(corpus.config);
       const indexed = !store ? [] : corpora.filter((kind) => kind !== 'docs' || docsIndexed);
       const fallback = corpora.filter((kind) => !indexed.includes(kind));
       const candidates = indexed.length ? ftsCandidates(store, query, indexed, limit, allowed) : [];
@@ -326,7 +326,7 @@ async function queryWithEmbedding(root, query, options) {
           publishedOutlines = true;
           store = openReadOnly(root);
           if (store) {
-            allowed = indexPathFilter(root, store, corpus.allowPath);
+            allowed = indexPathFilter(root, store, corpus, scope);
             const prepared = sqliteVectorSnapshot(root, store, embeddingProfileIdentity(profile), corpora, allowed, limit);
             if (prepared.ready) index.rank = prepared.rank;
           }
@@ -349,11 +349,19 @@ async function queryWithEmbedding(root, query, options) {
       if (refreshDocumentation || refreshOutlines) refresh(refreshDocumentation, refreshOutlines);
       if (!store) {
         store = openReadOnly(root);
-        allowed = store && indexPathFilter(root, store, corpus.allowPath);
+        allowed = store && indexPathFilter(root, store, corpus, scope);
       }
     }
     keyword ??= search === 'vector' ? [] : readKeyword();
     signal?.throwIfAborted();
+    // Provider work may yield between the initial SQL check and the response.
+    if (store && search !== 'keyword') {
+      const live = indexPathFilter(root, store, corpus, scope, options.readOnly);
+      vector = vector.filter(hit => chunkCorpus(hit) !== 'docs' || live(hit.path, 'docs'));
+      if (!options.readOnly && store.meta('docs_policy') === docsPolicy(corpus.config)) {
+        keyword = keyword.filter(hit => chunkCorpus(hit) !== 'docs' || live(hit.path, 'docs'));
+      }
+    }
     const results = attachRelationships(fuseCandidates(keyword, vector, limit), corpus.legacy, scope === 'docs' ? null : store, allowed).map(({ passage, ...result }) => result);
     let summary = null;
     if (scope !== 'docs') {

@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { constants, lstatSync, readFileSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { extname, join, posix, relative } from 'node:path';
 import ignore from 'ignore';
 import { collectIndexFiles, isExcludedIndexDir, shouldIndexPath } from '../index/files.mjs';
 import { isSecretLikePathPattern, matchPathPattern, readMemoryConfig } from '../memory/config.mjs';
-import { checkedDocumentationRoot, discoverDocumentation } from '../memory/documentation-map.mjs';
+import { discoverManagedMarkdown, externalDocAreaSpecs, isManagedDocPath, resolveManagedMarkdown } from '../memory/corpus.mjs';
+import { resolveContainedPath } from '../memory/paths.mjs';
 import { chunkMarkdown, textFingerprint } from '../query/chunks.mjs';
 import { languageForPath, SOURCE_EXTENSIONS } from '../symbols/languages.mjs';
 
@@ -53,8 +54,8 @@ export function pathEligibility(root, config, scope) {
   }
   return (path, corpus) => {
     const parts = path.split('/');
-    if (/[\\\x00-\x1f\x7f]/.test(path) || parts.some((part) => !part || part.startsWith('.')) || isExcludedIndexDir(path) || isSecretLikePathPattern(path)) return false;
-    if (corpus === 'docs' && (!path.startsWith(`${config.documentation.root}/`) || !path.toLowerCase().endsWith('.md'))) return false;
+    if (corpus === 'docs' && !isManagedDocPath(path, config)) return false;
+    if (corpus !== 'docs' && corpus !== 'doc-target' && (/[\\\x00-\x1f\x7f]/.test(path) || parts.some((part) => !part || part.startsWith('.')) || isExcludedIndexDir(path) || isSecretLikePathPattern(path))) return false;
     if (corpus === 'code' && (!SOURCE_EXTENSIONS.has(extname(path)) || !shouldIndexPath(path, config))) return false;
     const exclude = scope === 'outline' ? [] : config.load.documentationSummary.exclude;
     if (exclude.some((pattern) => matchPathPattern(path, pattern) || path.startsWith(`${pattern}/`))) return false;
@@ -84,19 +85,19 @@ export function inspectFile(root, path, old, { code = false, verify = false } = 
     lineCount: source.split('\n').length, sourceLength: source.length };
 }
 
-const git = (root, args, timeout) => {
+const runGit = (root, args, timeout) => {
   const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args],
     { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout, killSignal: 'SIGKILL' });
   return result.status === 0 ? result.stdout : null;
 };
 export function gitChanges(root, store, prefix = '', timeout) {
-  const head = git(root, ['rev-parse', '--verify', 'HEAD'], timeout)?.trim();
-  if (!head || git(root, ['rev-parse', '--show-prefix'], timeout) !== '\n') return { head: null };
+  const head = runGit(root, ['rev-parse', '--verify', 'HEAD'], timeout)?.trim();
+  if (!head || runGit(root, ['rev-parse', '--show-prefix'], timeout) !== '\n') return { head: null };
   const previous = store.meta(`${prefix}last_git_head`);
-  const status = git(root, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], timeout);
+  const status = runGit(root, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], timeout);
   const dirty = status?.split('\0').filter(Boolean).map((row) => row.slice(3));
   if (!previous || !/^[a-f0-9]{40,64}$/.test(previous) || !dirty) return { head, dirty };
-  const diff = git(root, ['diff', '--no-renames', '--name-status', '-z', previous, '--'], timeout);
+  const diff = runGit(root, ['diff', '--no-renames', '--name-status', '-z', previous, '--'], timeout);
   if (diff === null) return { head, dirty };
   const paths = new Set([...dirty, ...JSON.parse(store.meta(`${prefix}last_git_dirty`) ?? '[]')]);
   for (const [i, path] of diff.split('\0').entries()) if (i % 2 && path) paths.add(path);
@@ -107,51 +108,110 @@ export function codePaths(root, config) {
   return collectIndexFiles(root, config).map((file) => relative(root, file).replaceAll('\\', '/'));
 }
 
-function visitDocs(root, store, config, visit, remove, fastPaths, selected = () => true) {
-  const docs = config.documentation.root;
-  const eligible = pathEligibility(root, config, 'docs');
-  const allowPath = (path) => selected(path) && eligible(path, 'docs');
-  const old = fastPaths ? null : new Map((store?.files('doc') ?? []).map((file) => [file.path, file]));
-  const base = checkedDocumentationRoot(root, docs);
-  const paths = fastPaths ?? (base ? discoverDocumentation(base, docs, config.load.documentationSummary.exclude, { allowPath: (path) => allowPath(path, 'docs') }) : []);
-  for (const path of paths) {
-    const previous = fastPaths ? store.file(path) : old.get(path);
-    old?.delete(path);
-    const file = base && allowPath(path, 'docs') && inspectFile(base, path, previous);
-    if (file) visit(file, !sameStat(file, previous));
-    else if (previous?.kind === 'doc') remove?.(path);
-  }
-  for (const path of old?.keys() ?? []) remove?.(path);
+export function docsPolicy(config) {
+  return textFingerprint(JSON.stringify([1, config.documentation.root, config.documentation.rawRoot,
+    config.load.documentationSummary.exclude, externalDocAreaSpecs(config), config.areas]));
 }
+
+export function documentationPolicy(root, config, includeLocal = true) {
+  const eligible = pathEligibility(root, config, 'docs');
+  return { includeLocal, exclude: config.load.documentationSummary.exclude, allowPath: path => eligible(path, 'doc-target') };
+}
+
+export function inspectDocument(root, entry, old) {
+  if (!entry) return null;
+  const { logicalPath, rawPath, isSymlink, stat } = entry;
+  const file = documentIdentity(entry);
+  const { path } = file;
+  if (sameDocument(file, old)) return { ...file, hash: old.sha256, lineCount: old.line_count, sourceLength: old.source_length };
+  const unchanged = current => current.isFile() && current.dev === stat.dev && current.ino === stat.ino
+    && current.mtimeNs === stat.mtimeNs && current.ctimeNs === stat.ctimeNs && current.size === stat.size;
+  const moved = () => {
+    const current = resolveContainedPath(root, rawPath);
+    return current.canonicalId !== path || current.isSymlink !== isSymlink || !unchanged(current.stat);
+  };
+  const changed = () => new Error(`Source changed during indexing: ${logicalPath}`);
+  const fd = openSync(entry.realTarget, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let bytes;
+  try {
+    if (!unchanged(fstatSync(fd, { bigint: true })) || moved()) throw changed();
+    bytes = readFileSync(fd);
+    if (!unchanged(fstatSync(fd, { bigint: true })) || moved()) throw changed();
+  } finally { closeSync(fd); }
+  const source = bytes.toString('utf8');
+  return { ...file, source, hash: textFingerprint(bytes), lineCount: source.split('\n').length, sourceLength: source.length };
+}
+
+const documentIdentity = ({ canonicalId: path, logicalPath, rawPath, isSymlink, stat }) => ({
+  path, doc_origin: logicalPath, doc_raw: rawPath, doc_symlink: Number(isSymlink), doc_dev: String(stat.dev), doc_ctime: String(stat.ctimeNs),
+  mtime_ms: Number(stat.mtimeNs) / 1e6, size: Number(stat.size), ino: String(stat.ino),
+});
+export const matchesDocument = (entry, old) => Boolean(entry && sameDocument(documentIdentity(entry), old));
+export const sameDocument = (file, old) => sameStat(file, old) && old.kind === 'doc' && file.path === old.path && file.doc_origin === old.doc_origin
+  && file.doc_raw === old.doc_raw && file.doc_symlink === old.doc_symlink && file.doc_dev === old.doc_dev && file.doc_ctime === old.doc_ctime;
+
+export function resolveCachedDocument(root, file, config, policy) {
+  if (file?.kind !== 'doc' || !file.doc_origin) return null;
+  const current = resolveManagedMarkdown(root, file.doc_origin, config, policy);
+  if (current?.canonicalId !== file.path || current.rawPath !== file.doc_raw || Number(current.isSymlink) !== file.doc_symlink
+      || String(current.stat.dev) !== file.doc_dev || (current.isSymlink && String(current.stat.ino) !== file.ino)) return null;
+  return current;
+}
+
+export function cachedDocument(root, file, config, policy) {
+  return inspectDocument(root, resolveCachedDocument(root, file, config, policy), file);
+}
+
 export const docChunks = (file) => chunkMarkdown(file.path, file.source).map((chunk) => ({ ...chunk, kind: 'document' }));
 
-export function documentationChunks(root, config, store, selected = () => true) {
-  if (!store) {
-    const docs = config.documentation.root;
-    const base = checkedDocumentationRoot(root, docs);
-    if (!base) return [];
-    const eligible = pathEligibility(base, config, 'docs');
-    return [...discoverDocumentation(base, docs, config.load.documentationSummary.exclude, { allowPath: (path) => selected(path) && eligible(path, 'docs') })]
-      .filter((path) => containedStat(base, path))
-      .flatMap((path) => docChunks({ path, source: readFileSync(join(base, path), { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }) }));
-  }
+export function documentationChunks(root, config, store, includeLocal = true, signal) {
   const result = [];
-  visitDocs(root, store, config, (file, changed) => {
-    result.push(...(changed ? docChunks(file) : store.chunks(file.path)));
-  }, undefined, undefined, selected);
+  for (const entry of discoverManagedMarkdown(root, config, documentationPolicy(root, config, includeLocal))) {
+    signal?.throwIfAborted();
+    const previous = store?.file(entry.canonicalId);
+    const file = inspectDocument(root, entry, previous);
+    signal?.throwIfAborted();
+    result.push(...(sameDocument(file, previous) ? store.chunks(file.path) : docChunks(file)));
+  }
   return result;
+}
+
+// A tracked symlink can start or stop resolving even if Git reports no change to it.
+export function docFastPaths(root, config, store, git, timeout) {
+  if (docsPolicy(config) !== store.meta('docs_policy') || !git.paths || [...git.paths].some(path => path.split('/').at(-1) === '.gitignore')) return null;
+  if (store.sql("SELECT 1 FROM files WHERE kind='doc' AND doc_symlink=1 LIMIT 1").get()) return null;
+  const staged = runGit(root, ['ls-files', '--stage', '-z'], timeout);
+  if (staged === null || staged.split('\0').some(row => row.startsWith('120000 ') && isManagedDocPath(row.slice(row.indexOf('\t') + 1), config))) return null;
+  const paths = [...git.paths].filter(path => isManagedDocPath(path, config));
+  if (paths.some(path => isDocumentLink(root, path))) return null;
+  return paths;
+}
+
+export function isDocumentLink(root, path) {
+  const parent = posix.dirname(path);
+  return (parent === '.' || containedStat(root, parent, 'directory'))
+    && lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink();
 }
 
 export function refreshDocs(root, store, config = readMemoryConfig(root), inTransaction = false) {
   const git = gitChanges(root, store, 'docs_');
-  const policy = JSON.stringify([config.documentation.root, config.load.documentationSummary.exclude]);
-  const fast = policy === store.meta('docs_policy') && git.paths && ![...git.paths].some((path) => path.split('/').at(-1) === '.gitignore');
-  visitDocs(root, store, config, (file, changed) => {
-    if (changed) store[inTransaction ? 'replaceFile' : 'upsertFile']({ ...file, kind: 'doc', status: 'parsed' }, [], docChunks(file));
-  }, inTransaction ? undefined : (path) => store.deleteFile(path), fast ? git.paths : undefined);
+  const policy = documentationPolicy(root, config);
+  const fast = docFastPaths(root, config, store, git);
+  const old = new Map((fast ? fast.map(path => store.file(path)).filter(file => file?.kind === 'doc') : store.files('doc')).map(file => [file.path, file]));
+  const entries = fast ? fast.map(path => resolveManagedMarkdown(root, path, config, policy)).filter(Boolean) : discoverManagedMarkdown(root, config, policy);
+  for (const entry of entries) {
+    const previous = old.get(entry.canonicalId);
+    old.delete(entry.canonicalId);
+    const file = inspectDocument(root, entry, previous);
+    if (!sameDocument(file, previous)) store[inTransaction ? 'replaceFile' : 'upsertFile']({ ...file, kind: 'doc', status: 'parsed' }, [], docChunks(file));
+  }
+  for (const path of old.keys()) {
+    if (inTransaction) { store.clearFile(path); store.updateDirectories(posix.dirname(path)); }
+    else store.deleteFile(path);
+  }
   const publish = () => {
     store.setMeta('docs_root', config.documentation.root);
-    store.setMeta('docs_policy', policy);
+    store.setMeta('docs_policy', docsPolicy(config));
     store.setMeta('docs_last_git_head', git.head ?? '');
     store.setMeta('docs_last_git_dirty', JSON.stringify(git.dirty ?? []));
   };

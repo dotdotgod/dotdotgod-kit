@@ -1,7 +1,9 @@
-import { createBashToolDefinition, createReadToolDefinition, createEditToolDefinition, createWriteToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createReadToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition, createEditToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { connectChild, type ChildClient } from "./client.ts";
 import type { Json } from "./channel.ts";
-import { planWriteTarget } from "../policy/markdown.ts";
+import { preparePlanWrite, type PlanWriteBoundary } from "../policy/markdown.ts";
+// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
+import { recheckContainedWrite } from "@dotdotgod/cli/memory/paths";
 import { readCommandDecision } from "../policy/runtime.ts";
 import { environmentFingerprint, resolveInvocation } from "../policy/invocation.ts";
 import { guardGit } from "../policy/execution.ts";
@@ -27,7 +29,7 @@ export default function bootstrap(pi: ExtensionAPI) {
     try {
       const input = event.input as Record<string, Json>;
       let invocation: ReturnType<typeof resolveInvocation> | undefined;
-      let target: string | undefined;
+      let target: PlanWriteBoundary | undefined;
       const write = event.toolName === "edit" || event.toolName === "write";
       if (event.toolName === "bash") {
         if (typeof input.command !== "string") return { block: true, reason: DENIED };
@@ -38,16 +40,15 @@ export default function bootstrap(pi: ExtensionAPI) {
         if (typeof input.path !== "string") return { block: true, reason: DENIED };
         const ceiling = current.policy.ceiling as { planDirectory?: string };
         if (typeof ceiling?.planDirectory !== "string") return { block: true, reason: DENIED };
-        target = planWriteTarget(ctx.cwd, input.path, ceiling.planDirectory);
+        target = preparePlanWrite(ctx.cwd, input.path, ceiling.planDirectory);
         if (!target) return { block: true, reason: DENIED };
       }
-      const normalized = { ...input, ...(target ? { path: target } : {}) };
+      const normalized = { ...input, ...(target ? { path: target.realTarget } : {}) };
       const decision = await current.authorize({ toolName: event.toolName, input: normalized, ...(invocation ? { invocation: { ...invocation } } : {}) });
       if (!decision.allow || current.signal.aborted || current !== client) return { block: true, reason: DENIED };
       if (target) {
-        const { planDirectory } = current.policy.ceiling as { planDirectory: string };
-        if (planWriteTarget(ctx.cwd, input.path as string, planDirectory) !== target) return { block: true, reason: "Write target changed during authorization." };
-        input.path = target;
+        recheckContainedWrite(ctx.cwd, target.canonicalId, target);
+        input.path = target.realTarget;
       }
       if (invocation) {
         const rechecked = resolveInvocation({ command: input.command as string }, ctx.cwd);

@@ -1,6 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { impactPath } from "@dotdotgod/cli/impact";
+// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
+import { readContainedFile } from "@dotdotgod/cli/memory/paths";
+import { validatePlanPath } from "./plan-artifact.ts";
 import { recordContextMetric } from "../../context-metrics/utils.ts";
 import { formatReferenceExpansionSummary } from "../impact.ts";
 import {
@@ -51,22 +53,20 @@ export class ContextOrchestrationController {
 		let currentPlanContent: string | undefined;
 		if (this.planArtifact.currentPlanPath) {
 			try {
-				currentPlanContent = readFileSync(
-					resolve(ctx.cwd, this.planArtifact.currentPlanPath),
-					"utf8",
-				);
+				const path = validatePlanPath(ctx.cwd, this.planArtifact.currentPlanPath);
+				if (path) currentPlanContent = readContainedFile(ctx.cwd, path, "utf8");
 			} catch {
 				currentPlanContent = undefined;
 			}
 		}
-		const impactPaths = selectPlanImpactPaths(
+		const impactPaths = [...new Set(selectPlanImpactPaths(
 			ctx.cwd,
 			this.planArtifact.lastPlanningRequest,
 			this.planArtifact.currentPlanPath,
 			currentPlanContent,
 			this.planArtifact.touchedPlanPaths,
-			planPathExists,
-		);
+			(cwd, path) => Boolean(impactPath(cwd, path)) && planPathExists(cwd, path),
+		).flatMap(path => impactPath(ctx.cwd, path) ?? []))];
 		const impacts = impactPaths.map((path) => ({
 			path,
 			result: runDotdotgodCli(ctx.cwd, [

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -28,19 +28,24 @@ const reminder = `You are in Plan mode. Discuss the plan with the user directly 
 const nativeRules = () => [{ action: 'edit', resource: '*', effect: 'deny' }, { action: 'edit', resource: join(homedir(), '.opencode/plan/*'), effect: 'allow' }];
 
 test('plan redirect replaces shipped exception in place and preserves later user deny', () => {
+  const routes = { base: '/repo', plan: 'custom/plans', archive: 'past' };
   const user = { action: 'edit', resource: '*', effect: 'deny' };
   const agent = { permissions: [...nativeRules(), user] };
-  assert.equal(redirectPlanPermissions(agent, '/repo'), true);
+  assert.equal(redirectPlanPermissions(agent, routes), true);
+  assert.deepEqual(agent.permissions, [nativeRules()[0],
+    { action: 'edit', resource: '/repo/custom/plans/*', effect: 'allow' },
+    { action: 'edit', resource: 'custom/plans/*', effect: 'allow' }, user]);
   assert.equal(agent.permissions.at(-1), user);
   assert.equal(agent.permissions.some(rule => rule.resource.includes('.opencode/plan')), false);
-  const rewritten = rewritePlanReminder(`<system-reminder>\n${reminder}\n</system-reminder>`, '/repo');
+  const rewritten = rewritePlanReminder(`<system-reminder>\n${reminder}\n</system-reminder>`, routes);
   assert.equal(rewritten.replaced, true);
   assert.match(rewritten.text, /automatically save/);
-  assert.match(rewritten.text, /docs\/plan\/<task-slug>\/README.md/);
+  assert.match(rewritten.text, /custom\/plans\/<task-slug>\/README.md/);
   assert.doesNotMatch(rewritten.text, /unless the user explicitly asks/);
-  assert.equal(rewritePlanReminder('You are in Plan mode. changed upstream', '/repo').replaced, false);
-  assert.equal(rewritePlanReminder(reminder.replace('\nYou remain', '\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain'), '/repo').replaced, true);
-  assert.match(planGuidance('/repo'), /not execution approval/);
+  assert.equal(rewritePlanReminder('You are in Plan mode. changed upstream', routes).replaced, false);
+  assert.equal(rewritePlanReminder(reminder.replace('\nYou remain', '\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain'), routes).replaced, true);
+  assert.match(planGuidance(routes), /not execution approval/);
+  assert.match(rewritten.text, /past\/plan\/<task-slug>\//);
 });
 
 test('plan integration ignores other locations and preserves unsupported versions and permission layouts', async () => {
@@ -59,7 +64,7 @@ test('plan integration ignores other locations and preserves unsupported version
         agent: { transform: async fn => fn({ update: (_id, fn) => fn(agent) }) },
         session: { get: async ({ sessionID }) => ({ location: { directory: sessionID === 'other' ? other : root } }), hook: async (_name, fn) => hooks.push(fn) },
       };
-      await registerPlan(ctx, root);
+      await registerPlan(ctx, root, base => ({ base: realpathSync(base), plan: 'docs/plan', archive: 'docs/archive' }));
       const foreign = { agent: 'plan', sessionID: 'other', messages: [{ role: 'user', content: reminder }], system: [] };
       await hooks[0](foreign);
       assert.equal(foreign.messages[0].content, reminder);
@@ -142,7 +147,7 @@ test('plugin registers three commands, four skills, Code Mode MCP, advisory trac
       tool: { transform: async fn => fn({ list: () => [mcp], update: (_id, fn) => fn(mcp) }), hook: async (name, fn) => (hooks[name] ??= []).push(fn) },
       permission: { assert: async value => checked.push(value) },
     };
-    writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ decision: { mode: 'manual' } }));
+    writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ documentation: { root: '.' }, decision: { mode: 'manual' } }));
     await (await installedPlugin(root)).setup(ctx);
     assert.deepEqual(commands.map(command => command.name), ['dd:load', 'dd:init', 'dd:impact']);
     assert.equal(skills.length, 4);
@@ -163,7 +168,10 @@ test('plugin registers three commands, four skills, Code Mode MCP, advisory trac
     assert.deepEqual(prompts[0].files, [{ uri: 'file:///file' }]);
     const event = { agent: 'plan', sessionID: 'one', messages: [{ role: 'user', content: [{ type: 'text', text: reminder }] }], system: [] };
     for (const hook of hooks.context) await hook(event);
-    assert.match(event.messages[0].content[0].text, /automatically save/);
+    assert.ok(event.messages[0].content[0].text.includes(join(realpathSync(root), 'plan/<task-slug>/README.md')));
+    assert.match(event.system[0].text, /archive\/plan\/<task-slug>\//);
+    assert.deepEqual(agent.permissions.filter(rule => rule.effect === 'allow').map(rule => rule.resource),
+      [join(realpathSync(root), 'plan/*'), 'plan/*']);
     writeFileSync(join(root, 'a.ts'), 'value');
     for (const hook of hooks['execute.after']) await hook({ tool: 'write', input: { path: 'a.ts' }, status: 'completed', sessionID: 'one' });
     assert.equal(new ImpactState(root, 'one').status().count, 1);

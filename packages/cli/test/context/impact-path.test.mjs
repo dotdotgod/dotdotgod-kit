@@ -33,17 +33,20 @@ test('IP-01/IP-02: resolveDocumentationRoot validates size, file type, segments,
     writeFileSync(join(root, 'dotdotgod.config.json'), '{not-json');
     assert.equal(resolveDocumentationRoot(root), 'docs');
 
-    // Malicious documentation.root values fall back to docs
+    for (const [raw, expected] of [['docs/..', '.'], ['.docs', '.docs'], ['.claude', '.claude'], ['docs/.secret', 'docs/.secret']]) {
+      writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ documentation: { root: raw } }));
+      assert.equal(resolveDocumentationRoot(root), expected);
+    }
+
+    // Unsafe documentation.root values fall back to docs
     const invalidRoots = [
       '../docs',
       '/tmp/docs',
       '\\docs',
       'C:\\docs',
-      '.docs',
       '.git',
-      '.claude',
-      'docs/.secret',
-      'docs/..',
+      'docs/.env-secret',
+      'docs/dotdotgod.config.json',
       'docs\nfoo',
       'docs`x',
       'docs\u202e',

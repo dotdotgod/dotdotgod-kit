@@ -16,15 +16,13 @@ import { Type } from "typebox";
 import { createLocalBashOperations, createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { stageAdmission } from "./policy/admission.ts";
 import { PolicyRuntime } from "./policy/runtime.ts";
-import { canonicalPath, planWriteTarget } from "./policy/markdown.ts";
+import { canonicalPath, planWriteTarget, preparePlanWrite } from "./policy/markdown.ts";
 import { authorizeExecution } from "./policy/execution.ts";
 import { resolveInvocation, type ExecutionInput } from "./policy/invocation.ts";
 import { ChildManager } from "./children/manager.ts";
 import { parseHcCommand, type HcCommand } from "./children/hc-command.ts";
 import { tokenizeShellCommand } from "./tools.ts";
 import { ImpactState, impactReminder } from "@dotdotgod/cli/impact";
-// @ts-expect-error The CLI memory/config subpath exports JavaScript without declarations.
-import { readMemoryConfig } from "@dotdotgod/cli/memory/config";
 import { mcpTool } from "../shared/mcp.ts";
 import { buildDecisionWizardFollowUp } from "./decision-wizard.ts";
 import { findChatProposalCandidates, resolveChatProposal } from "./chat-proposal.ts";
@@ -58,6 +56,7 @@ import {
   DOCUMENTATION_ROOT,
   getToolPath,
   normalizeToolPath,
+  readPlanRoutes,
   PLAN_DIRECTORY,
 } from "./runtime/paths.ts";
 import {
@@ -155,20 +154,9 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
   }
 
   function refreshPlanModePolicy(cwd: string): void {
-    configureDocumentationPaths(readMemoryConfig(cwd).documentation.root);
+    const { documentationRoot, planDirectory, archiveDirectory } = readPlanRoutes(cwd);
+    configureDocumentationPaths(documentationRoot, planDirectory, archiveDirectory);
     policy.refresh(cwd, PLAN_DIRECTORY);
-  }
-  function resolvePlanningWritePath(cwd: string, path: string): { target: string | undefined; destination: string } {
-    const direct = policy.writeTarget(path);
-    if (direct) return { target: direct, destination: direct };
-    const rawPath = normalizeToolPath(path);
-    const fromWorkspace = relative(cwd, resolve(cwd, rawPath));
-    const workspaceAlias = cwd !== policy.root && isAbsolute(rawPath)
-      && !isAbsolute(fromWorkspace) && fromWorkspace !== ".." && !fromWorkspace.startsWith(`..${sep}`);
-    const destination = resolve(policy.root, workspaceAlias ? fromWorkspace : rawPath);
-    // Validate the original spelling before the policy walks the mapped canonical destination.
-    const mapped = workspaceAlias ? planWriteTarget(cwd, path, policy.planDirectory) : undefined;
-    return { target: mapped === destination ? mapped : undefined, destination };
   }
 
   const contextOrchestration = new ContextOrchestrationController(
@@ -528,9 +516,17 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
     if (!["read","grep","find","ls","write","edit",mcpTool("index"),mcpTool("search"),mcpTool("fetch_and_index"),mcpTool("stats"),mcpTool("doctor"),mcpTool("session_resume"),mcpTool("ingestion_job_start"),mcpTool("ingestion_job_status"),mcpTool("project_load"),mcpTool("project_impact"),mcpTool("impact_status"),mcpTool("embedding_status"),"project_memory_load","codemode","questionnaire","web_search","code_search","fetch_content","get_search_content"].includes(event.toolName)) return {block:true,reason:"Plan mode: unclassified tool is unavailable until execution mode."};
 
     if (event.toolName === "write" || event.toolName === "edit") {
-      const path = getToolPath(event.input);
+      const path = getToolPath(event.input) ?? "";
       try {
-        const { target, destination } = resolvePlanningWritePath(ctx.cwd, path ?? "");
+        refreshPlanModePolicy(ctx.cwd);
+        let admitted;
+        try { admitted = preparePlanWrite(ctx.cwd, path, PLAN_DIRECTORY); }
+        catch { /* Unsafe destinations cannot be admitted. Retain fresh-plan collision guidance. */ }
+        const target = admitted?.realTarget;
+        const raw = normalizeToolPath(path);
+        const fromCwd = relative(ctx.cwd, resolve(ctx.cwd, raw));
+        const destination = target ?? resolve(policy.root, isAbsolute(raw) && !isAbsolute(fromCwd) && !fromCwd.startsWith(`..${sep}`) && fromCwd !== ".." ? fromCwd : raw);
+        if (!PLAN_DIRECTORY) return { block: true, reason: "Plan mode: no safe plan directory is configured." };
         const fresh = planArtifact.freshPlan;
         if (freshTurnActive) {
           if (!fresh) return { block: true, reason: "No fresh plan request is active." };
@@ -542,7 +538,6 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
             return;
           }
           if (event.toolName !== "write" || freshWriteId !== undefined) return { block: true, reason: `Create ${fresh.path ?? `${PLAN_DIRECTORY}/<task-slug>/README.md`} once with write.` };
-          // shortcut: host write is not exclusive against another process racing this preflight.
           if (locked) {
             if (planDestinationOccupied(locked)) return { block: true, reason: `Could not create ${fresh.path}: destination already exists. It was not overwritten.` };
             if (target !== locked) return { block: true, reason: `Save this request only to ${fresh.path}.` };
@@ -560,6 +555,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
           && !target.startsWith(`${dirname(resolve(policy.root, fresh.path))}${sep}`)) {
           return { block: true, reason: `Follow-up plan edits belong to ${fresh.path}.` };
         }
+        // Native file tools run after this check; it is not atomic with their filesystem operations.
       } catch (error) { return { block: true, reason: `Plan mode: ${String(error)}` }; }
     }
   });
@@ -583,7 +579,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
       if (modeLifecycle.mode === "planning") {
         try {
           if (canonicalPath(ctx.cwd, ".") === policy.root) {
-            const authorized = resolvePlanningWritePath(ctx.cwd, path).target;
+            const authorized = planWriteTarget(ctx.cwd, path, PLAN_DIRECTORY);
             if (authorized) target = relative(policy.root, authorized).split(sep).join("/");
           }
         } catch { /* An unresolved destination cannot be bound to the plan. */ }
@@ -788,13 +784,15 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
       }
       if (modeLifecycle.activeTools.length === 0)
         modeLifecycle.activeTools = getPlanModeTools();
+      refreshPlanModePolicy(ctx.cwd);
       const baseContent = buildPlanModeContextPrompt(
         contextShaping.fullPromptInjected,
         modeLifecycle.activeTools,
         DOCUMENTATION_ROOT,
+        PLAN_DIRECTORY,
       );
       const lockedPath = planArtifact.freshPlan?.path;
-      const requestFraming = freshTurnActive
+      const requestFraming = !PLAN_DIRECTORY ? undefined : freshTurnActive
         ? [
           "The user requested plan review but did not identify a plan.",
           lockedPath

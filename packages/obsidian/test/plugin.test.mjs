@@ -26,6 +26,16 @@ test('graph schema rejects malformed types, paths, colors, weights and unknown r
     const value = graph(); mutate(value); assert.throws(() => validateGraph(value));
   }
 });
+test('workspace root is valid only as the documentation root', () => {
+  const value = graph();
+  value.config.documentation.root = '.';
+  value.edges[0].source = 'README.md';
+  assert.equal(validateGraph(value), value);
+  for (const key of ['source', 'target']) {
+    assert.throws(() => validateGraph({ ...value, edges: [{ ...value.edges[0], [key]: '.' }] }), /Invalid relation endpoint/);
+  }
+  assert.throws(() => graphPath('.'), /vault-relative JSON path/);
+});
 test('graph validation accepts more than 100000 valid edges', () => {
   const value = graph();
   value.edges = Array.from({ length: 100001 }, (_, i) => ({ ...value.edges[0], target: `src/file-${i}.ts` }));
@@ -95,6 +105,21 @@ test('reload failure retains last graph; missing vault files are omitted', async
   plugin.app.vault.adapter.read = async () => JSON.stringify(graph());
   plugin.app.vault.getAbstractFileByPath = () => null;
   await plugin.loadGraph(); assert.equal(plugin.graph.edges.length, 0);
+  plugin.onunload();
+});
+test('workspace-root reload keeps concrete vault files and omits missing files or folders', async () => {
+  const { plugin } = pluginHarness();
+  const value = graph();
+  value.config.documentation.root = '.';
+  const edge = { ...value.edges[0], source: 'README.md' };
+  value.edges = [edge, { ...edge, target: 'src/folder' }, { ...edge, target: 'src/missing.ts' }];
+  const files = new Map([['README.md', { extension: 'md' }], ['src/a.ts', { extension: 'ts' }], ['src/folder', { children: [] }]]);
+  plugin.app.vault.adapter.read = async () => JSON.stringify(value);
+  plugin.app.vault.getAbstractFileByPath = path => files.get(path);
+  await plugin.onload();
+  await plugin.loadGraph();
+  assert.equal(plugin.graph.config.documentation.root, '.');
+  assert.deepEqual(JSON.parse(JSON.stringify(plugin.graph.edges)), [edge]);
   plugin.onunload();
 });
 test('concurrent reloads coalesce and pending IO cannot reattach after unload', async () => {

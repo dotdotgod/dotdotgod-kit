@@ -1,0 +1,106 @@
+{
+  "matrix": {
+    "M1": {
+      "config": null,
+      "documentationRoot": "docs",
+      "planDirectory": "docs/plan",
+      "archiveDirectory": "docs/archive",
+      "files": ["README.md", "AGENTS.md", "docs/README.md", "docs/spec/FEATURE.md", "docs/plan/task/README.md", "docs/archive/README.md", "src/app.ts"],
+      "sharedDocumentation": ["docs/README.md", "docs/spec/FEATURE.md"],
+      "strictDocumentation": ["docs/README.md", "docs/spec/FEATURE.md"]
+    },
+    "M2": {
+      "config": { "documentation": { "root": "docs/team" }, "load": {} },
+      "documentationRoot": "docs/team",
+      "planDirectory": "docs/team/plan",
+      "archiveDirectory": "docs/team/archive",
+      "files": ["README.md", "docs/OUTSIDE.md", "docs/team/README.md", "docs/team/GUIDE.md", "docs/team/spec/FEATURE.md", "docs/team/plan/task/README.md", "docs/team/archive/README.md"],
+      "sharedDocumentation": ["docs/team/GUIDE.md", "docs/team/README.md", "docs/team/spec/FEATURE.md"],
+      "strictDocumentation": ["docs/team/GUIDE.md", "docs/team/README.md", "docs/team/spec/FEATURE.md"]
+    },
+    "M3": {
+      "config": {
+        "documentation": { "root": "handbook" },
+        "memory": {
+          "areas": [
+            { "id": "external", "paths": ["DESIGN.md", "packages/app/NOTES.md", "book/**"], "scope": "shared", "freshness": "fresh" },
+            { "id": "docs", "paths": ["handbook/**"], "scope": "shared", "freshness": "fresh" }
+          ]
+        }
+      },
+      "documentationRoot": "handbook",
+      "planDirectory": "handbook/plan",
+      "archiveDirectory": "handbook/archive",
+      "files": ["README.md", "DESIGN.md", "packages/app/NOTES.md", "handbook/README.md", "handbook/guide/API.md", "book/ch1.md", "src/app.ts"],
+      "sharedDocumentation": ["DESIGN.md", "book/ch1.md", "handbook/README.md", "handbook/guide/API.md", "packages/app/NOTES.md"],
+      "strictDocumentation": ["handbook/README.md", "handbook/guide/API.md"]
+    },
+    "M4": {
+      "config": { "documentation": { "root": "." } },
+      "documentationRoot": ".",
+      "planDirectory": "plan",
+      "archiveDirectory": "archive",
+      "files": ["README.md", "AGENTS.md", "CHANGELOG.md", "DESIGN.md", "packages/app/notes.md", "packages/app/plan/README.md", "spec/GOOD_SPEC.md", "arch/DESIGN.md", "test/README.md", "src/CamelCase/index.ts", "plan/task/README.md", "archive/plan/task/README.md", ".git/PRIVATE.md", ".dotdotgod/CACHE.md", "node_modules/README.md", "dist/OUTPUT.md", "build/OUTPUT.md", "coverage/OUTPUT.md", ".venv/README.md", "target/OUTPUT.md", ".env-local.md", ".github/README.md"],
+      "sharedDocumentation": ["AGENTS.md", "CHANGELOG.md", "DESIGN.md", "README.md", "arch/DESIGN.md", "packages/app/notes.md", "packages/app/plan/README.md", "spec/GOOD_SPEC.md", "test/README.md"],
+      "strictDocumentation": ["arch/DESIGN.md", "spec/GOOD_SPEC.md", "test/README.md"]
+    }
+  },
+  "normalization": [
+    ["a/../docs", "docs"], ["./docs/sub/..", "docs"], ["docs/..", "."], ["./", "."], [".", "."],
+    [".handbook", ".handbook"], ["docs\\team", "docs/team"], ["guide/Team Docs", "guide/Team Docs"],
+    [null, null], [42, null], ["", null], ["   ", null], ["../outside", null], ["a/../../outside", null],
+    ["/outside", null], ["C:\\docs", null], ["C:docs", null], ["\\docs", null], ["\\\\server\\share", null],
+    ["docs/*", null], ["docs/a?", null], ["docs/\u0000x", null], ["docs/\u202ex", null], ["docs/\nname", null],
+    ["docs/.dotdotgod", null], ["dotdotgod.config.json", null], ["docs/.env-local", null], ["secrets/../docs", null],
+    [".git", null], ["docs/node_modules", null], ["dist", null], ["dist/../docs", null]
+  ],
+  "filesystem": {
+    "directories": ["a", "docs/sub", ".handbook"],
+    "files": ["README.md", "docs/README.md", "arch/DESIGN.md", "handbook/GUIDE.md", "src/app.ts", ".env.local", "dist/OUTPUT.md"],
+    "outsideFiles": ["outside/README.md"],
+    "symlinks": {
+      "a/link_out": "../../outside",
+      "a/dangling": "missing",
+      "a/loop": "loop",
+      "a/ancestor": "../a",
+      "a/returning": "../../outside/../workspace/docs",
+      "docs/alias.md": "../handbook/GUIDE.md",
+      "docs/code.md": "../src/app.ts",
+      "docs/secret.md": "../.env.local",
+      "docs/excluded.md": "../dist/OUTPUT.md",
+      "a/link_in": "../docs/sub"
+    },
+    "targets": [
+      { "path": "a/../docs", "id": "docs" },
+      { "path": "./docs/sub/..", "id": "docs" },
+      { "path": "docs/..", "id": ".", "allowRoot": true },
+      { "path": "./", "id": ".", "allowRoot": true },
+      { "path": ".handbook", "id": ".handbook" },
+      { "path": "README.md", "id": "README.md" },
+      { "path": "./README.md", "id": "README.md" },
+      { "path": "docs/../arch/DESIGN.md", "id": "arch/DESIGN.md" },
+      { "path": "docs/alias.md", "id": "handbook/GUIDE.md", "isSymlink": true },
+      { "path": "docs/code.md", "id": "src/app.ts", "isSymlink": true },
+      { "path": "a/link_in/../README.md", "id": "docs/README.md", "isSymlink": true },
+      { "path": "docs/new/TASK.md", "id": "docs/new/TASK.md", "mustExist": false, "ancestor": "docs" },
+      { "path": "a/link_in/new/TASK.md", "id": "docs/sub/new/TASK.md", "mustExist": false, "ancestor": "docs/sub", "isSymlink": true },
+      { "path": "", "error": "INVALID_PATH" },
+      { "path": "   ", "error": "INVALID_PATH" },
+      { "path": "docs/..", "error": "INVALID_PATH" },
+      { "path": "../outside", "error": "PATH_OUTSIDE_WORKSPACE" },
+      { "path": "a/../../outside", "error": "PATH_OUTSIDE_WORKSPACE" },
+      { "path": "a/link_out/../README.md", "error": "PATH_OUTSIDE_WORKSPACE" },
+      { "path": "a/link_out/../new.md", "mustExist": false, "error": "PATH_OUTSIDE_WORKSPACE" },
+      { "path": "a/returning/README.md", "error": "PATH_OUTSIDE_WORKSPACE" },
+      { "path": "a/dangling/../README.md", "mustExist": false, "error": "PATH_DANGLING_SYMLINK" },
+      { "path": "a/dangling", "error": "PATH_DANGLING_SYMLINK" },
+      { "path": "a/loop", "error": "ELOOP" },
+      { "path": "a/ancestor/loop", "error": "ELOOP" },
+      { "path": "docs/README.md/../README.md", "error": "ENOTDIR" },
+      { "path": "docs/missing.md", "error": "ENOENT" },
+      { "path": "dist/../README.md", "error": "PATH_EXCLUDED" },
+      { "path": "docs/secret.md", "error": "PATH_EXCLUDED" },
+      { "path": "docs/excluded.md", "error": "PATH_EXCLUDED" }
+    ]
+  }
+}

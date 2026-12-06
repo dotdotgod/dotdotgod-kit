@@ -1,3 +1,5 @@
+// @ts-expect-error The CLI public API exports JavaScript without declarations.
+import { buildDocumentationMap } from "@dotdotgod/cli";
 import { spawnSync } from "node:child_process";
 import { buildDotdotgodCliCandidates } from "../shared/dotdotgod-cli.ts";
 
@@ -28,6 +30,11 @@ function isDocumentationMapData(value: unknown, depth: number): value is Documen
 		&& Array.isArray(data.exclude) && data.exclude.every((item) => typeof item === "string")
 		&& Array.isArray(data.paths) && data.paths.every((item) => typeof item === "string")
 		&& typeof data.tree === "string";
+}
+
+export function runSharedDocumentationMap(cwd: string, depth: number): DocumentationMapRunResult {
+	const result = buildDocumentationMap(cwd, { depth, includeLocal: false });
+	return result.ok ? { ok: true, command: "shared documentation map", data: result } : { ok: false, error: "Configured documentation map is unavailable." };
 }
 
 export function runDotdotgodMap(cwd: string, depth: number): DocumentationMapRunResult {

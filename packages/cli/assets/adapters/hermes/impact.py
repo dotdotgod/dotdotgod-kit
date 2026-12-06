@@ -1,14 +1,18 @@
 """Advisory impact path validation, SQLite v3 store, and display formatting."""
 from contextlib import closing
-import hashlib, json, os, re, sqlite3, stat, time, uuid
+import hashlib, json, os, posixpath, re, sqlite3, stat, time, uuid
 from pathlib import Path
 
 RETENTION_MS, MAX_CONFIG_BYTES = 86_400_000, 262_144
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")
-UNSAFE_ROOT_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069`*?\[\]{}]")
+UNSAFE_PATH = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+UNSAFE_ROUTE = re.compile(r"[\u2028\u2029\x60*?\[\]{}]")
+DRIVE = re.compile(r"^[a-z]:", re.I)
+MAX_FINGERPRINT_BYTES = 2 * 1024 * 1024
 UNSAFE_DISPLAY = re.compile(r"[\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-EXCLUDED_DIRS = re.compile(r"(^|/)(node_modules|\.git|\.dotdotgod|dist|build|coverage)(/|$)")
+EXCLUDED_DIRS = frozenset(".git .dotdotgod node_modules vendor .venv venv target dist build coverage .next .turbo .cache .pytest_cache __pycache__".split())
+SECRET = re.compile(r"(^|/)(?:\.env[^/]*|(?:\.npmrc|\.pypirc|id_rsa|id_dsa|id_ed25519|credentials?|secrets?)(?=\.|/|$))", re.I)
 PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$", re.MULTILINE)
 CREATE_PENDING = "CREATE TABLE IF NOT EXISTS pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))"
 CREATE_PLAN_NOTICES = "CREATE TABLE IF NOT EXISTS plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
@@ -29,75 +33,228 @@ CREATE_LOAD_STATE = """CREATE TABLE IF NOT EXISTS load_state (
 def _pending_columns(conn):
     return {row[1] for row in conn.execute("PRAGMA table_info(pending)")}
 
-def _inside_real_root(real_root, target_path):
-    try:
-        ancestor = target_path
-        while not os.path.lexists(ancestor) and os.path.dirname(ancestor) != ancestor:
-            ancestor = os.path.dirname(ancestor)
-        return os.path.commonpath([real_root, os.path.realpath(ancestor, strict=True)]) == real_root
-    except (OSError, ValueError):
-        return False
+def _valid_text(value):
+    return isinstance(value, str) and value.strip() and not UNSAFE_PATH.search(value)
+
+
+def _relative_spelling(value):
+    if not _valid_text(value) or value.lstrip().startswith(("/", "\\")) or DRIVE.match(value.lstrip()):
+        raise ValueError("Invalid relative path")
+    raw = value.replace("\\", "/")
+    if any(DRIVE.match(part) for part in raw.split("/")):
+        raise ValueError("Invalid path component")
+    return raw
+
+
+def _excluded(path):
+    return SECRET.search(path) or any(part.lower() in EXCLUDED_DIRS for part in path.split("/"))
+
+
+def _normalized(raw):
+    path = posixpath.normpath(raw)
+    if path == ".." or path.startswith(("../", "/")):
+        raise ValueError("Path leaves workspace")
+    return path
+
+
+def _resolve(root, path, *, allow_root=False, no_symlinks=False, allow_absolute=True):
+    """Check raw segments before collapsing parents, including inside link targets."""
+    abs_root = os.path.abspath(root)
+    real_root = os.path.realpath(abs_root, strict=True)
+    if not os.path.isdir(real_root) or not _valid_text(path):
+        raise ValueError("Invalid workspace or path")
+
+    def absolute_tail(value):
+        value = value.replace(os.sep, "/")
+        for base in (real_root, abs_root):
+            prefix = base.replace(os.sep, "/").rstrip("/")
+            if value == prefix or value.startswith(prefix + "/"):
+                tail = value[len(prefix):].lstrip("/") or "."
+                if "\\" in tail:
+                    raise ValueError("Nonportable absolute path")
+                return tail
+        raise ValueError("Path leaves workspace")
+
+    raw = _relative_spelling(absolute_tail(path) if allow_absolute and os.path.isabs(path) else path)
+    _normalized(raw)
+    if _excluded(raw):
+        raise ValueError("Excluded path")
+
+    def walk(parts, current, entry, links, required):
+        for part in parts:
+            if entry and not stat.S_ISDIR(entry.st_mode):
+                raise ValueError("Not a directory")
+            if part in ("", "."):
+                continue
+            if part == ".." and current == real_root:
+                raise ValueError("Path leaves workspace")
+            target = os.path.dirname(current) if part == ".." else os.path.join(current, part)
+            if _excluded(os.path.relpath(target, real_root).replace(os.sep, "/")):
+                raise ValueError("Excluded path")
+            try:
+                entry = os.lstat(target)
+            except FileNotFoundError:
+                if required:
+                    raise
+                entry = None
+            if entry and stat.S_ISLNK(entry.st_mode):
+                if no_symlinks or target in links or len(links) >= 40:
+                    raise ValueError("Symlink rejected")
+                tail = os.readlink(target)
+                if os.path.isabs(tail):
+                    tail, current = absolute_tail(tail), real_root
+                tail = tail.replace(os.sep, "/")
+                if "\\" in tail or UNSAFE_PATH.search(tail) or any(DRIVE.match(p) for p in tail.split("/")):
+                    raise ValueError("Invalid link target")
+                current, entry = walk(tail.split("/"), current, os.lstat(current), links | {target}, True)
+            else:
+                current = target
+        return current, entry
+
+    target, entry = walk(raw.split("/"), real_root, os.lstat(real_root), set(), False)
+    if target == real_root and not allow_root:
+        raise ValueError("Expected a path below workspace")
+    return target, entry, real_root, _normalized(raw)
+
 
 def contained(root, target):
-    if not isinstance(target, str) or not target.strip() or "\x00" in target:
-        return None
     try:
-        abs_root = os.path.abspath(str(root))
-        real_root = os.path.realpath(abs_root, strict=True)
-    except OSError:
+        return Path(_resolve(root, target, allow_root=True)[0])
+    except (OSError, ValueError):
         return None
-    candidate = os.path.normpath(os.path.join(abs_root, target))
-    rel = None
-    for base in (abs_root, real_root):
-        try:
-            probe = os.path.relpath(candidate, base)
-        except ValueError:
-            continue
-        if probe != ".." and not probe.startswith(".." + os.sep) and not os.path.isabs(probe):
-            rel, candidate = probe, os.path.normpath(os.path.join(base, probe))
-            break
-    if rel is None or not _inside_real_root(real_root, candidate):
+
+
+def _route_spelling(raw):
+    path = _relative_spelling(raw).strip()
+    if UNSAFE_ROUTE.search(path) or _excluded(path) or "dotdotgod.config.json" in path.lower().split("/"):
+        raise ValueError("Invalid documentation route")
+    return _normalized(path)
+
+
+def _checked_route(root, raw, *, primary=False):
+    _route_spelling(raw)
+    target, entry, real_root, logical = _resolve(root, raw.strip(), allow_root=primary,
+                                                no_symlinks=primary, allow_absolute=False)
+    if entry and not stat.S_ISDIR(entry.st_mode):
+        raise ValueError("Expected documentation directory")
+    canonical = _route_spelling(os.path.relpath(target, real_root).replace(os.sep, "/"))
+    return logical, canonical
+
+
+def _read_bounded(target, expected, limit, recheck):
+    if not stat.S_ISREG(expected.st_mode) or expected.st_size > limit:
         return None
-    return Path(real_root) if rel == "." else Path(real_root) / rel
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        current, opened = recheck(), os.fstat(stream.fileno())
+        identity = (opened.st_dev, opened.st_ino)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > limit or not current or any(
+                (entry.st_dev, entry.st_ino) != identity for entry in (expected, current)):
+            return None
+        data = stream.read(limit + 1)
+        return data if len(data) <= limit else None
+
+
+def _documentation_config(root):
+    config_path = Path(root).resolve(strict=True) / "dotdotgod.config.json"
+    try:
+        entry = config_path.lstat()
+    except FileNotFoundError:
+        return "docs", []
+    data = _read_bounded(config_path, entry, MAX_CONFIG_BYTES, config_path.lstat)
+    if data is None:
+        raise ValueError("Invalid documentation config file")
+    config = json.loads(data.decode("utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("Invalid documentation config")
+    documentation, memory = config.get("documentation", {"root": "docs"}), config.get("memory")
+    areas = memory.get("areas", []) if isinstance(memory, dict) else []
+    if not isinstance(documentation, dict) or not isinstance(areas, list) or any(not isinstance(area, dict) for area in areas):
+        raise ValueError("Invalid documentation config")
+    raw = documentation.get("root")
+    return raw, areas
+
 
 def resolve_documentation_root(root):
     try:
-        abs_root = os.path.abspath(str(root))
-        config_path = os.path.join(abs_root, "dotdotgod.config.json")
-        st = os.lstat(config_path)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CONFIG_BYTES:
-            return "docs"
-        parsed = json.loads(Path(config_path).read_text(encoding="utf-8"))
-        raw = parsed.get("documentation", {}).get("root") if isinstance(parsed, dict) and isinstance(parsed.get("documentation"), dict) else None
-        if not isinstance(raw, str) or not raw or UNSAFE_ROOT_CHARS.search(raw):
-            return "docs"
-        if raw.startswith(("\\", "/")) or re.match(r"^[A-Za-z]:", raw) or os.path.isabs(raw):
-            return "docs"
-        norm = raw.replace("\\", "/").rstrip("/")
-        if not norm or any(not seg or seg.startswith(".") for seg in norm.split("/")):
-            return "docs"
-        return norm if contained(abs_root, norm) is not None else "docs"
-    except Exception:
+        raw, _ = _documentation_config(root)
+        return _checked_route(root, raw, primary=True)[0]
+    except (OSError, ValueError, TypeError):
         return "docs"
 
+
+def _role_route(root, raw_root, areas, kind):
+    roles = ("active-task-intent",) if kind == "plan" else ("historical-memory-body", "historical-memory-map")
+    for role in roles:
+        selected = [area for area in areas if area.get("role", area.get("id")) == role]
+        if not selected:
+            continue
+        routes = set()
+        for area in selected:
+            paths = area.get("paths")
+            if not isinstance(paths, list) or not paths:
+                raise ValueError("Expected local route paths")
+            for raw in paths:
+                path = _relative_spelling(raw).rstrip("/")
+                if path.endswith("/**"):
+                    path = path[:-3]
+                elif role == "historical-memory-map" and path.lower().endswith(".md"):
+                    path = posixpath.dirname(path) or "."
+                _route_spelling(path)
+                routes.add(path)
+        if len(routes) != 1:
+            raise ValueError("Ambiguous local route")
+        return _checked_route(root, routes.pop())
+    return _checked_route(root, posixpath.join(raw_root.strip().replace("\\", "/"), kind))
+
+
+def _impact_routes(root, doc_root=None):
+    try:
+        raw, areas = _documentation_config(root) if doc_root is None else (doc_root, [])
+        _checked_route(root, raw, primary=True)
+        return tuple(route for kind in ("plan", "archive") for route in _role_route(root, raw, areas, kind))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _impact_target(root, path, routes):
+    if routes is None:
+        return None
+    try:
+        target, entry, real_root, logical = _resolve(root, path)
+        name = os.path.relpath(target, real_root).replace(os.sep, "/")
+        if (entry and not stat.S_ISREG(entry.st_mode)) or any(
+                item == route or item.startswith(route + "/") for route in routes for item in (logical, name)):
+            return None
+        return name, target, entry
+    except (OSError, ValueError):
+        return None
+
+
 def impact_path(root, path, doc_root=None):
-    resolved = contained(root, path)
-    if resolved is None:
-        return None
-    name = os.path.relpath(str(resolved), os.path.realpath(os.path.abspath(str(root)))).replace("\\", "/")
-    if not name or name in {".", ".."} or name.startswith("../") or os.path.isabs(name) or EXCLUDED_DIRS.search(name):
-        return None
-    active_doc = resolve_documentation_root(root) if doc_root is None else doc_root
-    if any(name == p or name.startswith(p + "/") for p in (f"{active_doc}/plan", f"{active_doc}/archive")):
-        return None
-    return name
+    target = _impact_target(root, path, _impact_routes(root, doc_root))
+    return target[0] if target else None
+
 
 def impact_fingerprint(root, rel_path):
-    try:
-        with (Path(root) / rel_path).open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-    except FileNotFoundError:
+    return _fingerprint(root, rel_path, _impact_routes(root))
+
+
+def _fingerprint(root, rel_path, routes):
+    resolved = _impact_target(root, rel_path, routes)
+    if not resolved:
+        return None
+    name, target, entry = resolved
+    if entry is None:
         return "missing"
+
+    def recheck():
+        current = _impact_target(root, rel_path, routes)
+        return current[2] if current and current[:2] == (name, target) else None
+
+    try:
+        data = _read_bounded(target, entry, MAX_FINGERPRINT_BYTES, recheck)
+        return hashlib.sha256(data).hexdigest() if data is not None else None
     except OSError:
         return None
 
@@ -187,11 +344,11 @@ class ImpactStore:
             raise
 
     def mark(self, paths):
-        doc_root = resolve_documentation_root(self.root)
-        names = list(dict.fromkeys(n for raw in paths if (n := impact_path(self.root, raw, doc_root))))
+        routes = _impact_routes(self.root)
+        names = list(dict.fromkeys(target[0] for raw in paths if (target := _impact_target(self.root, raw, routes))))
         if not names:
             return {"became_non_empty": False}
-        entries = [(n, impact_fingerprint(self.root, n)) for n in names]
+        entries = [(n, _fingerprint(self.root, n, routes)) for n in names]
         with closing(self._open(write=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -217,4 +374,6 @@ class ImpactStore:
                     expiry = " AND expires_at > ?" if "expires_at" in cols else ""
                     args = (self.session_id, int(time.time() * 1000)) if expiry else (self.session_id,)
                     rows = conn.execute(f"SELECT path FROM pending WHERE session=?{expiry} ORDER BY path", args).fetchall()
-        return {"ok": True, "count": len(rows), "pending": [{"path": r[0]} for r in rows[:limit]], "truncated": len(rows) > limit}
+        routes = _impact_routes(self.root)
+        names = [row[0] for row in rows if (target := _impact_target(self.root, row[0], routes)) and target[0] == row[0]]
+        return {"ok": True, "count": len(names), "pending": [{"path": name} for name in names[:limit]], "truncated": len(names) > limit}

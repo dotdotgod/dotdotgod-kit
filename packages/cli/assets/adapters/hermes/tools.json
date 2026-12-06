@@ -814,6 +814,9 @@
         "template": {
           "type": "string"
         },
+        "documentationRoot": {
+          "type": "string"
+        },
         "contextSessionId": {
           "type": "string",
           "description": "Host session identity; adapters supply this for shared MCP connections."

@@ -157,17 +157,13 @@ function attach(view) {
       }
       for (const node of r.nodes) {
         if (nodeHooks.has(node)) continue;
-        const originalFill = node.getFillColor;
-        nodeHooks.set(node, originalFill);
-        const group = describeNode(node.id, documentationRoot);
-        const color = group.color ? parseInt(group.color.slice(1), 16) : null;
-        node.getFillColor = function () {
-          // Native fillHighlight overrides explicit colors. Keep the semantic
-          // color on hover and use the native selection ring for emphasis.
-          if (color !== null) return { rgb: color, a: 1 };
-          if (r.getHighlightNode() === this) return this.color ?? r.colors.fill;
-          return originalFill.call(this);
-        };
+        const { color } = describeNode(node.id, documentationRoot);
+        if (!color) continue;
+        nodeHooks.set(node, node.getFillColor);
+        const rgb = parseInt(color.slice(1), 16);
+        // Native fillHighlight overrides explicit colors. Keep the semantic
+        // color on hover and use the native selection ring for emphasis.
+        node.getFillColor = () => ({ rgb, a: 1 });
       }
       for (const [link, render] of hooks) {
         if (!r.links.includes(link)) {

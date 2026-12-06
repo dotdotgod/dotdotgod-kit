@@ -20,6 +20,11 @@ Its community release flow is separate from npm publication.
 - The plugin MUST read a vault-relative JSON path, defaulting to
   `.dotdotgod/traceability.json`. Absolute paths, traversal, control characters,
   backslashes, and non-JSON paths MUST be rejected. External paths are unsupported.
+- Graph `config.documentation.root` accepts `.` or a concrete relative root.
+  `.` is not valid as an edge endpoint or `graphPath`. Export resolves shared
+  endpoints inside the workspace before emitting canonical IDs; unsafe and
+  local endpoints are omitted. At `.`, Markdown is grouped by top-level
+  directory (root files use `root`); code endpoints have no doc group or color.
 - Graph version, relation identifiers, colors, finite nonnegative weights, and
   endpoint paths MUST be validated before native hooks are installed. Missing
   vault endpoints MUST be omitted. Valid graphs MUST NOT be rejected solely by a
@@ -60,10 +65,13 @@ Its community release flow is separate from npm publication.
   - [packages/obsidian/src/validation.cjs](../../packages/obsidian/src/validation.cjs)
   - [packages/obsidian/scripts/build.mjs](../../packages/obsidian/scripts/build.mjs)
   - [packages/cli/src/commands/graph.mjs](../../packages/cli/src/commands/graph.mjs)
+  - [packages/cli/src/graph-view/traceability.mjs](../../packages/cli/src/graph-view/traceability.mjs)
+  - [packages/cli/src/graph-view/node-style.cjs](../../packages/cli/src/graph-view/node-style.cjs)
 - Verified by:
   - [packages/obsidian/test/plugin.test.mjs](../../packages/obsidian/test/plugin.test.mjs)
   - [packages/cli/test/graph-export.test.mjs](../../packages/cli/test/graph-export.test.mjs)
   - [docs/test/OBSIDIAN_DEBUG.md](../test/OBSIDIAN_DEBUG.md)
+  - [packages/cli/test/flexible-graph.test.mjs](../../packages/cli/test/flexible-graph.test.mjs)
 - Related docs:
   - [packages/obsidian/README.md](../../packages/obsidian/README.md)
   - [docs/report/OBSIDIAN_COMMUNITY_SUBMISSION.md](../report/OBSIDIAN_COMMUNITY_SUBMISSION.md)
@@ -72,5 +80,5 @@ Its community release flow is separate from npm publication.
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/obsidian/src/main.cjs","packages/obsidian/src/renderer.cjs","packages/obsidian/src/settings.cjs","packages/obsidian/src/validation.cjs","packages/obsidian/scripts/build.mjs","packages/cli/src/commands/graph.mjs"],"verifiedBy":["packages/obsidian/test/plugin.test.mjs","packages/cli/test/graph-export.test.mjs","docs/test/OBSIDIAN_DEBUG.md"],"relatedDocs":["packages/obsidian/README.md","docs/report/OBSIDIAN_COMMUNITY_SUBMISSION.md","docs/arch/IMPACT_GRAPH_EXPLORER.md"],"designDecisions":[]}
+{"kind":"spec","implementedBy":["packages/obsidian/src/main.cjs","packages/obsidian/src/renderer.cjs","packages/obsidian/src/settings.cjs","packages/obsidian/src/validation.cjs","packages/obsidian/scripts/build.mjs","packages/cli/src/commands/graph.mjs","packages/cli/src/graph-view/traceability.mjs","packages/cli/src/graph-view/node-style.cjs"],"verifiedBy":["packages/obsidian/test/plugin.test.mjs","packages/cli/test/graph-export.test.mjs","docs/test/OBSIDIAN_DEBUG.md","packages/cli/test/flexible-graph.test.mjs"],"relatedDocs":["packages/obsidian/README.md","docs/report/OBSIDIAN_COMMUNITY_SUBMISSION.md","docs/arch/IMPACT_GRAPH_EXPLORER.md"],"designDecisions":[]}
 ```

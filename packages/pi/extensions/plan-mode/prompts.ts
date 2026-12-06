@@ -1,3 +1,5 @@
+// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
+import { joinDocRoot, normalizeDocumentationRoot } from "@dotdotgod/cli/memory/paths";
 import { mcpTool } from "../shared/mcp.ts";
 import { fenceChatProposal } from "./chat-proposal.ts";
 import { MAX_CONSECUTIVE_CHECK_FAILURES, type SafeExecutionUxSummary } from "./execution-evidence.ts";
@@ -59,15 +61,15 @@ const PLAN_DECISION_GUIDANCE = `For saved plans, put user-owned open decisions u
 const PLAN_EVIDENCE_GUIDANCE = `Use ## Evidence only if a saved-plan claim, if wrong, changes scope, safety, compatibility, or checks (no N/A stub). One row per unique ID: - E1 [Confirmed] <claim> | source: <rev:repo-relative-path:symbol-or-lines> | affects: <step/check>. Verdicts: Confirmed, Ruled out, Unverified. For Unverified verdicts, use gap: <missing fact, consequence, next check> instead of source. Evidence is advisory and never blocks approval. Ruling out B does not prove A; Discussion Queue answers are not technical proof. No invented citations, raw logs, literal secrets, or machine-local paths.
 If splitting helps, note writable ownership, shared API dependencies in order, and per-step checks. For pivotal independent re-checks, reopen original sources from the original question and record conflicts or access failures; solo rereads are not independent, and no agents launch implicitly.`;
 
-function buildPlanModeFullContextPrompt(allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
+function buildPlanModeFullContextPrompt(allowedTools: string[], planDirectory: string): string {
 	return `[PLAN MODE ACTIVE]
 You are in Plan Mode. This is a planning-only exploration and design phase before code changes.
 
 Restrictions:
 - Allowed tools: ${allowedTools.join(", ")}
 - Host-permitted reads are allowed without Plan Mode approval, including outside the workspace. Report read failures.
-- edit/write are allowed only for plan Markdown under ${documentationRoot}/plan/<task-slug>/. Other paths cannot be unlocked in Plan Mode. Report save failures.
-- Under ${documentationRoot}/, directories must use kebab-case and markdown file names must use UPPER_SNAKE_CASE.md, including README.md.
+- edit/write are allowed only for plan Markdown under ${planDirectory}/<task-slug>/. Other paths cannot be unlocked in Plan Mode. Report save failures.
+- Inside ${planDirectory}/, task directories must use kebab-case and Markdown filenames must use UPPER_SNAKE_CASE.md. AGENTS.md, CLAUDE.md, CODEX.md, symlinks, and multiply linked files cannot be edited.
 - Forbidden: source/code/config mutation, including Markdown implementation edits. This planning policy is not a filesystem sandbox.
 - Bash and MCP execution allow verified reads only. Unknown, write-capable, and general-purpose commands are denied without an approval prompt. Prefer native file tools and installed context tools.
 
@@ -76,7 +78,7 @@ Workflow:
 2. Reuse loaded memory and the documentation map, then use focused query and README indexes to select maintained docs and verify conclusions in them.
 3. Inspect the source needed to confirm targets and constraints.
 4. Run impact review on likely changed files and refine targets, risks, and verification.
-5. Save ${documentationRoot}/plan/<task-slug>/README.md with scope, targets, and required completion gates, and report its path. When asked to author a fresh plan, finish that request without presenting it for execution in the same turn.
+5. Save ${planDirectory}/<task-slug>/README.md with scope, targets, and required completion gates, and report its path. When asked to author a fresh plan, finish that request without presenting it for execution in the same turn.
 6. Resolve blocking decisions and stop until the user chooses Execute in review. ${PLAN_REVIEW_GUIDANCE} Do not ask the user for another confirmation, to type a review command, or to disable Plan Mode.
 
 Saved plan structure:
@@ -90,13 +92,16 @@ ${PLAN_EVIDENCE_GUIDANCE}
 Use questionnaire for clarification before a saved plan exists and web tools only for required external evidence.`;
 }
 
-function buildPlanModeCompactContextPrompt(documentationRoot: string): string {
+function buildPlanModeCompactContextPrompt(planDirectory: string): string {
 	return `[PLAN MODE ACTIVE]
-Compact reminder: Keep source, code, and config unchanged. Host-permitted reads need no Plan Mode approval; answer read and explanation requests without writing or offering a plan. Only edit/write active plan Markdown under ${documentationRoot}/plan/<task-slug>/. Use the identified or bound plan; if no target is clear, save a fresh ${documentationRoot}/plan/<task-slug>/README.md without a picker and report its path or the save failure. Unverified commands are denied without approval. ${PLAN_REVIEW_GUIDANCE} Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
+Compact reminder: Keep source, code, and config unchanged. Host-permitted reads need no Plan Mode approval; answer read and explanation requests without writing or offering a plan. Only edit/write active plan Markdown under ${planDirectory}/<task-slug>/. Use the identified or bound plan; if no target is clear, save a fresh ${planDirectory}/<task-slug>/README.md without a picker and report its path or the save failure. Unverified commands are denied without approval. ${PLAN_REVIEW_GUIDANCE} Use ## Plan: for numbered executable steps, ## Verification for runnable commands and expected results ($VAR references, no literal secrets), and ## Re-plan If for invalidated assumptions. Keep user decisions in Discussion Queue; required deferred items still block execution. The wizard confirms answers together, not execution. Record confirmed answers and preserve new questions.\n${PLAN_INVESTIGATION_GUIDANCE}\n${PLAN_EVIDENCE_GUIDANCE}`;
 }
 
-export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs"): string {
-	return compact ? buildPlanModeCompactContextPrompt(documentationRoot) : buildPlanModeFullContextPrompt(allowedTools, documentationRoot);
+export function buildPlanModeContextPrompt(compact = false, allowedTools = DEFAULT_PLAN_MODE_TOOLS, documentationRoot = "docs", planDirectory?: string): string {
+	const root = normalizeDocumentationRoot(documentationRoot);
+	const route = planDirectory ?? (root !== null ? joinDocRoot(root, "plan") : "");
+	if (!route) return "[PLAN MODE ACTIVE]\nNo safe plan directory is configured. Do not edit or write; report that saved planning is unavailable. Host-permitted reads and chat proposals remain available.";
+	return compact ? buildPlanModeCompactContextPrompt(route) : buildPlanModeFullContextPrompt(allowedTools, route);
 }
 
 export function buildPlanExecutionContextPrompt(

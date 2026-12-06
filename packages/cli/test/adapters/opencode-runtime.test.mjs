@@ -26,7 +26,7 @@ async function fixture(t, binding) {
   return { root, write, loadRuntime, bind: (value) => write('runtime.json', JSON.stringify(value)), files };
 }
 
-test('pinned and PATH fixtures resolve the same T3 package and expose exactly seven runtime features', async t => {
+test('pinned and PATH fixtures resolve the same T3 package and expose the seven advisory features and the Plan resolver', async t => {
   const f = await fixture(t, pinned);
   assert.deepEqual(JSON.parse(f.files.get('package.json')), { type: 'module', main: './index.js' });
   assert.equal([...f.files.keys()].some(name => name.startsWith('mcp/') || name.endsWith('.wasm')), false);
@@ -38,6 +38,7 @@ test('pinned and PATH fixtures resolve the same T3 package and expose exactly se
   const local = await f.loadRuntime();
   assert.deepEqual(local.argv, [realpathSync(process.execPath), cliEntry]);
   assert.deepEqual(Object.keys(local.advisory).sort(), features);
+  assert.deepEqual(local.planRoutes(f.root), { base: f.root, plan: 'docs/plan', archive: 'docs/archive' });
 
   f.bind(fromPath);
   const bin = join(f.root, 'bin');
@@ -49,6 +50,7 @@ test('pinned and PATH fixtures resolve the same T3 package and expose exactly se
   const path = await f.loadRuntime();
   assert.deepEqual(path.argv, [cliEntry]);
   assert.deepEqual(path.advisory, local.advisory);
+  assert.deepEqual(path.planRoutes(f.root), local.planRoutes(f.root));
 });
 
 test('SEC-D2 rejects runtime.json symlinks, injection fields, wrong commands, untrusted packages and a redirected module', async t => {
@@ -56,7 +58,7 @@ test('SEC-D2 rejects runtime.json symlinks, injection fields, wrong commands, un
   const sentinel = join(f.root, 'executed');
   const poison = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'executed');`;
   const rogue = f.write('rogue.mjs', poison);
-  const bad = { argv: null, advisory: null };
+  const bad = { argv: null, advisory: null, planRoutes: null };
   for (const binding of [{ ...pinned, impactModule: rogue }, { ...fromPath, impactModule: rogue },
     { mode: 'path', command: rogue }, { mode: 'other' }, { ...pinned, cliEntry: rogue }]) {
     f.bind(binding);
@@ -99,5 +101,5 @@ test('advisory import failure is fail-open without substituting a different modu
   f.write('broken/package.json', '{"name":"@dotdotgod/cli"}');
   f.write('broken/src/context/opencode-runtime.mjs', 'export const ImpactState =');
   f.bind({ ...pinned, cliEntry: cli });
-  assert.deepEqual(await f.loadRuntime(), { argv: [realpathSync(process.execPath), cli], advisory: null });
+  assert.deepEqual(await f.loadRuntime(), { argv: [realpathSync(process.execPath), cli], advisory: null, planRoutes: null });
 });

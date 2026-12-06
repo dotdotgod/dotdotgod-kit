@@ -6,7 +6,7 @@ import { readImpactDocsVectors, readPreparedVectorSnapshot } from '../query/cach
 import { resolveEmbedder } from '../query/embedder.mjs';
 import { DEFAULT_EMBEDDING_PROFILE, embeddingProfileIdentity, resolveEmbeddingProfile } from '../query/embedding-config.mjs';
 import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
-import { containedStat, documentationChunks, inspectFile, pathEligibility } from '../storage/change-detector.mjs';
+import { documentationChunks, documentationPolicy, inspectDocument, inspectFile, resolveCachedDocument } from '../storage/change-detector.mjs';
 import { inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
 import { hasCanonicalSeedSpelling } from './runtime-cache.mjs';
 import { buildChangedFileProfile, canonicalizeChangedPath } from './vector-profile.mjs';
@@ -48,11 +48,14 @@ export function prepareVectorImpactCorpus(root, index, options = {}) {
     if (!store) return unavailable('Prepared docs vector store is unavailable.');
     try {
       const base = realpathSync(root);
-      const eligible = pathEligibility(base, readMemoryConfig(root), 'docs');
+      const config = readMemoryConfig(base);
+      const policy = documentationPolicy(base, config);
       const hashes = new Map(index?.files?.map(({ path, sha256 }) => [path, sha256]));
-      const snapshot = readImpactDocsVectors(store, profileFingerprint(identity), (path) => {
-        if (!eligible(path, 'docs') || !containedStat(base, path)) return undefined;
-        return hashes.get(path) ?? inspectFile(base, path, null, { verify: true })?.hash;
+      const snapshot = readImpactDocsVectors(store, profileFingerprint(identity), path => {
+        const entry = resolveCachedDocument(base, store.file(path), config, policy);
+        if (!entry) return undefined;
+        if (!entry.isSymlink) return hashes.get(path) ?? inspectFile(base, path, null, { verify: true })?.hash;
+        return inspectDocument(base, entry, null)?.hash;
       }, options.cachedCorpus);
       return snapshot.corpus ? ready(snapshot) : unavailable(`Prepared docs vectors: ${snapshot.reason}.`, snapshot);
     } finally {

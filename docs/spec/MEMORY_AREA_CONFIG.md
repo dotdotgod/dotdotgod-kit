@@ -1,131 +1,51 @@
 # Memory Area Config
 
-## Purpose
+## Config and Documentation Root
 
-The dotdotgod CLI supports an optional project-level memory-area config so projects can classify curated memory paths without changing CLI source code.
+Optional `dotdotgod.config.json` at the workspace root configures memory, traceability, validation, and retrieval. Inspect resolved policy with `dotdotgod config <root>` or materialize defaults with `dotdotgod config init <root>`. Invalid config produces repairable diagnostics (including `DOCUMENTATION_CONFIG_INVALID_ROOT`); consumers that use fallback get built-in defaults, not permission grants.
 
-The config makes four memory concepts explicit:
+`documentation.root` defaults to `docs`. Use a nested path such as `docs/team` or `.` for the workspace itself. Portable relative paths normalize to forward slashes; `./` and `docs/..` can resolve to `.`, and `a/../docs` to `docs`. Blank, absolute/drive/UNC, escaping, control/bidi, glob, secret-like and reserved paths are invalid. Filesystem consumers check raw segments and real containment before relying on normalization; cancellation cannot hide an unsafe ancestor. A canonical file ID is concrete, repo-relative, and never starts with `./`.
 
-- **Shared memory:** durable project memory intended to be committed and used by every agent, such as product specs, architecture docs, and test strategy.
-- **Local memory:** ignored project-local working memory that can help current agents without becoming shared repository history, such as active plans and archives.
-- **Fresh memory:** current or active memory that should be surfaced early during project loading, such as active plans or current docs indexes.
-- **Stale memory:** historical or completed memory that should remain available through maps, indexes, or targeted lookup.
+## Areas and Defaults
 
-## Config File
+`memory.areas` is ordered: the first match after per-area exclusions wins. Fields:
 
-The CLI looks for the optional `dotdotgod.config.json` file at the project root.
+- `id` (unique kebab-case), `label` (display name), and `role` (retrieval metadata).
+- `paths` (non-empty array) and optional `excludePaths`. Supported patterns are exact paths, `dir/**`, `**/suffix`, and the case-insensitive Markdown catch-all `**/*.md`. General globs and lexical escapes are invalid; scalar path values are invalid.
+- `scope`: `shared` (durable project memory) or `local` (working memory); `freshness`: `fresh` (current) or `stale` (historical).
+- `priority`: integer 0–100 for bounded retrieval ordering.
+- `includeBodiesByDefault`: boolean for default graph indexing, independent of the documentation map and vector corpus.
+- Optional non-empty `description` and `clarify` metadata for document-clarity skills. `clarify.audience` and `editRules` are arrays of non-empty strings; `documentType` and `clarityGoal` are non-empty strings. Neither field changes enforcement; without metadata, skills infer purpose from content, the nearest README, and links.
 
-If the file does not exist, the CLI uses its built-in defaults. The zero-config default must support the default docs scaffold. Use `dotdotgod config <root>` to inspect the resolved policy, or `dotdotgod config init <root>` to materialize the defaults as `dotdotgod.config.json` for a project. The project-level config also carries related CLI policies such as fuzzy reference-expansion low-signal `add`/`remove` terms.
+Defaults: root `AGENTS.md`, `CLAUDE.md`, `CODEX.md` and `README.md` are shared/fresh rules, entrypoints and overview. The documentation root contributes a shared/fresh index and `spec/**`, `arch/**`, `test/**` areas; `plan/**` is local/fresh. The archive README is a local/stale map with bodies enabled, ahead of local/stale archive bodies, which are disabled. Consult the map first and open history through targeted lookup. A final low-priority `docs` area catches remaining documentation. Defaults omit clarity metadata.
 
-## Memory Area Fields
+Root-derived paths are joined once (`docs/team/**`, not `docs/team/team/**`); IDs do not change. At `.` the root README is owned only by the overview default; the catch-all is `**/*.md`, not source files. Explicit policy arrays replace their defaults and are not rebased. Required traceability defaults to the root's `spec/**` with README exclusions, independently of area classification.
 
-A config may define `memory.areas` as an ordered array. Each area supports:
+## Managed Markdown and Load
 
-- `id`: kebab-case memory-area id.
-- `label`: human-readable label.
-- `paths`: non-empty array of exact paths or `/**` subtree patterns.
-- `excludePaths`: optional array of exact paths or `/**` subtree patterns excluded from this area.
-- `scope`: `shared` or `local`.
-- `freshness`: `fresh` or `stale`.
-- `role`: retrieval role surfaced in graph metadata and config summaries.
-- `description`: optional non-empty string explaining the area's document purpose for agents and readers.
-- `clarify`: optional documentation-clarity guidance used by `document-clarify` skills. Supported optional fields are `audience`, `documentType`, `clarityGoal`, and `editRules`.
-- `priority`: integer from 0 to 100 used for bounded retrieval ordering.
-- `includeBodiesByDefault`: boolean controlling whether matching files are included in the default graph index. It does not control the Load documentation map or vector-query corpus.
+The primary root plus concrete external area selections (exact Markdown files or `dir/**`) form the managed corpus. Baseline rules, entrypoint and overview areas do not extend discovery outside a non-workspace root. Eligible external files remain available when the primary root is missing; an unsafe primary is not treated as an empty directory. Reserved, secret and build/cache paths are pruned; safe dot paths require concrete opt-in. Directory symlinks are not traversed, and eligible Markdown aliases deduplicate by canonical target. See the [architecture](../arch/MEMORY_AREA_CONFIG.md) for consumer differences.
 
-All path fields are arrays; scalar string path settings are invalid. The first matching configured area classifies a path after its `excludePaths` are applied. `description` and `clarify` are optional project metadata; they do not change path matching, traceability enforcement, or index inclusion.
+`load.documentationSummary.exclude` filters the CLI map, ordinary MCP `project_load` map and documentation query corpus. Omission (including `load: {}`) defaults to the resolved plan and archive routes when available. Explicit `[]` removes that filter, not gitignore, scope or safety checks. Pi `/dd:load` applies exclusions **and** shared-only selection, so `[]` does not expose local documents in its map or focused query. Exclusions do not reclassify areas or change baseline entrypoints, graph body policy, or targeted reads. `config init` materializes the defaults. Legacy `load.pinnedPaths` and `load.pinnedBodies` are accepted, ignored, and resolve to empty arrays.
 
-## Default Memory Policy
+Graph discovery can recover ignored files through enabled local exact paths and `dir/**` roots under normal safety and traversal limits; broad suffix patterns do not start a walk.
 
-Without config, the CLI behaves as if these areas were configured:
+## Plan and Archive Routes
 
-- `AGENTS.md`: shared fresh agent rules.
-- `CLAUDE.md` and `CODEX.md`: shared fresh agent entrypoints.
-- `README.md`: shared fresh project overview.
-- `docs/README.md`: shared fresh docs index.
-- `docs/spec/**`: shared fresh product specs. This memory classification is separate from the default traceability enforcement path, which also targets `docs/spec/**` unless `traceability` config changes it.
-- `docs/arch/**`: shared fresh architecture docs.
-- `docs/test/**`: shared fresh verification knowledge.
-- `docs/plan/**`: local fresh active-plan memory.
-- The README directly under `docs/archive/`: local stale archive map included by default.
-- `docs/archive/**`: local stale archive body excluded by default.
-- all remaining `docs/**`: shared fresh project documentation through a final low-priority catch-all area.
-
-The built-in default areas intentionally omit `description` and `clarify` metadata so `dotdotgod config init` stays concise. The `document-clarify` workflow uses resolved area metadata when present and otherwise derives the target document's purpose from its content, nearest README, and direct links.
-
-Configured local areas with body inclusion enabled are also direct-disk discovery roots, so ignored local files are not limited to the built-in plan directory. Exact paths and `/**` subtrees are expanded under the normal secret, generated-file, supported-file, and bounded traversal checks; broad `**/suffix` patterns are classification-only.
-
-## Archive Map and Archive Body
-
-The README directly under `docs/archive/` is the archive map. It is stale local memory, but it remains included by default because it tells agents what historical memory exists.
-
-Archive bodies under `docs/archive/**` are stale local memory and are excluded from default indexing/loading unless explicit project policy includes them. Agents should use the archive map first and read archive bodies only through targeted lookup when the current task needs history.
-
-## Load Documentation Summary
-
-The optional `load.documentationSummary.exclude` array controls which docs paths are omitted from the Pi Load `Documentation map`.
-
-Behavior contract:
-
-- The zero-config default is `docs/plan` and `docs/archive`.
-- The policy is independent from `memory.areas`; changing local-memory scope does not change map/query exclusions, and changing exclusions does not change graph indexing or retrieval metadata.
-- An explicit empty array includes all discovered summary directories, including plan and archive indexes.
-- Values use the same repository-relative exact and supported subtree path patterns as other path policies.
-- The policy filters the documentation tree and vector-query corpus. Baseline-file detection, graph memory areas, archive-body policy, and later targeted reads remain unchanged.
-- `dotdotgod config init` materializes the default list so projects can manage it independently.
-
-## Legacy Load Pinned Fields
-
-`load.pinnedPaths` and `load.pinnedBodies` remain accepted as non-blocking compatibility input, but their values are ignored and resolve to empty arrays because they no longer alter Load output. New projects should rely on the complete documentation tree and focused local query instead of pinned bodies.
+`active-task-intent` selects the plan directory; `historical-memory-body` selects the archive, otherwise `historical-memory-map` can select it (an exact Markdown map uses its parent). Each selected role must identify one concrete non-root directory via an exact path or `dir/**`. Without a corresponding role, use `plan` or `archive` joined to the documentation root. Ambiguous or invalid routes are unavailable rather than falling back for native grants. Routing and area metadata alone confer no authority; see [Native Plan Storage](NATIVE_PLAN_STORAGE.md).
 
 ## Plan Mode Policy Data
-
-Project config accepts this policy shape; omitted arrays resolve to empty arrays:
 
 ```json
 {"planMode":{"commands":[],"markdown":{"allow":[],"deny":[]}}}
 ```
 
-Each command rule requires `effect` (`allow` or `deny`), `executable`, `args`, and `cwd`. Executable and cwd must be canonical absolute paths without glob syntax; args is an exact array of strings, preserved without trimming or expansion. Schema validation checks lexical path form, not filesystem identity or symlink resolution.
+Omitted arrays are empty. Command rules require `effect` (`allow` or `deny`), canonical absolute `executable` and `cwd` without globs, and exact string-array `args` (no trimming or expansion). Schema checks path spelling, not filesystem identity. Markdown lists accept exact canonical repo-relative paths or terminal `/**`, not traversal, suffix or general globs. The pure validator can allow absolute paths for user policy only. Legacy `planMode.writablePaths` is ignored. Normalized output copies rule objects and arrays.
 
-Markdown allow/deny lists accept exact repository-relative paths or terminal `/**` subtrees, not suffix or general glob patterns. Traversal and non-canonical path forms are invalid. The shared pure validator additionally supports absolute paths when explicitly validating user policy; project config does not. Only Markdown targets can become runtime write candidates; schema acceptance is not a write grant.
+Schema acceptance is not Pi approval. Pi owns provenance, activation, default roots, deny precedence, and runtime checks. Empty allow lists do not add paths or remove defaults; use deny for exclusions. Non-Markdown targets are not write candidates.
 
-Legacy `planMode.writablePaths` is accepted but ignored and discarded. Unsupported policy fields and malformed new fields produce errors naming the exact field. Normalized config and summaries deep-copy command rules, argv, and path arrays.
+## Config Diagnostics
 
-CLI output is project policy, not Pi trust. Pi runtime owns user/project/session provenance, activation, default roots, deny precedence, and execution-time checks. Empty allow lists add no paths or remove defaults; use deny for exclusions. Memory metadata and CLI fallback grant no authority. Schema support does not imply completion of runtime approval.
-
-## Validation Behavior
-
-`dotdotgod validate` reports memory config errors for:
-
-- invalid JSON
-- non-object config
-- non-array `memory.areas`
-- duplicate or non-kebab-case area ids
-- empty or invalid `paths`
-- invalid `excludePaths`
-- unknown `scope` or `freshness`
-- non-integer or out-of-range `priority`
-- non-boolean `includeBodiesByDefault`
-- invalid `description` values when present; they must be non-empty strings
-- invalid `clarify` values when present; `clarify` must be an object, `documentType` and `clarityGoal` must be non-empty strings, and `audience` and `editRules` must be arrays of non-empty strings
-- exact duplicate path patterns that are not excluded by the subsequent area
-- malformed `referenceExpansion.fuzzy.lowSignal.add` or `remove` arrays
-- non-object `load`; invalid `load.documentationSummary` objects; and non-array or invalid `load.documentationSummary.exclude` patterns
-- invalid `planMode` objects, command rules, Markdown path lists, or unsupported policy fields; errors identify the precise field (legacy `planMode.writablePaths` remains ignored)
-
-Invalid memory config does not make the CLI crash. Runtime commands fall back to the default memory config while validation reports repairable errors.
-
-## Load and Query Effects
-
-Pi Load applies `load.documentationSummary.exclude` before rendering the Markdown tree. `dotdotgod query` applies the same exclusions before chunking and embedding shared documentation. `memory.areas[].includeBodiesByDefault` independently controls graph indexing. Default policies align by excluding plan/archive bodies, but changing one policy does not change the other. Memory-area metadata remains available through `dotdotgod config` and graph commands rather than being injected into Load narrative.
-
-
-## Documentation Root
-
-`documentation.root` selects the safe repository-relative directory that anchors managed documentation. It defaults to `docs`. The value is normalized to forward slashes and must not be absolute, empty, traversing, globbed, secret-like, or overlap `.dotdotgod` or `dotdotgod.config.json`.
-
-Root-derived defaults cover documentation memory areas, required spec traceability, and Load plan/archive exclusions. Plan/archive locations are routing conventions, not write permissions. Explicit policy arrays remain complete authoritative values and are not rebased. An invalid config falls back to the default root and policies while reporting `DOCUMENTATION_CONFIG_INVALID_ROOT`.
+Validation reports invalid JSON or non-object config; invalid areas, path lists, duplicate patterns not excluded by the later area, and malformed area metadata; malformed fuzzy reference-expansion low-signal `add`/`remove` arrays; and invalid `load`, `load.documentationSummary`, or exclusion arrays. Unsupported `planMode` fields and malformed rules identify the precise field.
 
 ## Traceability
 
@@ -140,11 +60,15 @@ Root-derived defaults cover documentation memory areas, required spec traceabili
   - [packages/cli/src/memory/config.mjs](../../packages/cli/src/memory/config.mjs)
   - [packages/cli/src/core.mjs](../../packages/cli/src/core.mjs)
   - [packages/cli/src/commands/query.mjs](../../packages/cli/src/commands/query.mjs)
+  - [packages/cli/src/memory/paths.mjs](../../packages/cli/src/memory/paths.mjs)
+  - [packages/cli/src/memory/corpus.mjs](../../packages/cli/src/memory/corpus.mjs)
 - Verified by:
   - [packages/cli/test/core.test.mjs](../../packages/cli/test/core.test.mjs)
   - [packages/cli/test/e2e.test.mjs](../../packages/cli/test/e2e.test.mjs)
   - [docs/test/README.md](../test/README.md)
   - [docs/test/MEMORY_AREA_CONFIG.md](../test/MEMORY_AREA_CONFIG.md)
+  - [packages/cli/test/flexible-paths.test.mjs](../../packages/cli/test/flexible-paths.test.mjs)
+  - [packages/cli/test/flexible-corpus.test.mjs](../../packages/cli/test/flexible-corpus.test.mjs)
 - Related docs:
   - [docs/spec/CONFIG_COMMAND.md](CONFIG_COMMAND.md)
 - Design decisions:
@@ -155,5 +79,5 @@ Root-derived defaults cover documentation memory areas, required spec traceabili
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/src/memory/config.mjs","packages/cli/src/core.mjs","packages/cli/src/commands/query.mjs"],"verifiedBy":["packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","docs/test/README.md","docs/test/MEMORY_AREA_CONFIG.md"],"relatedDocs":["docs/spec/CONFIG_COMMAND.md"],"designDecisions":["docs/arch/MEMORY_AREA_CONFIG.md","docs/arch/DOCS_STRUCTURE.md","docs/arch/VALIDATION_ARCHITECTURE.md"]}
+{"kind":"spec","implementedBy":["packages/cli/src/memory/config.mjs","packages/cli/src/core.mjs","packages/cli/src/commands/query.mjs","packages/cli/src/memory/paths.mjs","packages/cli/src/memory/corpus.mjs"],"verifiedBy":["packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","docs/test/README.md","docs/test/MEMORY_AREA_CONFIG.md","packages/cli/test/flexible-paths.test.mjs","packages/cli/test/flexible-corpus.test.mjs"],"relatedDocs":["docs/spec/CONFIG_COMMAND.md"],"designDecisions":["docs/arch/MEMORY_AREA_CONFIG.md","docs/arch/DOCS_STRUCTURE.md","docs/arch/VALIDATION_ARCHITECTURE.md"]}
 ```

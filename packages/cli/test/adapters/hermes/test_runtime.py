@@ -696,7 +696,7 @@ db.close();
         self.assertEqual(impact_path(self.a, "knowledge/planner.md"), "knowledge/planner.md")
         self.assertEqual(impact_path(self.a, "docs/plan/other.md"), "docs/plan/other.md")
         # Malicious or oversized config falls back to "docs".
-        for bad in ("../docs", "/tmp/docs", ".docs", ".git", ".claude", "docs/.secret", "docs\nfoo", "docs`x", "docs\u202e", "docs\x00"):
+        for bad in ("../docs", "/tmp/docs", ".git", "docs/.env-secret", "docs/dotdotgod.config.json", "docs\nfoo", "docs`x", "docs\u202e", "docs\x00"):
             (self.a / "dotdotgod.config.json").write_text(json.dumps({"documentation": {"root": bad}}))
             self.assertEqual(resolve_documentation_root(self.a), "docs", bad)
         (self.a / "dotdotgod.config.json").write_text(json.dumps({"documentation": {"root": "knowledge"}, "pad": "x" * 262_200}))
@@ -717,6 +717,65 @@ db.close();
             self.runtime.after_tool("write_file", {"path": rel}, '{"ok": true}', session_id="lim", status="ok")
         capped = self.runtime.call("impact_status", {"limit": 2}, "lim")["structuredContent"]
         self.assertEqual(capped, {"ok": True, "count": 3, "pending": [{"path": "src/f0.ts"}, {"path": "src/f1.ts"}], "truncated": True})
+
+    def test_flexible_impact_paths_match_js_on_shared_fixture(self):
+        fixture = json.loads((CLI / "test/fixtures/flexible-paths/cases.json").read_text())
+        cases = fixture["filesystem"]
+        root = self.a.parent / "flexible-impact" / "workspace"
+        root.mkdir(parents=True)
+
+        def put(path, content=b"fixture\n"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        for name in cases["directories"]:
+            (root / name).mkdir(parents=True, exist_ok=True)
+        for name in cases["files"]:
+            put(root / name)
+        for name in cases["outsideFiles"]:
+            put(root.parent / name)
+        for name, target in cases["symlinks"].items():
+            (root / name).symlink_to(target)
+        put(root / "big.ts", b"x" * (2 * 1024 * 1024 + 1))
+        names = [case["path"] for case in cases["targets"]] + [
+            "plan/task/README.md", "archive/old.md", ".handbook/plan/task/README.md",
+            "docs/plan/task/README.md", "custom/plan/task/README.md", "records/old.md", "big.ts",
+            str(root / "src/app.ts"), str(root.parent / "outside/README.md"),
+        ]
+        configs = [{"documentation": {"root": path}} for path in (
+            ".", ".handbook", "a/../docs", "a/link_out/../docs", "docs/..",
+        )]
+        configs += [{"documentation": {"root": "."}, "memory": {"areas": [
+            {"id": "active", "role": "active-task-intent", "paths": [path], "scope": "local", "freshness": "fresh"},
+            {"id": "history", "role": "historical-memory-map", "paths": ["records/README.md"], "scope": "local", "freshness": "stale"},
+        ]}} for path in ("a/../custom/plan/**", ".", "a/link_out/../custom/plan/**")]
+        script = """
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [module, root, names, configs] = process.argv.slice(1);
+const { resolveDocumentationRoot, impactPath, impactFingerprint } = await import(pathToFileURL(module).href);
+console.log(JSON.stringify(JSON.parse(configs).map(config => {
+  writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify(config));
+  return [resolveDocumentationRoot(root), JSON.parse(names).map(path => [impactPath(root, path), impactFingerprint(root, path)])];
+})));
+"""
+        expected = json.loads(subprocess.check_output([
+            "node", "--input-type=module", "-e", script, str(CLI / "src/context/impact-path.mjs"),
+            str(root), json.dumps(names), json.dumps(configs),
+        ], text=True))
+        for config, reference in zip(configs, expected):
+            put(root / "dotdotgod.config.json", json.dumps(config).encode())
+            self.assertEqual([resolve_documentation_root(root), [
+                [impact_path(root, name), hermes_impact.impact_fingerprint(root, name)] for name in names
+            ]], reference, config)
+        put(root / "dotdotgod.config.json", b'{"documentation":{"root":"."}}')
+        store = ImpactStore(root, "flexible-hermes")
+        store.mark(["./src/app.ts", "docs/code.md", "docs/alias.md", "plan/task/README.md", "a/link_out/../README.md"])
+        self.assertEqual(store.status()["pending"], [{"path": "handbook/GUIDE.md"}, {"path": "src/app.ts"}])
+        (root / "src/app.ts").unlink()
+        (root / "src/app.ts").symlink_to("../.env.local")
+        self.assertEqual(store.status()["pending"], [{"path": "handbook/GUIDE.md"}])
 
     def test_hm03a_sqlite_interop_principal_isolation_sql_binding_and_masking(self):
         # 1. Python <-> Node impact.sqlite WAL / ms-TTL cross-interop.

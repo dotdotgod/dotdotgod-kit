@@ -22,7 +22,7 @@ With arguments, Load:
 3. renders the documentation tree through directory depth 3;
 4. falls back to README routing and targeted reads if query or shell execution is unavailable.
 
-At a depth boundary, the map reports exact recursive omitted-directory and Markdown-file counts. `load.documentationSummary.exclude` controls both map and query corpus exclusions; defaults exclude `docs/plan/**` and `docs/archive/**` bodies. Load still treats `docs/plan/README.md` and `docs/archive/README.md` as local routing maps when available.
+At a depth boundary, the map reports exact recursive omitted-directory and Markdown-file counts. `load.documentationSummary.exclude` controls both map and query corpus exclusions; defaults exclude `docs/plan/**` and `docs/archive/**` bodies. The shared map and prompt omit local areas, even with explicit empty exclusions. The snapshot still checks the resolved plan and archive README markers for internal routing. Use targeted reads for relevant plans or archive history.
 
 Focused query reads existing outlines and committed vectors without rebuilding caches or waiting for writers. If a configured snapshot is not ready, it keeps keyword results and does not start the embedder. A ready local snapshot may require a model download for the focus embedding.
 

@@ -4,6 +4,12 @@
 
 This document defines the long-term documentation structure used by dotdotgod and projects initialized with it.
 
+## Documentation Root and Migration
+
+The paths below show this repository’s `docs` layout. Other projects may use a nested root (e.g. `docs/team`) or `.` for the workspace. At `.` use `spec/`, `arch/` and `test/` without a `./` prefix in file IDs. The root README need not become a strict documentation index. Naming, size and README checks apply within managed subtrees; general workspace Markdown and external areas outside a non-workspace root get link and scope checks without those strict conventions. Spec traceability follows the configured required paths independently.
+
+Changing the root does not move files, rewrite links, rebase existing policy arrays or clean old Git ignores. For a manual move, review explicit paths, links, README indexes and ignores together, then validate. Alternatively, declare exact Markdown files or subtrees as external areas without moving them. Workspace-root discovery does not automatically collect hidden directories or build outputs and does not expand Plan Mode writes or bypass host policy.
+
 ## Top-Level Areas
 
 - `docs/spec/`: product behavior, API contracts, user-facing requirements, and feature contracts.
@@ -123,7 +129,7 @@ The default docs structure separates shared and local memory:
 - The archive map is the README directly under `docs/archive/`; it is stale local memory but stays visible by default.
 - Archive bodies are the rest of `docs/archive/**`; they are stale local memory and are not loaded indiscriminately.
 
-Projects can keep these defaults or define explicit memory-area policy with the optional config described in `MEMORY_AREA_CONFIG.md`.
+Projects can keep these defaults or configure [memory areas](MEMORY_AREA_CONFIG.md). Resolve plan and archive locations by role before applying the path conventions below. With workspace-root defaults, use `plan/<task-slug>/` and `archive/plan/<task-slug>/`; generated ignore entries `/plan` and `/archive` apply only at the workspace root.
 
 ## Plan and Archive Directories
 

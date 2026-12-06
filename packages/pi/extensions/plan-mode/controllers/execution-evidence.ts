@@ -108,6 +108,7 @@ function strictlyInside(root: string, path: string): boolean {
 }
 
 function readArchivedContract(cwd: string, planPath: string): string | undefined {
+	if (!ARCHIVE_DIRECTORY || !PLAN_DIRECTORY) return undefined;
 	const archive = `${ARCHIVE_DIRECTORY}/plan`;
 	const archivedPlan = `${archive}/${planPath.slice(PLAN_DIRECTORY.length + 1)}`;
 	const archiveRoot = canonicalPath(cwd, ARCHIVE_DIRECTORY);

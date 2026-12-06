@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { defaultDotdotgodConfigData, validateMemoryConfigData } from '../memory/config.mjs';
+import { joinDocRoot } from '../memory/paths.mjs';
 import { isKebabCase } from '../docs/markdown.mjs';
 
 export const DEFAULT_TEMPLATE_NAME = 'software';
@@ -53,7 +54,7 @@ export function builtInTemplateScaffold(name, { documentationRoot = 'docs' } = {
   const entries = BUILT_IN_TEMPLATE_SCAFFOLDS[name];
   if (!entries) return null;
   return entries.map(([path, heading, description]) => ({
-    path: path.replace(/^docs(?=\/|$)/, documentationRoot),
+    path: rebaseDocsPath(path, documentationRoot),
     type: heading ? 'file' : 'directory',
     ...(heading ? { content: `# ${heading}\n\n${description}` } : {}),
   }));
@@ -129,10 +130,21 @@ function withPolicy(areas, required, definitionsList) {
   return config;
 }
 
-function rebaseBuiltIn(value, root) {
-  if (Array.isArray(value)) return value.map(item => rebaseBuiltIn(item, root));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, rebaseBuiltIn(item, root)]));
-  return typeof value === 'string' ? value.replace(/^docs(?=\/|$)/, root) : value;
+function rebaseDocsPath(path, root) {
+  return path.startsWith('docs/') ? joinDocRoot(root, path.slice(5)) : path;
+}
+
+function rebaseTemplateConfig(data, root) {
+  const rebase = path => rebaseDocsPath(path, root);
+  data.documentation.root = root;
+  data.memory.areas = data.memory.areas.filter(area => root !== '.' || area.id !== 'docs-index');
+  for (const area of data.memory.areas) {
+    area.paths = root === '.' && area.id === 'docs' ? ['**/*.md'] : area.paths.map(rebase);
+    area.excludePaths = area.excludePaths.map(rebase);
+  }
+  data.traceability.required = data.traceability.required.map(rebase);
+  data.load.documentationSummary.exclude = data.load.documentationSummary.exclude.map(rebase);
+  return data;
 }
 
 function rawBuiltInTemplateData(name) {
@@ -177,7 +189,7 @@ function rawBuiltInTemplateData(name) {
 
 export function builtInTemplateData(name, { documentationRoot = 'docs' } = {}) {
   const data = rawBuiltInTemplateData(name);
-  return data ? rebaseBuiltIn(data, documentationRoot) : null;
+  return data ? rebaseTemplateConfig(data, documentationRoot) : null;
 }
 
 export function builtInTemplateText(name, options) {

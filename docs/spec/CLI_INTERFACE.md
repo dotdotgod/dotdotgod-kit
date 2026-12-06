@@ -19,6 +19,14 @@ Use the focused specs for behavior changes:
 - New CLI behavior contracts should be added to a focused file under `docs/spec/cli/` instead of expanding this route document.
 - Traceability for this route points to the focused CLI spec files, package README, and CLI verification doc.
 
+## Shared Documentation Path Rules
+
+[Memory Area Config](MEMORY_AREA_CONFIG.md) defines root, external areas, and consumer selection. `map` renders `./` for a workspace root with Markdown, retains the default `docs/` shape, and shows eligible external entries separately under a non-workspace root, even if that root is missing. `query` applies documentation exclusions, Git ignore and scope filters; changing root or area policy must not return stale documentation hits. The code corpus is independent.
+
+Ordinary MCP `project_load` uses the configured map exclusions; an explicit empty list can include local entries in that map. The bounded read-only decision map and Pi `/dd:load` map are shared-only. MCP `project_impact` checks changed paths before deduplicating canonical IDs for both code and docs. For init and its MCP confirmation gate, see [Project Initializer](PROJECT_INITIALIZER.md).
+
+`traceability links --check` is read-only. `--write` synchronizes generated links and compact traceability JSON only for eligible docs: shared managed Markdown plus eligible required traceability targets, minus traceability exclusions. A file alias alone does not grant write access to its target.
+
 ## Traceability
 
 
@@ -43,9 +51,10 @@ Use the focused specs for behavior changes:
   - [docs/spec/CONFIG_COMMAND.md](CONFIG_COMMAND.md)
   - [docs/spec/VALIDATION_CONFIG.md](VALIDATION_CONFIG.md)
   - [docs/spec/REFERENCE_EXPANSION.md](REFERENCE_EXPANSION.md)
+  - [docs/spec/MEMORY_AREA_CONFIG.md](MEMORY_AREA_CONFIG.md)
 
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["docs/spec/cli/DISCOVERY.md","docs/spec/cli/ADAPTER.md","docs/spec/cli/GRAPH_IMPACT.md","docs/spec/cli/TRACEABILITY_LINKS.md"],"verifiedBy":["docs/test/CLI_INTERFACE.md"],"relatedDocs":["docs/spec/cli/README.md","packages/cli/README.md","docs/test/README.md","docs/spec/PROJECT_INITIALIZER.md","docs/spec/CONFIG_COMMAND.md","docs/spec/VALIDATION_CONFIG.md","docs/spec/REFERENCE_EXPANSION.md"],"designDecisions":[]}
+{"kind":"spec","implementedBy":["docs/spec/cli/DISCOVERY.md","docs/spec/cli/ADAPTER.md","docs/spec/cli/GRAPH_IMPACT.md","docs/spec/cli/TRACEABILITY_LINKS.md"],"verifiedBy":["docs/test/CLI_INTERFACE.md"],"relatedDocs":["docs/spec/cli/README.md","packages/cli/README.md","docs/test/README.md","docs/spec/PROJECT_INITIALIZER.md","docs/spec/CONFIG_COMMAND.md","docs/spec/VALIDATION_CONFIG.md","docs/spec/REFERENCE_EXPANSION.md","docs/spec/MEMORY_AREA_CONFIG.md"],"designDecisions":[]}
 ```

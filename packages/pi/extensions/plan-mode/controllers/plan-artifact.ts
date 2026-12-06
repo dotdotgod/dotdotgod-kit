@@ -11,7 +11,7 @@ function strictlyInside(root: string, path: string): boolean {
 }
 
 export function resolveValidatedPlanPath(cwd: string, candidate?: string): { planPath: string; target: string } | undefined {
-	if (!candidate || /[\x00-\x1f\x7f-\x9f]/.test(candidate)) return undefined;
+	if (!PLAN_DIRECTORY || !candidate || /[\x00-\x1f\x7f-\x9f]/.test(candidate)) return undefined;
 	const planPath = candidate.trim().replace(/^@/, "").replaceAll("\\", "/").replace(/^\.\//, "");
 	const prefix = `${PLAN_DIRECTORY}/`;
 	if (!planPath.startsWith(prefix) || !/^[a-z0-9]+(?:-[a-z0-9]+)*\/README\.md$/.test(planPath.slice(prefix.length))) return undefined;
@@ -111,6 +111,7 @@ export class PlanArtifactController {
 
 	beginFreshPlan(cwd: string, request: string): FreshPlan {
 		try {
+			if (!PLAN_DIRECTORY) throw new Error("No safe plan directory is configured.");
 			let probe = `${PLAN_DIRECTORY}/fresh-plan-probe`;
 			for (let n = 2; existsAt(resolve(cwd, probe)); n++) probe = `${PLAN_DIRECTORY}/fresh-plan-probe-${n}`;
 			if (!planWriteTarget(cwd, `${probe}/README.md`, PLAN_DIRECTORY)) throw new Error("Unsafe plan root");
@@ -169,7 +170,10 @@ export class PlanArtifactController {
 
 	listActivePlanReadmes(cwd: string): string[] {
 		try {
-			return readdirSync(resolve(cwd, PLAN_DIRECTORY), { withFileTypes: true })
+			if (!PLAN_DIRECTORY) return [];
+			const root = canonicalPath(cwd, PLAN_DIRECTORY);
+			if (root !== resolve(canonicalPath(cwd, "."), PLAN_DIRECTORY)) return [];
+			return readdirSync(root, { withFileTypes: true })
 				.filter((entry) => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name))
 				.map((entry) => `${PLAN_DIRECTORY}/${entry.name}/README.md`)
 				.filter((path) => existingPlanPath(cwd, path));

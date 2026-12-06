@@ -54,7 +54,9 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 			}
 			const focus = params.focus.replace(/\s+/g, " ").trim();
 			try {
+				signal?.throwIfAborted();
 				const loaded = await callProjectTool(ctx, "project_load", { focus }, signal);
+				signal?.throwIfAborted();
 				const payload = loaded.details as {
 					ok?: boolean; documentationTree?: string[]; documentationRoot?: string; mapUnavailable?: unknown;
 					queryUnavailable?: { message?: string }; query?: QueryRunResult["data"];
@@ -64,7 +66,7 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 				}
 				if (loaded.isError) return loaded;
 				if (payload?.ok !== true || !Array.isArray(payload.documentationTree)) throw new Error("Project memory load failed.");
-				// MCP already supplied the documentation tree; only local markers and settings are needed.
+				// MCP applies the configured exclusions and supplies the tree; check only baseline markers locally.
 				const snapshot = collectSnapshot(ctx.cwd, { includeDirectories: false });
 				const documentationMap = { ok: true as const, command: "MCP project_load", data: {
 					ok: true as const, root: ctx.cwd, documentationRoot: payload.documentationRoot ?? snapshot.documentationRoot ?? "docs",
@@ -72,21 +74,13 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 				} };
 				const queryResult = focus ? { ok: !payload.queryUnavailable, command: documentationMap.command, ...(payload.queryUnavailable?.message ? { error: payload.queryUnavailable.message } : {}), ...(payload.query ? { data: payload.query } : {}) } : undefined;
 				const prompt = buildLoadPrompt(ctx.cwd, focus, snapshot, queryResult, { mode: "compact", documentationMap });
-				const completion = {
-					entryCount: ctx.sessionManager.getBranch().length,
-					focus,
-					mapOk: documentationMap.ok,
-					queryOk: queryResult?.ok,
-				};
+				const completion = { entryCount: ctx.sessionManager.getBranch().length, focus, mapOk: true, queryOk: queryResult?.ok };
 				pi.appendEntry("project-memory-load", { reason: "global-context-shaping", ...completion });
 				lifecycle.markLoaded();
 				syncTool(ctx);
 				recordContextMetric(ctx, (name) => pi.getFlag(name), "project-memory:auto-load-complete", completion);
 				const details = {
-					ok: queryResult?.ok ?? true,
-					focus,
-					output: prompt,
-					map: { ok: documentationMap.ok, command: documentationMap.command },
+					ok: queryResult?.ok ?? true, focus, output: prompt, map: { ok: true, command: documentationMap.command },
 					...(queryResult ? { query: { ok: queryResult.ok, command: queryResult.command,
 						...(queryResult.error !== undefined ? { error: queryResult.error } : {}) } } : {}),
 				};

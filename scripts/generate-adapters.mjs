@@ -6,6 +6,7 @@ import { BUILT_IN_TEMPLATE_NAMES, builtInTemplateText, builtInTemplateScaffold }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const check = process.argv.includes("--check");
+const initializerOnly = process.argv.includes("--initializer-only");
 const changed = [];
 
 function read(relativePath) {
@@ -21,6 +22,7 @@ function write(relativePath, content) {
   const next = ensureNewline(content);
   const current = existsSync(target) ? readFileSync(target, "utf8") : undefined;
   if (current === next) return;
+  if (initializerOnly && !/^packages\/(?:cli\/assets\/initializer\/(?:scripts|templates)\/|pi\/skills\/project-initializer\/(?:(?:scripts|templates)\/|SKILL\.md$))/.test(relativePath)) return;
   changed.push(relativePath);
   if (!check) {
     mkdirSync(dirname(target), { recursive: true });
@@ -72,7 +74,7 @@ write(
   skill(
     `name: project-initializer\ndescription: Initialize or normalize shared project memory and a complete editable dotdotgod config. Use when asked to set up shared agent entrypoints, docs indexes, local-memory ignores, or dotdotgod.config.json.`,
     "Project Initializer",
-    read(`${assets}/workflows/init.md`).replace("{{INIT_SCRIPT_COMMAND}}", "sh <resolved-skill-directory>/scripts/init_project.sh <project-root>"),
+    read(`${assets}/workflows/init.md`).replace("{{INIT_SCRIPT_COMMAND}}", "sh <resolved-skill-directory>/scripts/init_project.sh <project-root>").replace(". Missing local-memory/cache entries may be appended", "; missing local-memory/cache entries may be appended"),
   ),
 );
 write("packages/pi/skills/project-initializer/agents/openai.yaml", yaml.init);

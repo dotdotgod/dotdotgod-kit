@@ -7,8 +7,8 @@ import { isInitializedProject } from './hook-state.mjs';
 import { isSecretLikePathPattern, readMemoryConfig } from '../memory/config.mjs';
 import { refreshStructuralIndexIfStale } from '../index/cache.mjs';
 import { isExcludedIndexDir, shouldIndexPath } from '../index/files.mjs';
-import { checkedDocumentationRoot, isSharedMemoryPath } from '../memory/documentation-map.mjs';
-import { containedStat, docChunks, gitChanges, inspectFile, pathEligibility, sameStat } from '../storage/change-detector.mjs';
+import { discoverManagedMarkdown, externalDocAreaSpecs, isSharedMemoryPath, resolveDocumentationDirectory, resolveManagedMarkdown } from '../memory/corpus.mjs';
+import { cachedDocument, containedStat, docChunks, docFastPaths, docsPolicy, documentationPolicy, gitChanges, inspectDocument, inspectFile, isDocumentLink, matchesDocument, pathEligibility, sameDocument, sameStat } from '../storage/change-detector.mjs';
 import { activeWorkerLease, enqueueDirtyPath, inspectIndexPath, openReadOnly, openWriter, workerLease } from '../storage/index-store.mjs';
 import { outlinePolicy } from '../symbols/discovery.mjs';
 import { outlineChunks, outlineRecord } from '../symbols/store.mjs';
@@ -24,8 +24,6 @@ const REVOKED_FILE = new Error('Source changed while indexing.');
 const GIT_TIMEOUT = 2000;
 const MAX_DIRECTORY_WATCHES = 128;
 const defaultOptions = { leaseTtlMs: 10_000, renewMs: 4000, tier1Ms: 200, tier2Ms: 1500, retryMs: 1500, watch, resolveEmbedder };
-const configKey = (config) => JSON.stringify([config.documentation.root, config.areas, config.load.documentationSummary.exclude]);
-const corpusFor = (eligible, path) => eligible(path, 'docs') ? 'docs' : eligible(path, 'code') ? 'code' : null;
 const policyPath = (path) => path === 'dotdotgod.config.json' || path.split('/').at(-1) === '.gitignore';
 const structuralPath = (path) => !isExcludedIndexDir(path) && !isSecretLikePathPattern(path);
 const sqliteBusy = (error) => Number.isInteger(error?.errcode) && (error.errcode & 255) === 5;
@@ -35,7 +33,8 @@ const transient = (error) => error?.status === 429 || error?.status === 408 || e
 function eligibleConfig(root) {
   if (!isInitializedProject(root)) return null;
   const config = readMemoryConfig(root);
-  if (config.errors.length || !config.indexing.watch || checkedDocumentationRoot(root, config.documentation.root) !== root) return null;
+  if (config.errors.length || !config.indexing.watch) return null;
+  if (!resolveDocumentationDirectory(root, config.documentation.rawRoot ?? config.documentation.root) && !externalDocAreaSpecs(config).length) return null;
   return config;
 }
 
@@ -157,7 +156,7 @@ export class BackgroundIndexWorker {
       for (const entry of entries) {
         const path = dir ? `${dir}/${entry.name}` : entry.name;
         if (entry.isDirectory() && (structural ? structuralPath(path) : allowed(path, 'directory'))) pending.push(path);
-        else if (!directories && entry.isFile() && corpusFor(allowed, path)) yield path;
+        else if (!directories && entry.isFile() && allowed(path, 'code')) yield path;
       }
     }
   }
@@ -198,8 +197,10 @@ export class BackgroundIndexWorker {
     if (!config) return;
     const allowed = pathEligibility(this.root, config, 'worker');
     const policyEdit = path && policyPath(path);
-    const eligiblePolicy = policyEdit && (!path.includes('/') || allowed(path.slice(0, path.lastIndexOf('/')), 'directory'));
-    const corpus = path && !policyEdit && corpusFor(allowed, path);
+    const eligiblePolicy = policyEdit && structuralPath(path);
+    const doc = path && !policyEdit && allowed(path, 'docs');
+    const link = doc && isDocumentLink(this.root, path);
+    const aliases = path && /\.md$/i.test(path) && this.store.sql("SELECT 1 FROM files WHERE kind='doc' AND doc_symlink=1 LIMIT 1").get();
     const directoryChange = event === 'rename' && path && structuralPath(path) && containedStat(this.root, path, 'directory');
     const retrievalDirectory = event === 'rename' && path && allowed(path, 'directory')
       && (directoryChange || this.store.sql('SELECT 1 FROM dir_hashes WHERE dir_path=?').get(path));
@@ -210,10 +211,10 @@ export class BackgroundIndexWorker {
       this.structuralDirty = true;
       if (directoryChange && !retrievalDirectory && process.platform !== 'darwin' && process.platform !== 'win32') this.startWatchers(config);
     }
-    if (!path || eligiblePolicy || retrievalDirectory) {
+    if (!path || eligiblePolicy || retrievalDirectory || link || aliases) {
       if (eligiblePolicy) this.controller?.abort();
       this.scan = { force: true, rewatch: !path || Boolean(retrievalDirectory) || path?.endsWith('.gitignore') };
-    } else if (corpus) {
+    } else if (doc || (path && !policyEdit && allowed(path, 'code'))) {
       this.write(token, () => enqueueDirtyPath(this.store, path, 'watch'));
     } else if (!structuralEdit) return;
     this.tier1Due = Date.now() + this.options.tier1Ms;
@@ -227,14 +228,17 @@ export class BackgroundIndexWorker {
     const previous = store.meta('worker_policy');
     const git = gitChanges(this.root, store, 'worker_', GIT_TIMEOUT);
     const outlines = outlinePolicy(this.root);
-    const policy = JSON.stringify([configKey(config), outlines]);
+    const policy = JSON.stringify([docsPolicy(config), outlines]);
     const fast = !scan.force && store.meta('worker_dirty_since_scan') === '0'
-      && previous === policy && git.paths && ![...git.paths].some(policyPath);
+      && previous === policy && git.paths && ![...git.paths].some(policyPath) && docFastPaths(this.root, config, store, git, GIT_TIMEOUT);
     const reparse = store.meta('outline_policy') !== outlines;
     this.write(token, () => store.setMeta('worker_dirty_since_scan', '1'));
     const allowed = pathEligibility(this.root, config, 'worker');
     const old = fast ? null : new Map(store.sql("SELECT * FROM files WHERE kind IN ('doc','code')").all().map((row) => [row.path, row]));
-    const paths = fast ? git.paths : this.entries(config);
+    const docPolicy = documentationPolicy(this.root, config);
+    const docs = new Map();
+    if (!fast) for (const entry of discoverManagedMarkdown(this.root, config, docPolicy)) docs.set(entry.canonicalId, entry);
+    const paths = fast ? git.paths : new Set([...docs.keys(), ...this.entries(config)]);
     const pending = [];
     const flush = () => this.write(token, () => {
       const enqueue = store.sql('INSERT OR IGNORE INTO dirty_queue VALUES (?, ?, ?)');
@@ -244,9 +248,14 @@ export class BackgroundIndexWorker {
     for (const path of paths) {
       const cached = old ? old.get(path) : store.file(path);
       old?.delete(path);
-      const corpus = corpusFor(allowed, path);
-      const stat = corpus && containedStat(this.root, path);
-      if ((stat && (!sameStat(stat, cached) || cached.kind !== (corpus === 'docs' ? 'doc' : 'code') || (cached.kind === 'code' && (reparse || !['parsed', 'unsupported'].includes(cached.status))))) || (!stat && cached)) pending.push(path);
+      const entry = fast ? resolveManagedMarkdown(this.root, path, config, docPolicy) : docs.get(path);
+      if (entry) {
+        if (!matchesDocument(entry, cached)) pending.push(path);
+        else docs.delete(path);
+      } else {
+        const stat = allowed(path, 'code') && containedStat(this.root, path);
+        if (stat ? !sameStat(stat, cached) || cached.kind !== 'code' || reparse || !['parsed', 'unsupported'].includes(cached.status) : cached) pending.push(path);
+      }
       if (++visited % 100 === 0) { flush(); await yieldTurn(); this.ready(token); }
     }
     for (const path of old?.keys() ?? []) {
@@ -256,7 +265,7 @@ export class BackgroundIndexWorker {
     if (pending.length) flush();
     this.ready(token);
     if (this.scan === scan) this.scan = null;
-    this.policy = { policy, outlines, git, config: configKey(config), reparse, scanUnpublished: true, observedEdit: false };
+    this.policy = { policy, outlines, git, config: docsPolicy(config), reparse, scanUnpublished: true, observedEdit: false, docs };
   }
 
   scheduleTierOne(delay = this.options.tier1Ms) {
@@ -276,7 +285,7 @@ export class BackgroundIndexWorker {
     this.ready(token);
     const config = this.config();
     if (!config) { this.stopLeading(); return; }
-    if (this.policy && this.policy.config !== configKey(config)) this.scan ??= { force: true, rewatch: true };
+    if (this.policy && this.policy.config !== docsPolicy(config)) this.scan ??= { force: true, rewatch: true };
     if (this.controller) {
       try { if (this.scan || JSON.stringify(this.profile(config)) !== this.profileKey) this.controller.abort(); }
       catch { this.controller.abort(); }
@@ -299,9 +308,10 @@ export class BackgroundIndexWorker {
       this.embedDue = Date.now() + this.options.tier2Ms;
     }
     const allowed = pathEligibility(this.root, config, 'worker');
+    const docPolicy = documentationPolicy(this.root, config);
     for (const row of rows) {
       this.ready(token);
-      try { await this.indexPath(token, row, allowed); }
+      try { await this.indexPath(token, row, allowed, config, docPolicy); }
       catch (error) {
         if (error === REVOKED || sqliteBusy(error)) throw error;
         // Keep racing/unreadable inputs in the queue without starving newer paths.
@@ -354,19 +364,23 @@ export class BackgroundIndexWorker {
     }
   }
 
-  async indexPath(token, row, allowed) {
+  async indexPath(token, row, allowed, config, docPolicy) {
     const { path, enqueued_at: revision } = row;
     const store = this.store;
     const cached = store.file(path);
-    const corpus = corpusFor(allowed, path);
-    const code = corpus === 'code';
+    const origin = this.policy.docs.get(path)?.logicalPath ?? (row.reason !== 'catch-up' ? cached?.doc_origin : null) ?? path;
+    const liveDoc = () => resolveManagedMarkdown(this.root, origin, config, docPolicy);
+    const candidate = liveDoc();
+    const entry = candidate?.canonicalId === path ? candidate : null;
+    const code = !entry && allowed(path, 'code');
+    if (!entry && row.reason !== 'catch-up' && (cached?.doc_symlink || candidate?.isSymlink)) this.scan = { force: true };
     const kind = code ? 'code' : 'doc';
     const reuse = cached?.kind === kind && ['parsed', 'unsupported'].includes(cached.status)
       && !(code && row.reason === 'catch-up' && this.policy?.reparse);
-    const file = corpus && inspectFile(this.root, path, reuse ? cached : null, { code });
+    const file = code ? inspectFile(this.root, path, reuse ? cached : null, { code }) : inspectDocument(this.root, entry, reuse ? cached : null);
     let record;
     let chunks;
-    if (file && !(reuse && sameStat(cached, file))) {
+    if (file && !(reuse && (code ? sameStat(cached, file) : sameDocument(file, cached)))) {
       record = { ...file, kind, status: 'parsed', symbols: [], imports: [] };
       if (code) {
         if (reuse && cached.sha256 === file.hash) record = { ...outlineRecord(store, cached), ...file, kind };
@@ -379,7 +393,7 @@ export class BackgroundIndexWorker {
         chunks = outlineChunks({ files: [record] });
       } else chunks = docChunks(file);
     }
-    if (file && !sameStat(file, containedStat(this.root, path))) throw REVOKED_FILE;
+    if (file && !(code ? sameStat(file, containedStat(this.root, path)) : matchesDocument(liveDoc(), { ...file, kind }))) throw REVOKED_FILE;
     this.write(token, () => {
       if (record || (!file && cached)) {
         const previous = store.sql('SELECT DISTINCT corpus,fingerprint FROM chunks WHERE path=?').all(path);
@@ -393,6 +407,7 @@ export class BackgroundIndexWorker {
       }
       store.sql('DELETE FROM dirty_queue WHERE path=? AND enqueued_at=?').run(path, revision);
     });
+    this.policy.docs.delete(path);
   }
 
   pruneVectors(previous) {
@@ -426,6 +441,7 @@ export class BackgroundIndexWorker {
     this.write(token, () => {
       const store = this.store;
       store.setMeta('docs_root', config.documentation.root);
+      store.setMeta('docs_policy', this.policy.config);
       store.setMeta('outline_policy', outlines);
       store.setMeta('outline_count', String(store.sql("SELECT count(*) AS n FROM files WHERE kind='code'").get().n));
       for (const prefix of ['', 'worker_']) {
@@ -478,17 +494,19 @@ export class BackgroundIndexWorker {
       let config;
       try {
         config = this.config();
-        if (config && configKey(config) === policy && JSON.stringify(this.profile(config)) === key) return config;
+        if (config && docsPolicy(config) === policy && JSON.stringify(this.profile(config)) === key) return config;
       } catch { /* A replaced/invalid policy cannot authorize a request. */ }
       throw REVOKED;
     };
-    const stillAllowed = (row, config, allowed) => allowed(row.path, row.corpus) && isSharedMemoryPath(row.path, config)
-      && sameStat(row, containedStat(this.root, row.path))
+    const stillAllowed = (row, config, allowed, docPolicy) => (row.corpus === 'docs'
+      ? cachedDocument(this.root, store.file(row.path), config, docPolicy)?.hash === row.sha256
+      : allowed(row.path, 'code') && isSharedMemoryPath(row.path, config) && sameStat(row, containedStat(this.root, row.path)))
       && store.sql('SELECT 1 FROM chunks WHERE rowid=? AND fingerprint=?').get(row.id, row.fingerprint);
     const beforeRequest = () => {
       const config = guardedConfig();
       const allowed = pathEligibility(this.root, config, 'worker');
-      if (!rows.every((row) => stillAllowed(row, config, allowed))) throw REVOKED;
+      const docPolicy = documentationPolicy(this.root, config, false);
+      if (!rows.every((row) => stillAllowed(row, config, allowed, docPolicy))) throw REVOKED;
     };
     await withEmbeddingOperation({ ...this.options, cwd: this.root, profile, signal, beforeRequest }, async (options) => {
       let embed;
@@ -497,7 +515,7 @@ export class BackgroundIndexWorker {
         for (;;) {
           const config = guardedConfig();
           if (store.sql('SELECT 1 FROM dirty_queue WHERE enqueued_at<=? LIMIT 1').get(Date.now())) return;
-          const candidates = store.sql(`SELECT c.rowid AS id,c.path,c.corpus,c.fingerprint,c.meta_json,f.mtime_ms,f.size,f.ino,
+          const candidates = store.sql(`SELECT c.rowid AS id,c.path,c.corpus,c.fingerprint,c.meta_json,f.mtime_ms,f.size,f.ino,f.sha256,
             v.dimensions FROM chunks c JOIN files f ON f.path=c.path
             LEFT JOIN vectors v ON v.profile_fp=? AND v.fingerprint=c.fingerprint
             LEFT JOIN corpus_fingerprints m ON m.profile_fp=? AND m.corpus=c.corpus AND m.fingerprint=c.fingerprint
@@ -506,7 +524,8 @@ export class BackgroundIndexWorker {
           if (!candidates.length) break;
           after = candidates.at(-1).id;
           const allowed = pathEligibility(this.root, config, 'worker');
-          rows = candidates.filter((row) => stillAllowed(row, config, allowed));
+          const docPolicy = documentationPolicy(this.root, config, false);
+          rows = candidates.filter((row) => stillAllowed(row, config, allowed, docPolicy));
           if (rows.length) {
             const missing = rows.filter((row) => row.dimensions === null);
             let inserts = [];

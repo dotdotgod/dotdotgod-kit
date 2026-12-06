@@ -1,7 +1,10 @@
 function relativePath(value) {
-  return typeof value === 'string' && value.length > 0 && !value.includes('\\') &&
-    !value.includes(':') && !/[\x00-\x1f]/.test(value) && !value.startsWith('/') &&
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\\') &&
+    !value.includes(':') && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) &&
     value.split('/').every(part => part && part !== '.' && part !== '..');
+}
+function isDocumentationRoot(value) {
+  return value === '.' || relativePath(value);
 }
 function graphPath(value) {
   if (!relativePath(value) || !value.endsWith('.json')) throw new Error('Graph path must be a vault-relative JSON path.');
@@ -9,7 +12,7 @@ function graphPath(value) {
 }
 function validateGraph(graph) {
   if (!graph || graph.version !== 1 || !Array.isArray(graph.edges) || !Array.isArray(graph.types) ||
-      !relativePath(graph.config?.documentation?.root)) throw new Error('Invalid traceability graph.');
+      !isDocumentationRoot(graph.config?.documentation?.root)) throw new Error('Invalid traceability graph.');
   const types = new Map();
   for (const type of graph.types) {
     if (!type || typeof type.relation !== 'string' || !type.relation || types.has(type.relation) ||

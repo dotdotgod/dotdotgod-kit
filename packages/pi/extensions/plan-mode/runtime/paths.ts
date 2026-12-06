@@ -1,59 +1,64 @@
 import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
+// @ts-expect-error The CLI memory subpaths export JavaScript without declarations.
+import { readMemoryConfig, resolvePlanDirectory, resolveArchiveDirectory } from "@dotdotgod/cli/memory/config";
+// @ts-expect-error The CLI memory subpaths export JavaScript without declarations.
+import { joinDocRoot, normalizeDocumentationRoot, resolveContainedPath } from "@dotdotgod/cli/memory/paths";
+import { planWriteTarget } from "../policy/markdown.ts";
 
 export let DOCUMENTATION_ROOT = "docs";
 export let PLAN_DIRECTORY = "docs/plan";
 export let ARCHIVE_DIRECTORY = "docs/archive";
 
-export function configureDocumentationPaths(documentationRoot = "docs"): void {
-	DOCUMENTATION_ROOT = documentationRoot;
-	PLAN_DIRECTORY = `${documentationRoot}/plan`;
-	ARCHIVE_DIRECTORY = `${documentationRoot}/archive`;
+export function configureDocumentationPaths(documentationRoot = "docs", planDirectory?: string, archiveDirectory?: string): void {
+	DOCUMENTATION_ROOT = normalizeDocumentationRoot(documentationRoot) ?? "";
+	PLAN_DIRECTORY = planDirectory ?? (DOCUMENTATION_ROOT && joinDocRoot(DOCUMENTATION_ROOT, "plan"));
+	ARCHIVE_DIRECTORY = archiveDirectory ?? (DOCUMENTATION_ROOT && joinDocRoot(DOCUMENTATION_ROOT, "archive"));
+}
+
+export function readPlanRoutes(cwd: string): { documentationRoot: string; planDirectory: string; archiveDirectory: string } {
+	try {
+		const config = readMemoryConfig(cwd);
+		const { root, rawRoot } = config.documentation;
+		const check = (raw: string, canonical: string, allowRoot = false): void => {
+			for (const path of new Set([raw, canonical])) {
+				const target = resolveContainedPath(cwd, path, { allowRoot, mustExist: false, noSymlinks: true });
+				if (target.canonicalId !== canonical || (target.stat && !target.stat.isDirectory())
+					|| /[\u00a0\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`]/.test(path)
+					|| path.split("/").some(part => part.toLowerCase() === ".pi")) throw new Error("Unsafe documentation route");
+			}
+		};
+		const planDirectory = resolvePlanDirectory(config);
+		const archiveDirectory = resolveArchiveDirectory(config);
+		check(rawRoot ?? root, root, true);
+		check(resolvePlanDirectory(config, { raw: true }), planDirectory);
+		check(resolveArchiveDirectory(config, { raw: true }), archiveDirectory);
+		if ([planDirectory, archiveDirectory].some((dir, i, dirs) => dir === dirs[1 - i] || dir.startsWith(`${dirs[1 - i]}/`))) throw new Error("Overlapping plan and archive routes");
+		return { documentationRoot: root, planDirectory, archiveDirectory };
+	} catch {
+		return { documentationRoot: "", planDirectory: "", archiveDirectory: "" };
+	}
 }
 
 export function isActivePlanPath(path: string): boolean {
-	const normalized = path.replace(/^@/, "").replaceAll("\\", "/").replace(/^\.\//, "");
-	return normalized.startsWith(`${PLAN_DIRECTORY}/`);
+	return Boolean(PLAN_DIRECTORY && portableToolPath(path).startsWith(`${PLAN_DIRECTORY}/`));
 }
 
 export function isArchivePath(path: string): boolean {
-	const normalized = path.replace(/^@/, "").replaceAll("\\", "/").replace(/^\.\//, "");
-	return normalized.startsWith(`${ARCHIVE_DIRECTORY}/`);
+	return Boolean(ARCHIVE_DIRECTORY && portableToolPath(path).startsWith(`${ARCHIVE_DIRECTORY}/`));
+}
+
+function portableToolPath(path: string): string {
+	return normalizeToolPath(path).replaceAll("\\", "/").replace(/^\.\//, "");
 }
 
 export function normalizeToolPath(path: string): string {
 	return path.replace(/^@/, "");
 }
 
-function isKebabCaseDirectory(name: string): boolean {
-	return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
-}
-
-function isPlanMarkdownFile(name: string): boolean {
-	return name === "README.md" || /^[A-Z0-9]+(?:_[A-Z0-9]+)*\.md$/.test(name);
-}
-
-function relativePathInside(cwd: string, path: string, directory: string): string | undefined {
-	const targetPath = resolve(cwd, normalizeToolPath(path));
-	const basePath = resolve(cwd, directory);
-	const relativePath = relative(basePath, targetPath);
-	const isInsideDirectory = relativePath !== "" && !relativePath.startsWith("..") && !isAbsolute(relativePath);
-	return isInsideDirectory ? relativePath : undefined;
-}
-
-function isMarkdownPathInside(cwd: string, path: string, directory: string): boolean {
-	const relativePath = relativePathInside(cwd, path, directory);
-	if (!relativePath) return false;
-
-	const segments = relativePath.split(/[\\/]+/);
-	const fileName = segments[segments.length - 1];
-	if (!fileName || !isPlanMarkdownFile(fileName)) return false;
-
-	return segments.slice(0, -1).every(isKebabCaseDirectory);
-}
-
 export function isActivePlanMarkdownPath(cwd: string, path: string): boolean {
-	return isMarkdownPathInside(cwd, path, PLAN_DIRECTORY);
+	try { return Boolean(planWriteTarget(cwd, path, PLAN_DIRECTORY)); }
+	catch { return false; }
 }
 
 export function planPathExists(cwd: string, path: string): boolean {

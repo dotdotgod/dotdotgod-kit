@@ -181,7 +181,7 @@ export function summarizeDiscussionQueue(markdown: string): DiscussionQueueSumma
 export function getCurrentPlanReadmePath(path: string): string | undefined {
 	const normalized = path.replace(/^@/, "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+/g, "/");
 	const prefix = `${PLAN_DIRECTORY}/`;
-	if (!normalized.startsWith(prefix)) return undefined;
+	if (!PLAN_DIRECTORY || !normalized.startsWith(prefix)) return undefined;
 	const match = normalized.slice(prefix.length).match(/^([a-z0-9]+(?:-[a-z0-9]+)*)\/(?:README\.md|[A-Z0-9]+(?:_[A-Z0-9]+)*\.md)$/);
 	if (!match?.[1]) return undefined;
 	return `${PLAN_DIRECTORY}/${match[1]}/README.md`;

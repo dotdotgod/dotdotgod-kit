@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { CACHE_VERSION } from '../src/primitives.mjs';
+import { createFixture } from './fixtures/flexible-paths/workspace.mjs';
 import {
   BUILT_IN_TEMPLATE_NAMES,
   addDeterministicSemanticEdges,
@@ -1266,6 +1267,13 @@ describe('configurable documentation root', () => {
     assert.deepEqual(config.planMode, { commands: [], markdown: { allow: [], deny: [] } });
     assert.equal(isValidDocumentationRoot('project-memory'), true);
     for (const value of ['', '../docs', '/docs', '.dotdotgod', 'secret/data', 'docs/*']) assert.equal(isValidDocumentationRoot(value), false);
+  });
+
+  it('uses the nested documentation root once and defaults omitted load exclusions', (t) => {
+    const { root } = createFixture(t, 'M2');
+    const config = readMemoryConfig(root);
+    assert.deepEqual(config.areas.find(area => area.id === 'docs').paths, ['docs/team/**']);
+    assert.deepEqual(config.load.documentationSummary.exclude, ['docs/team/plan', 'docs/team/archive']);
   });
 
   it('roots bundled templates without rebasing external artifact areas', () => {

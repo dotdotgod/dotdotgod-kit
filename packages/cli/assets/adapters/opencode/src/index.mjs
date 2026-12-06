@@ -12,8 +12,8 @@ export default {
     // Use the active checkout, never the canonical checkout of another worktree.
     const root = resolve(ctx.location.project?.directory ?? ctx.location.directory);
     await registerResources(ctx);
-    await registerPlan(ctx, root);
-    const { argv, advisory } = await loadRuntime();
+    const { argv, advisory, planRoutes } = await loadRuntime();
+    await registerPlan(ctx, root, planRoutes);
     await registerMcp(ctx, root, argv, advisory);
     if (advisory) {
       await registerImpact(ctx, root, advisory);

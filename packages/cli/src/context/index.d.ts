@@ -52,7 +52,7 @@ export function normalizeHtml(value: unknown, options?: { contentType?: string; 
 export function runDoctor(input?: { root?: string; dbPath?: string; stats?: Record<string, unknown>; fetchPolicy?: { mode?: string; encodings?: string[] } }): DoctorResult;
 export function projectLoad(input: Record<string, any>): Promise<Record<string, any>>;
 export function projectImpact(input: Record<string, any>): Promise<Record<string, any>>;
-export function projectInitialize(input: Record<string, any>): Promise<Record<string, any>>;
+export function projectInitialize(input: { root?: string; documentationRoot?: string; dryRun?: boolean; confirmWrite?: boolean; projectName?: string; template?: string; signal?: AbortSignal }): Promise<Record<string, any>>;
 export function startServer(): Promise<void>;
 export interface ImpactSnapshot { path: string; revision: string; fingerprint: string | null }
 export interface ImpactStatus { ok: true; count: number; pending: Array<{ path: string }>; truncated: boolean; sessionBound?: boolean; guidance?: string }

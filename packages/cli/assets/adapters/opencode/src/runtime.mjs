@@ -3,6 +3,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { pathToFileURL } from 'node:url';
 
 const unsafePath = /[\u0000-\u001f\u007f-\u009f]/u;
+const unsafePlanPath = /[\\"'\x60*?\[\]{}<>\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u;
 
 function readBinding() {
   const file = new URL('../runtime.json', import.meta.url);
@@ -59,7 +60,42 @@ function resolveRuntime() {
     if (realpathSync(manifest) !== manifest || !statSync(manifest).isFile()
       || JSON.parse(readFileSync(manifest, 'utf8')).name !== '@dotdotgod/cli'
       || realpathSync(module) !== module || !statSync(module).isFile()) return null;
-    return { module: pathToFileURL(module).href, argv: node ? [node, cli] : [cli] };
+    return { root, module: pathToFileURL(module).href, argv: node ? [node, cli] : [cli] };
+  } catch {
+    return null;
+  }
+}
+
+// The installed plugin can only load fixed modules from the verified CLI package.
+async function loadPlanRoutes(packageRoot) {
+  try {
+    const modules = ['config', 'paths'].map(name => {
+      const file = join(packageRoot, 'src/memory', name + '.mjs');
+      if (realpathSync(file) !== file || !statSync(file).isFile()) throw new Error('Invalid Plan runtime module');
+      return pathToFileURL(file).href;
+    });
+    const [config, paths] = await Promise.all(modules.map(url => import(url)));
+    return root => {
+      try {
+        // readMemoryConfig uses the CLI's 256 KiB non-symlink config reader.
+        const base = realpathSync.native(root);
+        if (unsafePlanPath.test(root) || unsafePlanPath.test(base)) return null;
+        const memory = config.readMemoryConfig(base);
+        const plan = config.resolvePlanDirectory(memory);
+        const archive = config.resolveArchiveDirectory(memory);
+        function check(raw, allowRoot = false) {
+          if (unsafePlanPath.test(raw.replaceAll('\\', '/'))) throw new Error('Invalid Plan route');
+          const target = paths.resolveContainedPath(base, raw, { allowRoot, mustExist: false, noSymlinks: true });
+          if (target.stat && !target.stat.isDirectory()) throw new Error('Expected a directory');
+        }
+        check(memory.documentation.rawRoot ?? memory.documentation.root, true);
+        check(config.resolvePlanDirectory(memory, { raw: true }));
+        check(config.resolveArchiveDirectory(memory, { raw: true }));
+        return { base, plan, archive };
+      } catch {
+        return null;
+      }
+    };
   } catch {
     return null;
   }
@@ -67,15 +103,16 @@ function resolveRuntime() {
 
 export async function loadRuntime() {
   const binding = resolveRuntime();
-  if (!binding) return { argv: null, advisory: null };
+  if (!binding) return { argv: null, advisory: null, planRoutes: null };
   const { argv, module } = binding;
+  const planRoutes = await loadPlanRoutes(binding.root);
   try {
     const { ImpactState, impactReminder, isInitializedProject, validateSessionId, evaluateLoadDecision,
       formatDecisionError, formatDecisionInjection } = await import(module);
     const runtime = { ImpactState, impactReminder, isInitializedProject, validateSessionId, evaluateLoadDecision,
       formatDecisionError, formatDecisionInjection };
-    return { argv, advisory: Object.values(runtime).every((fn) => typeof fn === 'function') ? runtime : null };
+    return { argv, advisory: Object.values(runtime).every((fn) => typeof fn === 'function') ? runtime : null, planRoutes };
   } catch {
-    return { argv, advisory: null };
+    return { argv, advisory: null, planRoutes };
   }
 }

@@ -7,7 +7,9 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { recordContextMetric } from "../context-metrics/utils.js";
 import { PROJECT_MEMORY_EXPLICIT_LOAD_MARKER } from "../project-memory/context.js";
-import { buildLoadPrompt, collectSnapshot, documentationSummaryDirectories, estimateTextMetrics, hasOtherLoadCommand, runDotdotgodMap, runDotdotgodQuery } from "./utils.js";
+import { buildLoadPrompt, collectSnapshot, estimateTextMetrics, hasOtherLoadCommand } from "./utils.js";
+import { runSharedDocumentationMap } from "./map.ts";
+import { runSharedProjectQuery } from "./query.ts";
 
 async function runLoadCommand(
 	pi: ExtensionAPI,
@@ -16,10 +18,10 @@ async function runLoadCommand(
 	commandName: "load" | "dd:load",
 ) {
 	const mode = "full";
-	const snapshot = collectSnapshot(ctx.cwd);
 	const focus = args.trim();
-	const documentationMap = runDotdotgodMap(ctx.cwd, focus ? 3 : 5);
-	const queryResult = focus ? runDotdotgodQuery(ctx.cwd, focus) : undefined;
+	const documentationMap = runSharedDocumentationMap(ctx.cwd, focus ? 3 : 5);
+	const snapshot = collectSnapshot(ctx.cwd, { includeDirectories: !documentationMap.ok });
+	const queryResult = focus && documentationMap.ok ? await runSharedProjectQuery(ctx.cwd, focus) : undefined;
 	const conflict = hasOtherLoadCommand(pi.getCommands());
 
 	if (ctx.hasUI && conflict) {
@@ -34,7 +36,6 @@ async function runLoadCommand(
 	recordContextMetric(ctx, (name) => pi.getFlag(name), "load-project:before-send", {
 		commandName,
 		promptMetrics,
-		directorySummaryPaths: documentationSummaryDirectories(snapshot).map((directory) => directory.path),
 		map: { ok: documentationMap.ok, command: documentationMap.command, error: documentationMap.error },
 		query: queryResult ? { ok: queryResult.ok, command: queryResult.command, error: queryResult.error } : undefined,
 	});

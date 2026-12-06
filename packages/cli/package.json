@@ -21,6 +21,8 @@
     "./hooks/antigravity": "./src/context/hooks-antigravity.mjs",
     "./decision": "./src/context/decision.mjs",
     "./memory/config": "./src/memory/config.mjs",
+    "./memory/paths": "./src/memory/paths.mjs",
+    "./memory/corpus": "./src/memory/corpus.mjs",
     "./context": {
       "types": "./src/context/index.d.ts",
       "import": "./src/context/index.mjs"

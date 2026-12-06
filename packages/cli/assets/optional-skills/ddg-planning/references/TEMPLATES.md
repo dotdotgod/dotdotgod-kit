@@ -2,7 +2,7 @@
 
 ## 계획서 양식
 
-계획 작성 전에 사용 가능한 `dotdotgod config <root> --json`으로 해석된 설정을 확인한다. CLI가 없으면 현재 AI 에이전트의 도구·프로젝트 지침·접근 가능한 설정에서 관련 계획 경로를 찾는다. 설정 해석 오류는 설정 부재로 간주하지 않고 보고한다. 해석된 출력의 `config.areas`(원본 설정 파일에서는 `memory.areas`) 중 활성 계획 영역(`role: active-task-intent`) 경로를 우선 사용하고, 설정에 계획 경로가 없으면 기존 `docs/plan`을 사용한다. `docs/plan`도 없으면 실행 에이전트가 제공하는 계획 경로를 사용한다. 에이전트 계획 경로를 추측하지 않고 실제 제공된 경로를 확인하여 기록한다. 선택한 계획 루트의 `<task-slug>/README.md`에 계획을 작성한다. 관련 설계·태스크는 같은 디렉터리에 두고 계획 루트와 작업 디렉터리의 `README.md` 목차를 갱신한다. 계획 범위 완료 후 `docs/archive/plan/<task-slug>/`로 이동하고 최종 보고서와 상호 연결한다.
+사용 가능한 `dotdotgod config <root> --json`으로 해석된 `config.areas`(원본의 `memory.areas`)와 `documentation.root`를 확인한다. CLI가 없으면 접근 가능한 설정과 호스트 지침에서 경로를 확인한다. 활성 계획 경로(`<plan-dir>`)는 `active-task-intent`, 아카이브 경로(`<archive-dir>`)는 `historical-memory-body`(없으면 `historical-memory-map`)의 단일 디렉터리를 사용한다. `dir/**`는 `dir`, 정확한 아카이브 맵 Markdown 경로는 그 부모 디렉터리로 해석한다. 해당 역할이 없으면 문서 루트 아래 `plan`과 `archive`를 사용한다. 문서 루트 `.`의 기본값은 `plan`과 `archive`이며, 별도 설정이 없으면 `docs/plan`과 `docs/archive`다. 경로가 모호하거나 워크스페이스 밖이거나 설정이 잘못되면 원인을 보고하고 저장하지 않는다. 호스트의 쓰기 권한을 준수하며, 경로 확인이나 쓰기가 불가능하면 대화에 계획을 남긴다. `<plan-dir>/<task-slug>/README.md`에 계획을 작성한다. 관련 설계·태스크는 같은 디렉터리에 두고 계획 루트와 작업 디렉터리의 `README.md` 목차를 갱신한다. 구현·검증 완료 후 Plan Mode 밖에서 `<archive-dir>/plan/<task-slug>/`로 이동하고 최종 보고서와 상호 연결한다.
 
 ```markdown
 # 작업 계획
@@ -72,9 +72,9 @@
 ## 차단·미결정·미검증 사항과 남은 위험
 ## 다음 실행 세션의 착수 조건
 ## 아카이브·main 머지 기록
-- 실제 보고서: docs/archive/report/YYYY-MM-DD/<task-slug>/<PLANNING.md | BATCH_<ID>.md | FINAL.md> (보고 대상에 맞는 파일 하나)
-- 보고 목차: docs/archive/report/YYYY-MM-DD/<task-slug>/README.md
-- 완료 계획: docs/archive/plan/<task-slug>/ (완료 전에는 현재 경로)
+- 실제 보고서: <archive-dir>/report/YYYY-MM-DD/<task-slug>/<PLANNING.md | BATCH_<ID>.md | FINAL.md> (보고 대상에 맞는 파일 하나)
+- 보고 목차: <archive-dir>/report/YYYY-MM-DD/<task-slug>/README.md
+- 완료 계획: <archive-dir>/plan/<task-slug>/ (완료 전에는 현재 경로)
 - 상호 링크·관련 README 인덱스 갱신:
 - main 머지 상태·커밋 (미수행이면 미수행):
 - 머지/squash 커밋 본문에 남길 결정·대안·범위 변경·승인·검증·위험 요약:

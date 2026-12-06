@@ -12,6 +12,17 @@
   - `plan_notices` rows store only `(session, fingerprint, notified, created_at, expires_at)` with zero `$HOME` path leakage, suppress duplicate advisories on unchanged saves, and re-arm on changed content;
   - `PreInvocation` emits a 1-time advisory without permission-bypass fields, hooks never write any workspace files, and an observed native write to `<docRoot>/plan/**/*.md` clears `plan_notices`.
 
+## Flexible Routes
+
+```bash
+node --test packages/cli/test/flexible-{init,plan-hosts,hosts}.test.mjs
+node --test --experimental-strip-types packages/pi/test/flexible-doc-paths.test.ts
+```
+
+- Assert Claude's stored path is canonical without `./`. Compare Codex TOML and prompts and OpenCode permission rules and prompts at `.`, nested roots and explicit role routes. Assert unsafe or unrepresentable routes create no broader grant and no unsafe redirect.
+- In Pi allow only well-shaped task Markdown under the plan route. Deny root docs, archive files, protected entrypoints, symlink aliases, hardlinks and unsafe or unavailable routes. Check current preconditions, not just prompt text. This does not prove an atomic sandbox.
+- Verify Antigravity and Hermes advisory routing and suppression with resolved plan/archive paths. For Python parity, run `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packages/cli/test/adapters/hermes -p 'test_*.py'`.
+
 ## Actual Host Smoke
 
 Use disposable projects and profiles. For Claude Code, preview then apply

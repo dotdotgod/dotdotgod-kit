@@ -11,11 +11,8 @@ Usage: init_project.sh <project-root> [--project-name NAME] [--template NAME] [-
 Initializes:
   AGENTS.md, CLAUDE.md, CODEX.md
   dotdotgod.config.json
-  docs/README.md
-  Template-specific domain indexes (spec/arch/test only for software and research)
-  docs/plan/README.md
-  docs/archive/README.md
-  .gitignore entries for docs/plan, docs/archive, and .dotdotgod
+  Documentation README and template-specific domain indexes under PATH (default: docs)
+  Plan and archive READMEs and local-memory .gitignore entries
 EOF
 }
 
@@ -24,6 +21,8 @@ PROJECT_NAME=""
 DRY_RUN=0
 TEMPLATE_NAME="software"
 DOCUMENTATION_ROOT="docs"
+ROOT_EXPLICIT=0
+export LC_ALL=C
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -46,6 +45,7 @@ while [ "$#" -gt 0 ]; do
     --documentation-root)
       [ "$#" -ge 2 ] || { echo "error: --documentation-root requires a value" >&2; exit 2; }
       DOCUMENTATION_ROOT=$2
+      ROOT_EXPLICIT=1
       shift 2
       ;;
     --dry-run)
@@ -78,34 +78,69 @@ done
   exit 2
 }
 
-case "$PROJECT_ROOT" in
-  /*) ;;
-  *) PROJECT_ROOT="$(pwd)/$PROJECT_ROOT" ;;
-esac
-
-case "$DOCUMENTATION_ROOT" in
-  ''|/*|*\\*|*'..'*|*'*'*|*'?'*|*'['*|*']'*|*'{'*|*'}'*|.dotdotgod*|dotdotgod.config.json*)
-    echo "error: invalid documentation root: $DOCUMENTATION_ROOT" >&2
-    exit 2
-    ;;
-esac
-DOCUMENTATION_ROOT=$(printf '%s' "$DOCUMENTATION_ROOT" | sed 's#^\./##; s#//*#/#g; s#/$##')
-
-if [ -z "$PROJECT_NAME" ]; then
-  PROJECT_NAME=$(basename "$PROJECT_ROOT")
+fail() { printf 'error: %s\n' "$*" >&2; exit 2; }
+. "$SCRIPT_DIR/init_paths.sh"
+case "$PROJECT_ROOT" in /*) ;; *) PROJECT_ROOT="$(pwd -P)/$PROJECT_ROOT" ;; esac
+[ ! -L "${PROJECT_ROOT%/}" ] || fail "refusing symlink project root"
+[ -n "$PROJECT_NAME" ] || PROJECT_NAME=$(basename "$PROJECT_ROOT")
+PROJECT_ROOT=$(project_root "$PROJECT_ROOT") || exit 2
+CONFIG_NAME=dotdotgod.config.json
+CONFIG_PATH="$PROJECT_ROOT/$CONFIG_NAME"
+checked_path "$CONFIG_NAME" file >/dev/null || exit 2
+NEW_CONFIG=0
+PLAN= ARCHIVE= CONFIG_TEXT=
+if [ "$ROOT_EXPLICIT" -eq 1 ] || [ ! -f "$CONFIG_PATH" ]; then
+  DOCUMENTATION_ROOT=$(checked_path "$DOCUMENTATION_ROOT" directory trim) || exit 2
 fi
-
-CONFIG_PATH="$PROJECT_ROOT/dotdotgod.config.json"
-case "$TEMPLATE_NAME" in
-  *[!a-z0-9-]*|'')
-    echo "error: template name must be kebab-case: $TEMPLATE_NAME" >&2
-    exit 2
-    ;;
-esac
-CONFIG_TEMPLATE="$TEMPLATES_DIR/$TEMPLATE_NAME.json"
-if [ ! -e "$CONFIG_PATH" ] && [ ! -f "$CONFIG_TEMPLATE" ]; then
-  echo "error: bundled template not found: $TEMPLATE_NAME; custom templates require the dotdotgod CLI" >&2
-  exit 2
+if [ -f "$CONFIG_PATH" ]; then
+  routes=$(awk -v mode=routes -f "$SCRIPT_DIR/init_config.awk" < "$CONFIG_PATH") || fail "cannot parse project config"
+  while IFS= read -r route; do
+    raw=${route#? }
+    case "$route" in
+      r\ *)
+        existing=$(checked_path "$raw" directory trim) || exit 2
+        if [ "$ROOT_EXPLICIT" -eq 1 ] && [ "$existing" != "$DOCUMENTATION_ROOT" ]; then
+          fail "existing config uses documentation root $existing; initialization does not migrate documentation"
+        fi
+        DOCUMENTATION_ROOT=$existing
+        raw_doc=$(PATH_INPUT=$raw awk 'BEGIN {s=ENVIRON["PATH_INPUT"]; sub(/^ +/,"",s); sub(/ +$/,"",s); gsub(/\\/,"/",s); sub(/\/+$/,"",s); print s}')
+        ;;
+      p\ *|a\ *|m\ *)
+        raw=$(PATH_INPUT=$raw awk 'BEGIN {s=ENVIRON["PATH_INPUT"]; gsub(/\\/,"/",s); sub(/\/+$/,"",s); print s}')
+        case "$raw" in
+          */'**') raw=${raw%/\*\*} ;;
+          *) case "$route" in m\ *) case "$raw" in *.[mM][dD]) case "$raw" in */*) raw=${raw%/*} ;; *) raw=. ;; esac ;; esac ;; esac ;;
+        esac
+        dir=$(checked_path "$raw" directory) || exit 2
+        [ "$dir" != . ] || fail "local-memory route cannot be the workspace root"
+        case "$route" in
+          p\ *) [ -z "$PLAN" ] || [ "$PLAN_RAW" = "$raw" ] || fail "ambiguous plan route"; PLAN=$dir; PLAN_RAW=$raw ;;
+          *) [ -z "$ARCHIVE" ] || [ "$ARCHIVE_RAW" = "$raw" ] || fail "ambiguous archive route"; ARCHIVE=$dir; ARCHIVE_RAW=$raw ;;
+        esac
+        ;;
+    esac
+  done <<EOF
+$routes
+EOF
+  if [ -z "$PLAN" ]; then PLAN=$(checked_path "$raw_doc/plan" directory) || exit 2; fi
+  if [ -z "$ARCHIVE" ]; then ARCHIVE=$(checked_path "$raw_doc/archive" directory) || exit 2; fi
+else
+  case "$TEMPLATE_NAME" in ''|*[!a-z0-9-]*) fail "invalid template name: $TEMPLATE_NAME" ;; esac
+  CONFIG_TEMPLATE="$TEMPLATES_DIR/$TEMPLATE_NAME.json"
+  [ -f "$CONFIG_TEMPLATE" ] || fail "bundled template not found: $TEMPLATE_NAME; custom templates require the dotdotgod CLI"
+  CONFIG_TEXT=$(DOCUMENTATION_ROOT="$DOCUMENTATION_ROOT" awk -f "$SCRIPT_DIR/init_config.awk" < "$CONFIG_TEMPLATE") || fail "cannot rebase bundled template"
+  NEW_CONFIG=1
+fi
+DOC_PREFIX=
+[ "$DOCUMENTATION_ROOT" = . ] || DOC_PREFIX="$DOCUMENTATION_ROOT/"
+PLAN=${PLAN:-${DOC_PREFIX}plan}
+ARCHIVE=${ARCHIVE:-${DOC_PREFIX}archive}
+DOC_DISPLAY=${DOC_PREFIX:-./}
+DOMAIN_MAP=
+LOCAL_MAP=
+if [ "$NEW_CONFIG" -eq 1 ]; then
+  DOMAIN_MAP=$(DOC_PREFIX=$DOC_PREFIX awk '/^- \140docs\// { $0 = substr($0,1,3) ENVIRON["DOC_PREFIX"] substr($0,9) } { print }' "$TEMPLATES_DIR/$TEMPLATE_NAME.map.md")
+  LOCAL_MAP=$(awk '/^- \140docs\// { $0 = substr($0,1,3) substr($0,9) } { print }' "$TEMPLATES_DIR/$TEMPLATE_NAME.map.md")
 fi
 
 print_result() {
@@ -119,82 +154,56 @@ print_result() {
   fi
 }
 
-write_file() {
-  path=$1
-  content=$2
-
-  if [ -e "$path" ]; then
-    print_result "skipped" "$path"
-    return
-  fi
-
-  if [ "$DRY_RUN" -eq 1 ]; then
-    print_result "would_create" "$path"
-    return
-  fi
-
+write_file() (
+  rel=$1 content=$2 path="$PROJECT_ROOT/$1"
+  checked_path "$rel" file >/dev/null || exit 2
+  [ "$PREFLIGHT" -eq 0 ] || exit 0
+  if [ -f "$path" ]; then print_result skipped "$path"; exit; fi
+  if [ "$DRY_RUN" -eq 1 ]; then print_result would_create "$path"; exit; fi
   mkdir -p "$(dirname "$path")"
-  printf '%s\n' "$content" > "$path"
-  print_result "created" "$path"
-}
+  checked_path "$rel" file >/dev/null || exit 2
+  (set -C; printf '%s\n' "$content" > "$path") || fail "cannot create $path without overwriting"
+  print_result created "$path"
+)
 
-ensure_directory() {
-  path=$1
-  if [ -e "$path" ]; then
-    print_result "skipped" "$path"
-    return
-  fi
-  if [ "$DRY_RUN" -eq 1 ]; then
-    print_result "would_create" "$path"
-    return
-  fi
+ensure_directory() (
+  rel=$1 path="$PROJECT_ROOT/$1"
+  checked_path "$rel" directory >/dev/null || exit 2
+  [ "$PREFLIGHT" -eq 0 ] || exit 0
+  if [ -d "$path" ]; then print_result skipped "$path"; exit; fi
+  if [ "$DRY_RUN" -eq 1 ]; then print_result would_create "$path"; exit; fi
   mkdir -p "$path"
-  print_result "created" "$path"
+  print_result created "$path"
+)
+
+ignore_pattern() {
+  case "$1" in \#*|\!* ) printf '/%s' "$1" ;; */*) printf '%s' "$1" ;; *) printf '/%s' "$1" ;; esac |
+    awk '{if (match($0, / +$/)) { printf "%s", substr($0,1,RSTART-1); for (i=0;i<RLENGTH;i++) printf "\\ " } else printf "%s", $0}'
 }
 
-ensure_gitignore_entry() {
-  entry=$1
-  path="$PROJECT_ROOT/.gitignore"
-  existed=0
-  [ -f "$path" ] && existed=1
-
-  if [ -f "$path" ] && grep -Fxq "$entry" "$path"; then
-    return
+ensure_gitignore_entry() (
+  entry=$1 path="$PROJECT_ROOT/.gitignore"
+  checked_path .gitignore file >/dev/null || exit 2
+  [ "$PREFLIGHT" -eq 0 ] || exit 0
+  status=created
+  if [ -f "$path" ]; then
+    IGNORE_ENTRY=$entry awk '{sub(/\r$/, ""); if ($0 == ENVIRON["IGNORE_ENTRY"]) found=1} END {exit !found}' < "$path" && exit 0
+    status=updated
   fi
-
   if [ "$DRY_RUN" -eq 1 ]; then
-    if [ -f "$path" ]; then
-      print_result "would_update" "$path" "add=$entry"
-    else
-      print_result "would_create" "$path" "add=$entry"
-    fi
-    return
-  fi
-
-  mkdir -p "$PROJECT_ROOT"
-  if [ -f "$path" ] && [ -s "$path" ]; then
-    last_char=$(tail -c 1 "$path" || true)
-    [ "$last_char" = "" ] || printf '\n' >> "$path"
-  fi
-  printf '%s\n' "$entry" >> "$path"
-  if [ "$existed" -eq 1 ]; then
-    print_result "updated" "$path" "add=$entry"
+    case "$status" in created) status=would_create ;; updated) status=would_update ;; esac
+  elif [ "$status" = created ]; then
+    (set -C; printf '%s\n' "$entry" > "$path") || fail "cannot create $path without overwriting"
   else
-    print_result "created" "$path" "add=$entry"
+    last_char=$(tail -c 1 "$path") || exit 2
+    checked_path .gitignore file >/dev/null || exit 2
+    { [ -z "$last_char" ] || printf '\n'; printf '%s\n' "$entry"; } >> "$path"
   fi
-}
+  print_result "$status" "$path" "add=$entry"
+)
 
-if [ "$DRY_RUN" -ne 1 ]; then
-  mkdir -p "$PROJECT_ROOT"
-fi
-
-DOMAIN_MAP=""
-if [ ! -e "$CONFIG_PATH" ]; then
-  DOMAIN_MAP=$(cat "$TEMPLATES_DIR/$TEMPLATE_NAME.map.md")
-fi
-DOMAIN_MAP=$(printf '%s' "$DOMAIN_MAP" | sed "s#\`docs/#\`$DOCUMENTATION_ROOT/#g")
-
-write_file "$PROJECT_ROOT/AGENTS.md" "# AGENTS.md
+scaffold() {
+write_file "AGENTS.md" "# AGENTS.md
 
 Canonical instructions for AI coding agents working in this repository.
 
@@ -237,13 +246,13 @@ TODO
 ## Documentation Map
 
 $DOMAIN_MAP
-- \`$DOCUMENTATION_ROOT/\`: all directories use kebab-case; all markdown file names use UPPER_SNAKE_CASE, including \`README.md\`.
-- \`$DOCUMENTATION_ROOT/\`: prefer keeping individual markdown files under 200 lines and under 10,000 characters; split larger docs into focused UPPER_SNAKE_CASE files and keep \`README.md\` as the index/overview.
-- \`$DOCUMENTATION_ROOT/\`: when adding, renaming, splitting, moving, or archiving docs, update the nearest relevant \`README.md\` index/table of contents in the same change.
-- \`$DOCUMENTATION_ROOT/\`: each docs subdirectory \`README.md\` acts as the local table of contents; list important files, task directories, status, and a one-line purpose for each entry.
-- \`$DOCUMENTATION_ROOT/\`: start small with a single focused markdown file; when one domain grows into multiple docs, promote it to \`$DOCUMENTATION_ROOT/<area>/<domain>/README.md\` plus related UPPER_SNAKE_CASE files in that directory.
-- \`$DOCUMENTATION_ROOT/plan/\`: local active implementation plans. Create one kebab-case directory per task (\`$DOCUMENTATION_ROOT/plan/<task-slug>/\`), keep the task overview/index in that directory's \`README.md\`, and add supporting UPPER_SNAKE_CASE plan files alongside it. Ignored by git by default.
-- \`$DOCUMENTATION_ROOT/archive/\`: local completed plans, temporary reports, historical notes, payload captures. Move completed plan task directories to \`$DOCUMENTATION_ROOT/archive/plan/<task-slug>/\`; put temporary reports and investigations under \`$DOCUMENTATION_ROOT/archive/report/<report-slug>/\`. Ignored by git by default.
+- \`$DOC_DISPLAY\`: all directories use kebab-case; all markdown file names use UPPER_SNAKE_CASE, including \`README.md\`.
+- \`$DOC_DISPLAY\`: prefer keeping individual markdown files under the configured markdown validation budgets (default 200 lines and 10,000 characters); split larger docs into focused UPPER_SNAKE_CASE files and keep \`README.md\` as the index/overview unless a narrow size-check exception is configured.
+- \`$DOC_DISPLAY\`: when adding, renaming, splitting, moving, or archiving docs, update the nearest relevant \`README.md\` index/table of contents in the same change.
+- \`$DOC_DISPLAY\`: each docs subdirectory \`README.md\` acts as the local table of contents; list important files, task directories, status, and a one-line purpose for each entry.
+- \`$DOC_DISPLAY\`: start small with a single focused markdown file; when one domain grows into multiple docs, promote it to \`${DOC_PREFIX}<area>/<domain>/README.md\` plus related UPPER_SNAKE_CASE files in that directory.
+- \`$PLAN/\`: local active implementation plans. Create one kebab-case directory per task (\`$PLAN/<task-slug>/\`), keep the task overview/index in that directory's \`README.md\`, and add supporting UPPER_SNAKE_CASE plan files alongside it. Ignored by git by default.
+- \`$ARCHIVE/\`: local completed plans, temporary reports, historical notes, payload captures. Move completed plan task directories to \`$ARCHIVE/plan/<task-slug>/\`; put temporary reports and investigations under \`$ARCHIVE/report/<report-slug>/\`. Ignored by git by default.
 
 ## Agent-Specific Entrypoints
 
@@ -252,55 +261,55 @@ $DOMAIN_MAP
 
 Keep long-lived instructions here so agent-specific files do not drift."
 
-write_file "$PROJECT_ROOT/CLAUDE.md" "# CLAUDE.md
+write_file "CLAUDE.md" "# CLAUDE.md
 
 @AGENTS.md"
 
-write_file "$PROJECT_ROOT/CODEX.md" "# CODEX.md
+write_file "CODEX.md" "# CODEX.md
 
 See [AGENTS.md](./AGENTS.md)."
 
-write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/README.md" "# Docs
+write_file "${DOC_PREFIX}README.md" "# Docs
 
 This directory keeps project knowledge close to the code.
 
 ## Naming
 
-- All directories under \`$DOCUMENTATION_ROOT/\` use kebab-case.
-- All markdown file names under \`$DOCUMENTATION_ROOT/\` use UPPER_SNAKE_CASE, including \`README.md\`.
-- Prefer keeping individual markdown files under 200 lines and under 10,000 characters; split larger docs into focused UPPER_SNAKE_CASE files and keep \`README.md\` as the index/overview.
+- All directories under \`$DOC_DISPLAY\` use kebab-case.
+- All markdown file names under \`$DOC_DISPLAY\` use UPPER_SNAKE_CASE, including \`README.md\`.
+- Prefer keeping individual markdown files under the configured markdown validation budgets (default 200 lines and 10,000 characters); split larger docs into focused UPPER_SNAKE_CASE files and keep \`README.md\` as the index/overview unless a narrow size-check exception is configured.
 
 ## Indexing
 
 - When adding, renaming, splitting, moving, or archiving docs, update the nearest relevant \`README.md\` index/table of contents in the same change.
 - Each docs subdirectory \`README.md\` acts as the local table of contents; list important files, task directories, status, and a one-line purpose for each entry.
-- Start small with a single focused markdown file; when one domain grows into multiple docs, promote it to \`$DOCUMENTATION_ROOT/<area>/<domain>/README.md\` plus related UPPER_SNAKE_CASE files in that directory.
+- Start small with a single focused markdown file; when one domain grows into multiple docs, promote it to \`${DOC_PREFIX}<area>/<domain>/README.md\` plus related UPPER_SNAKE_CASE files in that directory.
 
 ## Map
 
-$(printf '%s' "$DOMAIN_MAP" | sed "s#\`$DOCUMENTATION_ROOT/#\`#g")
+$LOCAL_MAP
 - \`plan/\`: local active implementation plans. Create one kebab-case directory per task (\`plan/<task-slug>/\`), keep the task overview/index in that directory's \`README.md\`, and add supporting UPPER_SNAKE_CASE plan files alongside it. Ignored by git by default.
 - \`archive/\`: local completed plans, temporary reports, historical notes, payload captures. Move completed plan task directories to \`archive/plan/<task-slug>/\`; put temporary reports and investigations under \`archive/report/<report-slug>/\`. Ignored by git by default."
 
-write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/plan/README.md" "# Plans
+write_file "$PLAN/README.md" "# Plans
 
 Use this area for active implementation plans.
 
 ## Naming
 
-- Task directories use kebab-case: \`$DOCUMENTATION_ROOT/plan/<task-slug>/\`.
+- Task directories use kebab-case: \`$PLAN/<task-slug>/\`.
 - Markdown file names use UPPER_SNAKE_CASE: \`README.md\`, \`RESEARCH_NOTES.md\`, \`VERIFICATION.md\`.
 
 ## Structure
 
-- Create one directory per task: \`$DOCUMENTATION_ROOT/plan/<task-slug>/\`.
-- Put the task overview, index, scope, status, and main plan in \`$DOCUMENTATION_ROOT/plan/<task-slug>/README.md\`.
+- Create one directory per task: \`$PLAN/<task-slug>/\`.
+- Put the task overview, index, scope, status, and main plan in \`$PLAN/<task-slug>/README.md\`.
 - Add supporting research, checklists, payload captures, or verification notes as additional UPPER_SNAKE_CASE markdown files in the same task directory.
-- Move completed or superseded task directories to \`$DOCUMENTATION_ROOT/archive/plan/<task-slug>/\`.
+- Move completed or superseded task directories to \`$ARCHIVE/plan/<task-slug>/\`.
 
 This directory is local-only and ignored by git by default."
 
-write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/archive/README.md" "# Archive
+write_file "$ARCHIVE/README.md" "# Archive
 
 Use this area for local completed plans, temporary reports, historical notes, payload captures, and investigation notes.
 
@@ -312,23 +321,23 @@ Use this area for local completed plans, temporary reports, historical notes, pa
 
 ## Structure
 
-- Move completed plan task directories from \`$DOCUMENTATION_ROOT/plan/<task-slug>/\` to \`$DOCUMENTATION_ROOT/archive/plan/<task-slug>/\`.
-- Put temporary investigations, reports, payload captures, and historical notes under \`$DOCUMENTATION_ROOT/archive/report/<report-slug>/\`.
+- Move completed plan task directories from \`$PLAN/<task-slug>/\` to \`$ARCHIVE/plan/<task-slug>/\`.
+- Put temporary investigations, reports, payload captures, and historical notes under \`$ARCHIVE/report/<report-slug>/\`.
 - Preserve each archive directory's \`README.md\` overview/index and supporting UPPER_SNAKE_CASE markdown files.
 - Additional archive categories can be added later as focused kebab-case subdirectories when needed.
 
 This directory is local-only and ignored by git by default."
 
-if [ ! -e "$CONFIG_PATH" ]; then
+if [ "$NEW_CONFIG" -eq 1 ]; then
 case "$TEMPLATE_NAME" in
   software|research)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/spec/README.md" "# Specs
+    write_file "${DOC_PREFIX}spec/README.md" "# Specs
 
 Use this area for behavior specs, API contracts, and requirements. Follow \`dotdotgod validate\` traceability guidance for applicable documents."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/arch/README.md" "# Architecture
+    write_file "${DOC_PREFIX}arch/README.md" "# Architecture
 
 Use this area for architecture decisions, design rationale, conventions, and integration boundaries."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/test/README.md" "# Verification
+    write_file "${DOC_PREFIX}test/README.md" "# Verification
 
 Use this area for test strategy, evaluation methods, regression cases, and verification records."
     ;;
@@ -337,81 +346,83 @@ case "$TEMPLATE_NAME" in
   software)
     ;;
   research)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/research/README.md" "# Research
+    write_file "${DOC_PREFIX}research/README.md" "# Research
 
 Use this area for research notes, sources, and findings."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/record/README.md" "# Research Records
+    write_file "${DOC_PREFIX}record/README.md" "# Research Records
 
 Use this area for dated measurements, experiments, and execution records."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/report/README.md" "# Reports
+    write_file "${DOC_PREFIX}report/README.md" "# Reports
 
 Use this area for research diagnoses, analyses, results, and performance reports."
-    ensure_directory "$PROJECT_ROOT/outputs"
+    ensure_directory "outputs"
     ;;
   case-and-evidence)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/case/README.md" "# Case Records
+    write_file "${DOC_PREFIX}case/README.md" "# Case Records
 
 Use this area for canonical case facts, questions, and decisions."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/evidence/README.md" "# Evidence
+    write_file "${DOC_PREFIX}evidence/README.md" "# Evidence
 
 Use this area for factual, legal, and other supporting evidence."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/outputs/README.md" "# Case Outputs
+    write_file "${DOC_PREFIX}outputs/README.md" "# Case Outputs
 
 Use this area for maintained case outputs."
     ;;
   publication)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/outline/README.md" "# Publication Outline
+    write_file "${DOC_PREFIX}outline/README.md" "# Publication Outline
 
 Use this area for publication structure and outlines."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/chapters/README.md" "# Chapter Plans
+    write_file "${DOC_PREFIX}chapters/README.md" "# Chapter Plans
 
 Use this area for chapter plans and direction."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/claims/README.md" "# Claims
+    write_file "${DOC_PREFIX}claims/README.md" "# Claims
 
 Use this area for maintained claims and their support."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/research/README.md" "# Research Sources
+    write_file "${DOC_PREFIX}research/README.md" "# Research Sources
 
 Use this area for research sources and supporting notes."
-    ensure_directory "$PROJECT_ROOT/book"
+    ensure_directory "book"
     ;;
   portfolio)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/strategy/README.md" "# Portfolio Strategy
+    write_file "${DOC_PREFIX}strategy/README.md" "# Portfolio Strategy
 
 Use this area for portfolio strategy and risk rules."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/positions/README.md" "# Position Theses
+    write_file "${DOC_PREFIX}positions/README.md" "# Position Theses
 
 Use this area for position theses and investment conclusions."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/journal/README.md" "# Decision Journal
+    write_file "${DOC_PREFIX}journal/README.md" "# Decision Journal
 
 Use this area for dated investment decisions and reviews."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/report/README.md" "# Market Research
+    write_file "${DOC_PREFIX}report/README.md" "# Market Research
 
 Use this area for maintained market research and analysis."
-    ensure_directory "$PROJECT_ROOT/data"
+    ensure_directory "data"
     ;;
   policy)
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/policy/README.md" "# Policy Documents
+    write_file "${DOC_PREFIX}policy/README.md" "# Policy Documents
 
 Use this area for integrated policy proposals and outputs."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/sections/README.md" "# Policy Sections
+    write_file "${DOC_PREFIX}sections/README.md" "# Policy Sections
 
 Use this area for source policy sections."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/evidence/README.md" "# Policy Evidence
+    write_file "${DOC_PREFIX}evidence/README.md" "# Policy Evidence
 
 Use this area for evidence supporting policy proposals."
-    write_file "$PROJECT_ROOT/$DOCUMENTATION_ROOT/outputs/README.md" "# Submission Outputs
+    write_file "${DOC_PREFIX}outputs/README.md" "# Submission Outputs
 
 Use this area for maintained policy submission outputs."
     ;;
 esac
 fi
 
-if [ -e "$CONFIG_PATH" ]; then
-  print_result "skipped" "$CONFIG_PATH"
-else
-  write_file "$CONFIG_PATH" "$(sed 's#"root": "docs"#"root": "'$DOCUMENTATION_ROOT'"#; s#"docs/#"'$DOCUMENTATION_ROOT'/#g' "$CONFIG_TEMPLATE")"
-fi
+write_file "$CONFIG_NAME" "$CONFIG_TEXT"
+ensure_gitignore_entry "$(ignore_pattern "$PLAN")"
+if [ "$ARCHIVE" != "$PLAN" ]; then ensure_gitignore_entry "$(ignore_pattern "$ARCHIVE")"; fi
+ensure_gitignore_entry .dotdotgod
+}
 
-ensure_gitignore_entry "$DOCUMENTATION_ROOT/plan"
-ensure_gitignore_entry "$DOCUMENTATION_ROOT/archive"
-ensure_gitignore_entry ".dotdotgod"
+PREFLIGHT=1
+scaffold
+PREFLIGHT=0
+if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$PROJECT_ROOT"; fi
+scaffold

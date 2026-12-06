@@ -1,7 +1,13 @@
 /** Filesystem discovery helpers for project memory loading. */
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync } from "node:fs";
+import { join, posix } from "node:path";
+// @ts-expect-error The CLI memory subpaths export JavaScript without declarations.
+import { readMemoryConfig, defaultMemoryConfig, resolvePlanDirectory, resolveArchiveDirectory } from "@dotdotgod/cli/memory/config";
+// @ts-expect-error The CLI memory subpaths export JavaScript without declarations.
+import { discoverManagedMarkdown, isSharedMemoryPath, resolveDocumentationDirectory } from "@dotdotgod/cli/memory/corpus";
+// @ts-expect-error The CLI memory subpaths export JavaScript without declarations.
+import { joinDocRoot, matchPathPattern, resolveContainedPath } from "@dotdotgod/cli/memory/paths";
 
 export const MARKER_FILES = [
 	"AGENTS.md",
@@ -12,12 +18,9 @@ export const MARKER_FILES = [
 	"docs/spec/README.md",
 	"docs/test/README.md",
 	"docs/arch/README.md",
-	"docs/plan/README.md",
-	"docs/archive/README.md",
 ];
 
 export const DEFAULT_DOCUMENTATION_SUMMARY_EXCLUDE = ["docs/plan", "docs/archive"];
-const SKIPPED_DIRECTORY_NAMES = new Set(["node_modules", "dist", "build", "coverage", ".git", ".dotdotgod"]);
 
 export interface ProjectMemorySnapshot {
 	present: string[];
@@ -25,6 +28,10 @@ export interface ProjectMemorySnapshot {
 	directories: Array<{ path: string; exists: boolean; markdownFiles: string[]; readmeFiles: string[] }>;
 	exclude?: string[];
 	documentationRoot?: string;
+	documentationPaths?: string[];
+	primaryExists?: boolean;
+	unavailable?: boolean;
+	localMarkers?: ReadonlySet<string>;
 }
 
 export interface LoadCommandInfo {
@@ -38,95 +45,71 @@ export function estimateTextMetrics(text: string): { characters: number; words: 
 }
 
 export function pathExists(cwd: string, path: string): boolean {
-	return existsSync(join(cwd, path));
-}
-
-function configuredDocumentation(cwd: string): { root: string; exclude: string[] } {
-	try {
-		const parsed = JSON.parse(readFileSync(join(cwd, "dotdotgod.config.json"), "utf8")) as { documentation?: { root?: unknown }; load?: { documentationSummary?: { exclude?: unknown } } };
-		const values = parsed.load?.documentationSummary?.exclude;
-		const root = typeof parsed.documentation?.root === "string" ? parsed.documentation.root.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+|\/+$/g, "") : "docs";
-		if (Array.isArray(values) && values.every((value) => typeof value === "string")) return { root, exclude: values };
-		return { root, exclude: [`${root}/plan`, `${root}/archive`] };
-	} catch {
-		// Use the built-in safe local-memory exclusions.
-	}
-	return { root: "docs", exclude: DEFAULT_DOCUMENTATION_SUMMARY_EXCLUDE };
-}
-
-function isExcluded(path: string, patterns: string[]): boolean {
-	return patterns.some((pattern) => {
-		const value = pattern.replace(/^\.\//, "").replace(/\/$/, "");
-		if (value.startsWith("**/")) return path.endsWith(value.slice(3));
-		const normalized = value.replace(/\/\*\*$/, "");
-		return path === normalized || path.startsWith(`${normalized}/`);
-	});
-}
-
-function walkMarkdownFiles(cwd: string, directory: string, matches: (fileName: string) => boolean, exclude: string[] = []): string[] {
-	const root = join(cwd, directory);
-	if (!existsSync(root)) return [];
-	const results: string[] = [];
-	const walk = (current: string): void => {
-		let entries;
-		try {
-			entries = readdirSync(current, { withFileTypes: true, encoding: "utf8" });
-		} catch {
-			return;
-		}
-		entries.sort((a, b) => a.name.localeCompare(b.name));
-		for (const entry of entries) {
-			const absolute = join(current, entry.name);
-			const path = relative(cwd, absolute).replaceAll("\\", "/");
-			if (entry.name.startsWith(".") || isExcluded(path, exclude)) continue;
-			if (entry.isDirectory()) {
-				if (!SKIPPED_DIRECTORY_NAMES.has(entry.name)) walk(absolute);
-			} else if (entry.isFile() && matches(entry.name)) results.push(path);
-		}
-	};
-	walk(root);
-	return results.sort();
+	try { return resolveContainedPath(cwd, path, { noSymlinks: true }).stat.isFile(); }
+	catch { return false; }
 }
 
 export function listMarkdownFiles(cwd: string, directory: string, limit?: number): string[] {
-	const files = walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase().endsWith(".md"));
-	return limit === undefined ? files : files.slice(0, limit);
+	try {
+		const config = defaultMemoryConfig({ documentationRoot: directory });
+		const files = Array.from(discoverManagedMarkdown(cwd, config), (entry: { canonicalId: string }) => entry.canonicalId).sort();
+		return files.slice(0, limit);
+	} catch { return []; }
 }
 
 export function listReadmeFiles(cwd: string, directory: string, limit?: number): string[] {
-	const files = walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase() === "readme.md");
-	return limit === undefined ? files : files.slice(0, limit);
+	return listMarkdownFiles(cwd, directory).filter(isReadme).slice(0, limit);
 }
 
+function isReadme(path: string): boolean { return /(^|\/)readme\.md$/i.test(path); }
+
 export function collectSnapshot(cwd: string, { includeDirectories = true }: { includeDirectories?: boolean } = {}): ProjectMemorySnapshot {
-	const { root: documentationRoot, exclude } = configuredDocumentation(cwd);
-	const present: string[] = [];
-	const missing: string[] = [];
-	for (const marker of MARKER_FILES) {
-		const file = marker.replace(/^docs(?=\/|$)/, documentationRoot);
-		if (pathExists(cwd, file)) present.push(file);
-		else missing.push(file);
-	}
-	if (!includeDirectories) return { present, missing, directories: [], exclude, documentationRoot };
-	let documentationDirectories: string[] = [];
+	const config = readMemoryConfig(cwd);
+	const documentationRoot: string = config.documentation.root;
+	const snapshot: ProjectMemorySnapshot = { present: [], missing: [], directories: [], exclude: config.load.documentationSummary.exclude, documentationRoot };
 	try {
-		documentationDirectories = readdirSync(join(cwd, documentationRoot), { withFileTypes: true, encoding: "utf8" })
-			.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED_DIRECTORY_NAMES.has(entry.name))
-			.map((entry) => `${documentationRoot}/${entry.name}`)
-			.filter((path) => !isExcluded(path, exclude))
-			.sort();
+		if (config.errors.length) throw new Error("Invalid documentation config");
+		const primaryExists = resolveDocumentationDirectory(cwd, config.documentation.rawRoot ?? documentationRoot) !== null;
+		const localMarkers = new Set<string>();
+		for (const resolveDirectory of [resolvePlanDirectory, resolveArchiveDirectory]) {
+			try {
+				const directory = resolveDirectory(config);
+				const raw = resolveDirectory(config, { raw: true });
+				const target = resolveContainedPath(cwd, raw, { noSymlinks: true, mustExist: false });
+				if (target.canonicalId === directory && (!target.stat || target.stat.isDirectory())) localMarkers.add(joinDocRoot(directory, "README.md"));
+			} catch { /* Invalid roles never introduce marker paths. */ }
+		}
+		Object.defineProperties(snapshot, { primaryExists: { value: primaryExists }, localMarkers: { value: localMarkers } });
+		const markers = MARKER_FILES.map(marker => marker.startsWith("docs/") ? joinDocRoot(documentationRoot, marker.slice(5)) as string : marker);
+		for (const file of new Set([...markers, ...localMarkers])) {
+			if (!localMarkers.has(file) && (!isSharedMemoryPath(file, config) || snapshot.exclude?.some(pattern => {
+				for (let part = file; part !== "."; part = posix.dirname(part)) if (matchPathPattern(part, pattern)) return true;
+				return false;
+			}))) continue;
+			try {
+				const target = resolveContainedPath(cwd, file, { mustExist: false, noSymlinks: true });
+				if (!existsSync(join(cwd, file))) snapshot.missing.push(file);
+				else if (target.stat?.isFile()) snapshot.present.push(file);
+			} catch { /* A marker with an unsafe origin is not part of the snapshot. */ }
+		}
+		if (!includeDirectories) return snapshot;
+		const files = Array.from(discoverManagedMarkdown(cwd, config, { includeLocal: false, exclude: snapshot.exclude }), (entry: { canonicalId: string }) => entry.canonicalId).sort();
+		Object.defineProperty(snapshot, "documentationPaths", { value: files });
+		const byDirectory = new Map<string, ProjectMemorySnapshot["directories"][number]>();
+		for (const file of files) {
+			const prefix = documentationRoot === "." ? "" : documentationRoot + "/";
+			const parent = file.startsWith(prefix) ? prefix + file.slice(prefix.length).split("/")[0] : file.split("/")[0];
+			if (!parent || parent === file) continue;
+			let group = byDirectory.get(parent);
+			if (!group) byDirectory.set(parent, group = { path: parent, exists: true, markdownFiles: [], readmeFiles: [] });
+			group.markdownFiles.push(file);
+			if (isReadme(file)) group.readmeFiles.push(file);
+		}
+		snapshot.directories = [...byDirectory.values()];
+		return snapshot;
 	} catch {
-		documentationDirectories = [];
+		return Object.defineProperty({ present: [], missing: [], directories: [], exclude: [] }, "unavailable", { value: true });
 	}
-	const directories = documentationDirectories.map((directory) => {
-		const markdownFiles = walkMarkdownFiles(cwd, directory, (name) => name.toLowerCase().endsWith(".md"), exclude);
-		const readmeFiles = markdownFiles.filter((file) => {
-			const lower = file.toLowerCase();
-			return lower.endsWith("/readme.md") || lower === "readme.md";
-		});
-		return { path: directory, exists: true, markdownFiles, readmeFiles };
-	});
-	return { present, missing, directories, exclude, documentationRoot };
 }
 
 export function hasOtherLoadCommand(commands: readonly LoadCommandInfo[]): boolean {

@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { resolveDecisionProfile } from '../decision/config.mjs';
 import { evaluateLoadDecision, formatDecisionError, formatDecisionInjection } from './decision.mjs';
 import {
   extractHookSessionId, findInitializedRoot, hasFailedToolResult, isDotdotgodMcpTool,
   isInitializedProject, parseHookInput, readArtifactBounded, runHookSafely, selectWorkspaceForPath,
 } from './hook-state.mjs';
-import { ImpactState, impactReminder, resolveDocumentationRoot } from './impact-state.mjs';
+import { ImpactState, impactReminder } from './impact-state.mjs';
+import { isPlanImpactPath, resolveImpactRoutes } from './impact-path.mjs';
+import { resolveContainedPath } from '../memory/paths.mjs';
 
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
 const MCP_SERVERS = new Set(['dotdotgod_context', 'dotdotgod-context']);
 const MCP_PREFIXES = ['mcp__dotdotgod_context__', 'dotdotgod_context__', 'mcp__dotdotgod-context__'];
 
-function planSyncReminder(docRoot) {
-  return `[DOTDOTGOD PLAN SYNC — ADVISORY]\nObserved an updated Antigravity native plan artifact (implementation_plan.md).\nWhen workspace write permissions allow, save this concrete plan to\n${docRoot}/plan/<task-slug>/README.md and update ${docRoot}/plan/README.md using native file\nwrite tools (never via MCP execution or hooks). If writes are restricted or denied, keep\nthe native artifact and save after switching to a write-permitted mode.`;
+function planSyncReminder(planDir) {
+  return `[DOTDOTGOD PLAN SYNC — ADVISORY]\nObserved an updated Antigravity native plan artifact (implementation_plan.md).\nWhen workspace write permissions allow, save this concrete plan to\n${planDir}/<task-slug>/README.md and update ${planDir}/README.md using native file\nwrite tools (never via MCP execution or hooks). If writes are restricted or denied, keep\nthe native artifact and save after switching to a write-permitted mode.`;
 }
 
 function initializedWorkspaces(input) {
@@ -35,29 +37,19 @@ function activeWorkspace(workspaces, cwd) {
 
 function resolveTarget(raw, input) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
-  if (isAbsolute(raw)) return resolve(raw);
-  if (typeof input?.cwd === 'string' && input.cwd.trim()) return resolve(input.cwd, raw);
+  if (isAbsolute(raw)) return raw;
+  if (typeof input?.cwd === 'string' && input.cwd.trim()) return `${resolve(input.cwd)}${sep}${raw}`;
   if (Array.isArray(input?.workspacePaths) && input.workspacePaths.length === 1 && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0].trim()) {
-    return resolve(input.workspacePaths[0], raw);
+    return `${resolve(input.workspacePaths[0])}${sep}${raw}`;
   }
-  return null;
-}
-
-function relativeInsideWorkspace(ws, target) {
-  const rel = relative(resolve(ws), resolve(target)).replaceAll('\\', '/');
-  if (rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel)) return rel;
-  try {
-    const realRel = relative(realpathSync(ws), join(realpathSync(dirname(target)), basename(target))).replaceAll('\\', '/');
-    if (realRel && realRel !== '..' && !realRel.startsWith('../') && !isAbsolute(realRel)) return realRel;
-  } catch { /* outside or missing parent */ }
   return null;
 }
 
 function isPlanArtifactTarget(artifactDir, resolvedTarget) {
   if (typeof artifactDir !== 'string' || !artifactDir.trim()) return false;
   try {
-    const expected = join(realpathSync(artifactDir), 'implementation_plan.md');
-    return resolvedTarget === expected || join(realpathSync(dirname(resolvedTarget)), basename(resolvedTarget)) === expected;
+    const target = resolveContainedPath(artifactDir, resolvedTarget, { allowAbsolute: true, noSymlinks: true });
+    return target.realTarget === join(realpathSync(artifactDir), 'implementation_plan.md');
   } catch { return false; }
 }
 
@@ -90,8 +82,9 @@ function handlePostToolUse(input, sessionId) {
     const workspaces = paths.length ? initializedWorkspaces(input) : [];
     const matched = typeof impactCall.root === 'string' && impactCall.root.trim() ? selectWorkspaceForPath(workspaces, impactCall.root) : null;
     if (matched) {
-      new ImpactState(matched, sessionId).clearPaths(paths.map((p) => (isAbsolute(p) ? p : resolve(impactCall.root, p))));
-    } else {
+      const reviewRoot = resolve(impactCall.root);
+      new ImpactState(matched, sessionId).clearPaths(paths.map(p => isAbsolute(p) ? p : `${reviewRoot}${sep}${p}`));
+    } else if (!impactCall.root) {
       for (const ws of workspaces) new ImpactState(ws, sessionId).clearPaths(paths);
     }
     return {};
@@ -128,11 +121,9 @@ function handlePostToolUse(input, sessionId) {
   const hasList = Array.isArray(input.workspacePaths) && input.workspacePaths.length > 0;
   const ws = hasList ? selectWorkspaceForPath(input.workspacePaths, resolvedTarget) : findInitializedRoot(input.cwd);
   if (!ws || !isInitializedProject(ws)) return {};
-  const rel = relativeInsideWorkspace(ws, resolvedTarget);
-  if (!rel) return {};
   const state = new ImpactState(ws, sessionId);
-  if (rel.startsWith(`${resolveDocumentationRoot(ws)}/plan/`) && /\.md$/i.test(rel)) state.clearPlanNotice();
-  else state.mark([rel]);
+  if (isPlanImpactPath(ws, resolvedTarget, resolveImpactRoutes(ws))) state.clearPlanNotice();
+  else state.mark([resolvedTarget]);
   return {};
 }
 
@@ -158,7 +149,8 @@ async function handlePreInvocation(input, sessionId) {
     const state = new ImpactState(ws, sessionId);
     const claimed = state.claimUnnotified();
     if (claimed.count > 0) injectSteps.push({ systemMessage: { systemMessage: impactReminder(claimed) } });
-    if (state.claimPlanNotice()) injectSteps.push({ systemMessage: { systemMessage: planSyncReminder(resolveDocumentationRoot(ws)) } });
+    const routes = resolveImpactRoutes(ws);
+    if (routes && state.claimPlanNotice()) injectSteps.push({ systemMessage: { systemMessage: planSyncReminder(routes.plan[0]) } });
   }
   const root = activeWorkspace(workspaces, input.cwd);
   const message = root ? await loadDecisionMessage(input, root, sessionId) : undefined;

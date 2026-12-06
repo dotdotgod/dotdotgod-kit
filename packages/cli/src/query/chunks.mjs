@@ -1,38 +1,27 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
-import { isSecretLikePathPattern, matchPathPattern } from '../memory/config.mjs';
+import { readMemoryConfig } from '../memory/config.mjs';
+import { discoverManagedMarkdown } from '../memory/corpus.mjs';
+import { normalizeDocumentationRoot } from '../memory/paths.mjs';
+import { documentationPolicy, inspectDocument } from '../storage/change-detector.mjs';
 
 const MAX_CHUNK_CHARS = 1600;
-const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage', '.git', '.dotdotgod']);
 
 export function textFingerprint(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
-export function collectDocumentationMarkdown(root, exclude = ['docs/plan', 'docs/archive'], documentationRoot = 'docs') {
-  const docsRoot = join(root, documentationRoot);
-  const files = [];
-  const walk = (directory) => {
-    let entries;
-    try {
-      entries = readdirSync(directory, { withFileTypes: true, encoding: 'utf8' });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
-      const absolute = join(directory, entry.name);
-      const path = relative(root, absolute).replaceAll('\\', '/');
-      if (isSecretLikePathPattern(path) || exclude.some((pattern) => matchPathPattern(path, pattern) || path === pattern || path.startsWith(`${pattern}/`))) continue;
-      if (entry.isDirectory()) {
-        if (!SKIPPED_DIRECTORIES.has(entry.name)) walk(absolute);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) files.push(path);
-    }
-  };
-  walk(docsRoot);
-  return files.sort();
+function documentationEntries(root, exclude, documentationRoot) {
+  let config = readMemoryConfig(root);
+  if (documentationRoot !== undefined) {
+    const canonical = normalizeDocumentationRoot(documentationRoot);
+    if (canonical === null) throw new Error('Invalid documentation root.');
+    config = { ...config, documentation: { root: canonical, rawRoot: documentationRoot } };
+  }
+  return discoverManagedMarkdown(root, config, { ...documentationPolicy(root, config), ...(exclude && { exclude }) });
+}
+
+export function collectDocumentationMarkdown(root, exclude, documentationRoot) {
+  return [...documentationEntries(root, exclude, documentationRoot)].map(entry => entry.canonicalId).sort();
 }
 
 function splitSection(text, maxChars = MAX_CHUNK_CHARS) {
@@ -84,9 +73,7 @@ export function chunkMarkdown(path, content, maxChars = MAX_CHUNK_CHARS) {
   return sections;
 }
 
-export function collectDocumentationChunks(root, exclude, documentationRoot = 'docs') {
-  return collectDocumentationMarkdown(root, exclude, documentationRoot).flatMap((path) => {
-    const content = readFileSync(join(root, path), 'utf8');
-    return chunkMarkdown(path, content);
-  });
+export function collectDocumentationChunks(root, exclude, documentationRoot) {
+  return [...documentationEntries(root, exclude, documentationRoot)].flatMap(entry =>
+    chunkMarkdown(entry.canonicalId, inspectDocument(root, entry, null).source));
 }

@@ -2,7 +2,7 @@
 
 Create an implementation plan from maintained repository documentation before substantial source or configuration changes.
 
-Use `docs/plan/<task-slug>/README.md` for substantial, risky, or resumable work; otherwise use a short in-chat checklist unless the user requests a saved plan.
+For substantial, risky, or resumable work, use `<plan-dir>/<task-slug>/README.md`. Resolve the plan and archive directories from the valid project configuration: use the concrete `active-task-intent` and `historical-memory-body` areas (or `historical-memory-map` when no archive body area is set). Without those roles, use `<documentation.root>/plan` and `<documentation.root>/archive`, omitting the `./` prefix for root `.`; the unconfigured defaults are `docs/plan` and `docs/archive`. Keep the plan in chat if the route is invalid or native permissions do not allow saving; do not fall back to another writable directory. Move a completed task to `<archive-dir>/plan/<task-slug>/` only after implementation and verification, outside Plan Mode. Use a short in-chat checklist for smaller work unless the user requests a saved plan.
 
 ## Workflow
 

@@ -1,68 +1,101 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-
-const MAX_CONFIG_BYTES = 262_144;
-const UNSAFE_ROOT_CHARS = /[\x00-\x1F\x7F-\x9F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069`*?[\]{}]/;
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { posix, resolve } from 'node:path';
+import { defaultMemoryConfig, readMemoryConfig, resolveArchiveDirectory, resolvePlanDirectory } from '../memory/config.mjs';
+import { normalizeDocumentationRoot, resolveContainedPath } from '../memory/paths.mjs';
+const MAX_FINGERPRINT_BYTES = 2 * 1024 * 1024;
+const UNSAFE_ROUTE = /[\u2028\u2029\x60]/u;
 const UNSAFE_DISPLAY_UNICODE = /[\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-const EXCLUDED_DIRS = /(^|\/)(node_modules|\.git|\.dotdotgod|dist|build|coverage)(\/|$)/;
+const under = (id, dir) => id === dir || id.startsWith(`${dir}/`);
 
-function entryExists(targetPath) {
-  try { lstatSync(targetPath); return true; } catch { return false; }
+function checkedRoute(root, raw, allowRoot = false) {
+  if (!normalizeDocumentationRoot(raw) || UNSAFE_ROUTE.test(raw)) throw new Error('Invalid documentation route.');
+  const target = resolveContainedPath(root, raw.trim(), { allowRoot, mustExist: false, noSymlinks: allowRoot });
+  if ((target.stat && !target.stat.isDirectory()) || !normalizeDocumentationRoot(target.canonicalId)) throw new Error('Invalid documentation directory.');
+  return target.canonicalId;
 }
 
-function insideRealRoot(resolvedRoot, targetPath) {
-  try {
-    let ancestor = targetPath;
-    while (!entryExists(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
-    const realRelative = relative(realpathSync(resolvedRoot), realpathSync(ancestor));
-    const sep = process.platform === 'win32' ? '\\' : '/';
-    return realRelative !== '..' && !realRelative.startsWith(`..${sep}`) && !isAbsolute(realRelative);
-  } catch {
-    return false;
-  }
+function documentationConfig(root, docRoot) {
+  if (docRoot !== undefined) checkedRoute(root, docRoot, true);
+  const config = docRoot === undefined ? readMemoryConfig(root) : defaultMemoryConfig({ documentationRoot: docRoot });
+  if (config.errors?.length) throw new Error('Invalid documentation config.');
+  checkedRoute(root, config.documentation.rawRoot ?? config.documentation.root, true);
+  return config;
 }
 
 export function resolveDocumentationRoot(root) {
+  try { return documentationConfig(root).documentation.root; }
+  catch { return 'docs'; }
+}
+
+export function resolveImpactRoutes(root, docRoot) {
   try {
-    const resolvedRoot = resolve(root);
-    const configPath = join(resolvedRoot, 'dotdotgod.config.json');
-    const stat = lstatSync(configPath);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_CONFIG_BYTES) return 'docs';
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
-    const raw = parsed?.documentation?.root;
-    if (typeof raw !== 'string' || !raw || UNSAFE_ROOT_CHARS.test(raw)) return 'docs';
-    if (raw.startsWith('\\') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw) || isAbsolute(raw)) return 'docs';
-    const normalized = raw.replaceAll('\\', '/').replace(/\/+$/, '');
-    if (!normalized) return 'docs';
-    const segments = normalized.split('/');
-    if (segments.some((seg) => !seg || seg.startsWith('.'))) return 'docs';
-    if (!insideRealRoot(resolvedRoot, resolve(resolvedRoot, normalized))) return 'docs';
-    return normalized;
-  } catch {
-    return 'docs';
-  }
+    const config = documentationConfig(root, docRoot);
+    const [plan, archive] = [resolvePlanDirectory, resolveArchiveDirectory].map(directory =>
+      [directory(config), checkedRoute(root, directory(config, { raw: true }))]);
+    return { plan, archive };
+  } catch { return undefined; }
 }
 
-export function impactPath(root, path, docRoot = resolveDocumentationRoot(root)) {
-  if (typeof path !== 'string' || !path.trim() || path.includes('\0')) return undefined;
-  const resolvedRoot = resolve(root);
-  const absolute = resolve(resolvedRoot, path);
-  const name = relative(resolvedRoot, absolute).replaceAll('\\', '/');
-  if (!name || name === '..' || name.startsWith('../') || isAbsolute(name)) return undefined;
-  if (EXCLUDED_DIRS.test(name)) return undefined;
-  const planPrefix = `${docRoot}/plan`;
-  const archivePrefix = `${docRoot}/archive`;
-  if (name === planPrefix || name.startsWith(`${planPrefix}/`) || name === archivePrefix || name.startsWith(`${archivePrefix}/`)) {
-    return undefined;
-  }
-  if (!insideRealRoot(resolvedRoot, absolute)) return undefined;
-  return name;
+function impactTarget(root, path) {
+  return resolveContainedPath(root, path, { allowAbsolute: true, mustExist: false });
 }
 
-export function impactFingerprint(root, path) {
-  try { return createHash('sha256').update(readFileSync(resolve(root, path))).digest('hex'); }
-  catch (error) { return error.code === 'ENOENT' ? 'missing' : undefined; }
+function routeContains(root, realRoot, path, id, routes) {
+  // An edit through a link out of a local route stays local.
+  const logical = posix.normalize(path.replaceAll('\\', '/'));
+  const bases = [resolve(root), realRoot].map(base => base.replaceAll('\\', '/'));
+  return routes.some(dir => under(id, dir) || under(logical, dir)
+    || bases.some(base => under(logical, posix.join(base, dir))));
+}
+
+export function isPlanImpactPath(root, path, routes) {
+  try {
+    const target = impactTarget(root, path);
+    return Boolean(routes && (!target.stat || target.stat.isFile())
+      && target.canonicalId.startsWith(`${routes.plan[1]}/`) && /\.md$/i.test(target.canonicalId));
+  } catch { return false; }
+}
+
+function advisoryTarget(root, path, routes) {
+  if (!routes) return undefined;
+  try {
+    const target = impactTarget(root, path);
+    const { canonicalId, stat, realRoot } = target;
+    if ((!stat || stat.isFile()) && !routeContains(root, realRoot, path, canonicalId, [...routes.plan, ...routes.archive])) return target;
+  } catch { /* Advisory inputs that cannot be safely resolved are ignored. */ }
+}
+
+export function impactPathForRoutes(root, path, routes) {
+  return advisoryTarget(root, path, routes)?.canonicalId;
+}
+
+export function impactPath(root, path, docRoot) {
+  return impactPathForRoutes(root, path, resolveImpactRoutes(root, docRoot));
+}
+
+export function impactFingerprint(root, path, routes = resolveImpactRoutes(root)) {
+  const expected = advisoryTarget(root, path, routes);
+  if (!expected) return undefined;
+  if (!expected.stat) return 'missing';
+  if (expected.stat.size > MAX_FINGERPRINT_BYTES) return undefined;
+  try {
+    const fd = openSync(expected.realTarget, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      const current = advisoryTarget(root, path, routes);
+      if (!opened.isFile() || opened.size > MAX_FINGERPRINT_BYTES || current?.realTarget !== expected.realTarget
+        || [expected.stat, current.stat].some(stat => stat?.dev !== opened.dev || stat?.ino !== opened.ino)) return undefined;
+      const hash = createHash('sha256');
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      for (let bytes = 0; bytes <= MAX_FINGERPRINT_BYTES;) {
+        const read = readSync(fd, buffer, 0, Math.min(buffer.length, MAX_FINGERPRINT_BYTES + 1 - bytes), null);
+        if (!read) return hash.digest('hex');
+        bytes += read;
+        hash.update(buffer.subarray(0, read));
+      }
+    } finally { closeSync(fd); }
+  } catch { /* An unavailable fingerprint must not acknowledge a review. */ }
 }
 
 function escapeUnsafeUnicode(text) {

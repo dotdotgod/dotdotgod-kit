@@ -86,6 +86,7 @@ test('U-6: read-only preview, fixed boundary, native template invariants, exclus
   assert.equal(model.model_messages.collaboration_modes.default, 'keep default');
   const plan = model.model_messages.collaboration_modes.plan;
   assert.match(plan, /only permitted project mutation.*docs\/plan/);
+  assert.match(plan, /docs\/archive\/plan\/<task-slug>\/.*outside Plan Mode/);
   assert.doesNotMatch(plan, /You must not perform \*\*mutating\*\* actions/);
   for (const phrase of ['developer message explicitly ends it', 'request_user_input', '<proposed_plan>', 'Do not confuse it with Plan mode', 'Running formatters', 'without a separate save request', 'Do not use MCP, hooks, subagents, or permission escalation']) assert.ok(plan.includes(phrase), phrase);
   await assert.rejects(setupCodexPlan(ctx, { ...options, confirm: true }), failure('CODEX_PLAN_EXISTS'));

@@ -6,6 +6,8 @@ import type { PlanEvidenceSummary } from "./plan-evidence.ts";
 import type { DiscussionQueueSummary } from "./plans.ts";
 import { canonicalPath } from "./policy/markdown.ts";
 import { getTextContent } from "./runtime/messages.ts";
+// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
+import { joinDocRoot } from "@dotdotgod/cli/memory/paths";
 import { ARCHIVE_DIRECTORY, DOCUMENTATION_ROOT, PLAN_DIRECTORY } from "./runtime/paths.ts";
 import { scanMarkdownLines, type TodoItem } from "./todos.ts";
 import type { ChatProposalFailure, ChatProposalIdentity } from "./chat-proposal.ts";
@@ -177,7 +179,7 @@ export function classifyEditTrackingPath(cwd: string, rawPath: string): EditPath
 	}
 	if (paths.some(p => excludedDirectory.test(p))) return { tracked: false, invalidatesPlanChecks: false, reason: "excluded_directory" };
 	const name = posix.basename(normalizedPath);
-	const isSpec = paths.some(p => p.startsWith(`${DOCUMENTATION_ROOT}/spec/`) || p.startsWith("docs/spec/"));
+	const isSpec = paths.some(p => (DOCUMENTATION_ROOT && p.startsWith(joinDocRoot(DOCUMENTATION_ROOT, 'spec/'))) || p.startsWith("docs/spec/"));
 	if (isSpec) return { tracked: false, invalidatesPlanChecks: true, normalizedPath, reason: "plain_docs_or_spec" };
 	if (/^(?:SKILL|AGENTS|CLAUDE|CODEX)\.md$/i.test(name) || runtimeMarkdown.test(normalizedPath)) {
 		return { tracked: true, invalidatesPlanChecks: true, normalizedPath, category: "runtime_prompt_or_skill" };

@@ -9,13 +9,13 @@ The `dotdotgod init` CLI command and bundled POSIX fallback produce the same bas
 ## CLI Contract
 
 ```bash
-dotdotgod init <project-root> [--project-name NAME] [--template NAME] [--claude-plans] [--dry-run] [--json]
+dotdotgod init <project-root> [--project-name NAME] [--template NAME] [--documentation-root PATH] [--claude-plans] [--dry-run] [--json]
 ```
 
 Fallback script contract, used when `dotdotgod` is unavailable or not executable:
 
 ```bash
-sh skills/project-initializer/scripts/init_project.sh <project-root> [--project-name NAME] [--template NAME] [--dry-run]
+sh skills/project-initializer/scripts/init_project.sh <project-root> [--project-name NAME] [--template NAME] [--documentation-root PATH] [--dry-run]
 ```
 
 ## Generated Scaffold
@@ -26,9 +26,7 @@ The initializer creates a common scaffold when files are missing:
 - `CLAUDE.md`
 - `CODEX.md`
 - `dotdotgod.config.json`
-- `docs/README.md`
-- A README directly under `docs/plan/`
-- A README directly under `docs/archive/`
+- The documentation root’s `README.md` and READMEs under the resolved plan and archive directories
 
 For bundled templates, it also materializes the template's maintained domain areas with focused `README.md` indexes. The `research` template adds `docs/research/README.md`, `docs/record/README.md`, `docs/report/README.md`, and the generated-artifact directory `outputs/`. Other bundled templates likewise create indexes for their directory-based domain areas. File-specific paths are not synthesized, and non-document artifact roots are created as empty runtime directories.
 
@@ -38,7 +36,7 @@ Custom templates create the common scaffold and project config only. Their arbit
 
 ### Gitignore Policy
 
-The CLI initializer and validator always require `.dotdotgod` in `.gitignore`. They also require `<documentation.root>/plan` and `<documentation.root>/archive` by default, independently of each other.
+The CLI initializer and validator always require `.dotdotgod` in `.gitignore`. They also require ignores for the resolved plan and archive directories by default, independently of each other. A top-level route is anchored (e.g., `/plan` and `/archive` for `.`); `packages/app/plan/` is not matched by `/plan`.
 
 To share an entire tree, configure its explicit `/**` path as a `shared` area in `memory.areas`. That area must own the directory under first-match precedence. An earlier local declaration that overlaps the tree keeps the blanket ignore required, as does an overlapping exclusion unless it is an exact path covered by an earlier shared area (for example, the archive README). A general documentation catch-all or a shared leaf does not opt a tree in. This policy does not derive Git rules for arbitrary custom areas.
 
@@ -48,7 +46,7 @@ The CLI uses the existing config or the selected template for both dry-run and i
 
 - Adapters use `dotdotgod init` when available and the bundled fallback otherwise.
 - Both paths MUST create the same default and bundled-template scaffold, default local-memory `.gitignore` entries, and structurally identical `dotdotgod.config.json` data. Use the CLI to initialize a project with custom shared memory areas; the fallback applies the default local-memory rules.
-- The fallback MUST copy a generated config template derived from the CLI's canonical default serializer.
+- The fallback uses generated config templates from the canonical CLI serializer and rebases their path fields for the requested root.
 
 ## Default Agent Guidance
 
@@ -86,29 +84,15 @@ The full command catalog remains owned by CLI Help. `CLAUDE.md` and `CODEX.md` s
 
 ## Documentation Contract
 
-Generated docs follow these conventions:
-
-- Projects using the dotdotgod CLI should run `dotdotgod validate` after docs changes; the CLI owns machine-readable traceability validation for behavior specs and expects traceability as the final section.
-- Directories under `docs/` use kebab-case.
-- Markdown file names under `docs/` use UPPER_SNAKE_CASE, including `README.md`.
-- Individual markdown files should preferably stay under the configured markdown validation budgets, which default to 200 lines and 10,000 characters.
-- Large docs should be split into focused UPPER_SNAKE_CASE files while `README.md` remains the index/overview.
-- Adding, renaming, splitting, moving, or archiving docs should update the nearest relevant `README.md` index/table of contents in the same change.
-- When one domain grows into multiple docs, promote it to `docs/<area>/<domain>/README.md` plus related UPPER_SNAKE_CASE files in that directory.
-- Completed plan task directories move from `docs/plan/<task-slug>/` to `docs/archive/plan/<task-slug>/`.
-- Temporary investigations, reports, payload captures, and historical notes live under `docs/archive/report/<report-slug>/`.
-
-## Non-Goals
-
-- The initializer does not replace scaffold files already present. The opt-in Claude settings merge is the only agent-settings exception.
-- The initializer does not infer project stack beyond the project name.
-- The initializer does not materialize arbitrary custom-template globs or create placeholder content for file-specific memory areas.
-- Init does not migrate existing `.gitignore` policy when a repository changes the scope of a memory area.
-
+Generated docs follow the [docs structure](../arch/DOCS_STRUCTURE.md): use kebab-case directories, UPPER_SNAKE_CASE Markdown and a README index. Keep individual docs below the default 200-line and 10,000-character budgets; split by topic and update the nearest index when changing the layout. Run `dotdotgod validate` after changes; behavior specs in the required scope end with traceability. Archive completed plans under the resolved archive’s `plan/<task-slug>/` and investigation material under `report/<report-slug>/`.
 
 ## Documentation Root
 
-`dotdotgod init <root> --documentation-root PATH` creates the documentation scaffold at `PATH` and records the normalized value as `documentation.root`. The default remains `docs`. Existing unrelated directories are preserved. A rerun with an existing config is allowed only when its resolved root matches; initialization does not migrate documentation between roots.
+`--documentation-root PATH` defaults to `docs` for a new project. A nested path like `docs/team` nests the scaffold once. At `.` the documentation index is the workspace README: preserve it byte-for-byte if present, otherwise create it. The default plan/archive indexes are `plan/README.md` and `archive/README.md`, with bundled domain indexes at the workspace root. Rebase only built-in template path fields, not IDs or labels.
+
+With existing config, omission uses its resolved root; a conflicting explicit root fails without writes. CLI/service and the synchronized POSIX fallback reject unsafe raw paths before scaffolding, including symlink traversal in root and scaffold paths. Dry-run reports skips and proposed changes; rerunning does not replace scaffold files. MCP `project_initialize` accepts optional `documentationRoot`, defaults to `dryRun: true` and requires `confirmWrite: true` when `dryRun: false`.
+
+Init neither moves existing docs nor rewrites links or removes old ignore rules. It does not infer the stack, create arbitrary custom-template paths, or replace existing agent settings (except the opt-in Claude merge described above).
 
 ## Traceability
 
@@ -134,6 +118,8 @@ Generated docs follow these conventions:
   - [docs/test/CONFIG_COMMAND.md](../test/CONFIG_COMMAND.md)
   - [docs/test/CONFIG_TEMPLATES.md](../test/CONFIG_TEMPLATES.md)
   - [docs/test/MANUAL_SMOKE.md](../test/MANUAL_SMOKE.md)
+  - [packages/cli/test/flexible-init.test.mjs](../../packages/cli/test/flexible-init.test.mjs)
+  - [packages/cli/test/flexible-hosts.test.mjs](../../packages/cli/test/flexible-hosts.test.mjs)
 - Related docs:
   - [docs/spec/CONFIG_TEMPLATES.md](CONFIG_TEMPLATES.md)
   - [docs/spec/CLI_INTERFACE.md](CLI_INTERFACE.md)
@@ -146,5 +132,5 @@ Generated docs follow these conventions:
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/src/init.mjs","packages/cli/src/core.mjs","packages/cli/src/config/templates.mjs","packages/cli/assets/initializer/scripts/init_project.sh","packages/cli/assets/workflows/init.md","packages/cli/assets/initializer/templates/dotdotgod.config.json","packages/pi/skills/project-initializer/scripts/init_project.sh","scripts/generate-adapters.mjs"],"verifiedBy":["packages/cli/test/e2e.test.mjs","docs/test/README.md","docs/test/CONFIG_COMMAND.md","docs/test/CONFIG_TEMPLATES.md","docs/test/MANUAL_SMOKE.md"],"relatedDocs":["docs/spec/CONFIG_TEMPLATES.md","docs/spec/CLI_INTERFACE.md","docs/spec/CONFIG_COMMAND.md"],"designDecisions":["docs/arch/CONFIG_TEMPLATE_ARCHITECTURE.md","docs/arch/CROSS_AGENT_ARCHITECTURE.md","docs/arch/DOCS_STRUCTURE.md"]}
+{"kind":"spec","implementedBy":["packages/cli/src/init.mjs","packages/cli/src/core.mjs","packages/cli/src/config/templates.mjs","packages/cli/assets/initializer/scripts/init_project.sh","packages/cli/assets/workflows/init.md","packages/cli/assets/initializer/templates/dotdotgod.config.json","packages/pi/skills/project-initializer/scripts/init_project.sh","scripts/generate-adapters.mjs"],"verifiedBy":["packages/cli/test/e2e.test.mjs","docs/test/README.md","docs/test/CONFIG_COMMAND.md","docs/test/CONFIG_TEMPLATES.md","docs/test/MANUAL_SMOKE.md","packages/cli/test/flexible-init.test.mjs","packages/cli/test/flexible-hosts.test.mjs"],"relatedDocs":["docs/spec/CONFIG_TEMPLATES.md","docs/spec/CLI_INTERFACE.md","docs/spec/CONFIG_COMMAND.md"],"designDecisions":["docs/arch/CONFIG_TEMPLATE_ARCHITECTURE.md","docs/arch/CROSS_AGENT_ARCHITECTURE.md","docs/arch/DOCS_STRUCTURE.md"]}
 ```

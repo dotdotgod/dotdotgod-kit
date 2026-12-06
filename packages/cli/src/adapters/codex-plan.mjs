@@ -7,32 +7,57 @@ import { promisify } from 'node:util';
 import { adapterError, DotdotgodServiceError } from './errors.mjs';
 import { createAdapterFs, requireProjectRoot } from './fs-safety.mjs';
 import { UNSAFE_PATH_CHARS } from './types.mjs';
+import { readMemoryConfig, resolveArchiveDirectory, resolvePlanDirectory } from '../memory/config.mjs';
+import { resolveContainedPath } from '../memory/paths.mjs';
 
 export const CODEX_PLAN_VERSION = '0.163.0';
 const TIMEOUT_MS = 15000;
 const nativePlan = new URL('../../assets/adapters/codex/NATIVE_PLAN.md', import.meta.url);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// The same route must be literal in the host permission profile and the prompt.
+const unsafeRoute = /[\\"'\x60*?\[\]{}<>\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u;
 
-function patchNativePlan(source) {
+function checkPlanRoutes(root, config) {
+  function check(raw, allowRoot = false) {
+    if (unsafeRoute.test(raw.replaceAll('\\', '/'))) throw adapterError('CONFIG_PARSE_ERROR');
+    const target = resolveContainedPath(root, raw, { allowRoot, mustExist: false, noSymlinks: true });
+    if (target.stat && !target.stat.isDirectory()) throw adapterError('IO_ERROR');
+  }
+  try {
+    const plan = resolvePlanDirectory(config);
+    const archive = resolveArchiveDirectory(config);
+    check(config.documentation.rawRoot ?? config.documentation.root, true);
+    check(resolvePlanDirectory(config, { raw: true }));
+    check(resolveArchiveDirectory(config, { raw: true }));
+    return { plan, archive };
+  } catch (error) {
+    if (error instanceof DotdotgodServiceError) throw error;
+    if (error.code === 'PATH_SYMLINK') throw adapterError('SYMLINK_REJECTED');
+    if (error.code === 'PATH_OUTSIDE_WORKSPACE') throw adapterError('PATH_OUTSIDE_ROOT');
+    throw adapterError('CONFIG_PARSE_ERROR');
+  }
+}
+
+function patchNativePlan(source, { plan, archive }) {
   const before = 'You may explore and execute **non-mutating** actions that improve the plan. You must not perform **mutating** actions.';
   const forbidden = '* Editing or writing files\n';
   if (!source.includes(before) || !source.includes(forbidden)) throw adapterError('CONFIG_PARSE_ERROR');
-  const exception = 'You may explore and execute **non-mutating** actions that improve the plan. The only permitted project mutation is writing planning documents inside `docs/plan/`; all other project mutations remain forbidden.';
-  return source.replace(before, exception).replace(forbidden, '* Editing or writing files outside `docs/plan/`\n') + `
+  const exception = `You may explore and execute **non-mutating** actions that improve the plan. The only permitted project mutation is writing planning documents inside \`${plan}/\`; all other project mutations remain forbidden.`;
+  return source.replace(before, () => exception).replace(forbidden, () => `* Editing or writing files outside \`${plan}/\`\n`) + `
 
 ## Dotdotgod project plan storage
 
-Automatically save a concrete implementation plan to \`docs/plan/<task-slug>/README.md\` without a separate save request. Use a kebab-case task directory and English Markdown. Reuse the same task document as decisions change. Initial clarification and explanation-only exchanges need no file.
+Automatically save a concrete implementation plan to \`${plan}/<task-slug>/README.md\` without a separate save request. Use a kebab-case task directory and English Markdown. Reuse the same task document as decisions change. Initial clarification and explanation-only exchanges need no file.
 
-Include scope, executable steps, verification, and unresolved decisions. Preserve unrelated plans; do not overwrite or delete another task. Keep the nearest plan README index current. Present the final decision-complete plan in the native <proposed_plan> block as usual.
+Include scope, executable steps, verification, and unresolved decisions. Preserve unrelated plans; do not overwrite or delete another task. Keep the nearest plan README index current. Present the final decision-complete plan in the native <proposed_plan> block as usual. Move a completed task to \`${archive}/plan/<task-slug>/\` only after implementation and verification, outside Plan Mode.
 
 Use native file tools or sandboxed commands for plan writes. Do not use MCP, hooks, subagents, or permission escalation to bypass restrictions. Existing denies and managed policy still apply. Saving a plan is not implementation approval; remain in Plan Mode until the user switches modes. If writing is denied, keep the plan in the conversation and report that it was not saved.
 `;
 }
 
-function patchPlanCatalog(catalog, source) {
+function patchPlanCatalog(catalog, source, routes) {
   if (!Array.isArray(catalog?.models) || !catalog.models.length) throw adapterError('CONFIG_PARSE_ERROR');
-  const plan = patchNativePlan(source);
+  const plan = patchNativePlan(source, routes);
   for (const model of catalog.models) {
     if (!object(model) || typeof model.slug !== 'string' || !model.slug
       || (model.model_messages != null && !object(model.model_messages))
@@ -48,19 +73,19 @@ function patchPlanCatalog(catalog, source) {
   return catalog;
 }
 
-function planProfile(root, catalogPath) {
+function planProfile(root, catalogPath, plan) {
   return `# Generated opt-in profile for Codex ${CODEX_PLAN_VERSION}. No global defaults changed.
 # Enter /plan after launch. Switching modes does not expand file permissions.
 default_permissions = "dotdotgod-plan"
 model_catalog_json = ${JSON.stringify(catalogPath)}
 
 [permissions.dotdotgod-plan]
-description = "Read-only workspace with writable docs/plan."
+description = ${JSON.stringify(`Read-only workspace with writable ${plan}.`)}
 extends = ":read-only"
 
 [permissions.dotdotgod-plan.filesystem.${JSON.stringify(root)}]
 "." = "read"
-"docs/plan" = "write"
+${JSON.stringify(plan)} = "write"
 `;
 }
 
@@ -142,6 +167,8 @@ export async function setupCodexPlan(ctx, { root = '.', codex, catalog, confirm 
     throw adapterError('UNSAFE_PATH_CHARS');
   }
   root = requireProjectRoot(root, ctx);
+  const memory = readMemoryConfig(root);
+  const routes = checkPlanRoutes(root, memory);
   const home = resolve(cwd, ctx.env.CODEX_HOME || join(homeDir, '.codex'));
   const homeFs = createAdapterFs({ root: home, homeDir });
   inspectDir(homeFs, home);
@@ -151,7 +178,7 @@ export async function setupCodexPlan(ctx, { root = '.', codex, catalog, confirm 
   const profile = `dotdotgod-plan-${createHash('sha256').update(root).digest('hex').slice(0, 12)}`;
   const profilePath = join(home, `${profile}.config.toml`);
   const catalogPath = join(root, '.dotdotgod/codex-plan/models.json');
-  const planDir = join(root, 'docs/plan');
+  const planDir = join(root, routes.plan);
   const projectFs = createAdapterFs({ root, homeDir });
   inspectDir(projectFs, planDir);
   if (homeFs.inspect(profilePath).stat || projectFs.inspect(catalogPath).stat) throw adapterError('CODEX_PLAN_EXISTS');
@@ -187,17 +214,18 @@ export async function setupCodexPlan(ctx, { root = '.', codex, catalog, confirm 
   } catch {
     throw adapterError('CONFIG_PARSE_ERROR');
   }
-  const patched = patchPlanCatalog(models, readFileSync(nativePlan, 'utf8'));
+  const patched = patchPlanCatalog(models, readFileSync(nativePlan, 'utf8'), routes);
 
   if (confirm) {
     signal?.throwIfAborted();
+    checkPlanRoutes(root, memory);
     projectFs.mkdir(planDir);
     projectFs.mkdir(join(root, '.dotdotgod/codex-plan'));
     homeFs.mkdir(home);
     try {
       for (const [fs, path, contents] of [
         [projectFs, catalogPath, JSON.stringify(patched, null, 2) + '\n'],
-        [homeFs, profilePath, planProfile(root, catalogPath)],
+        [homeFs, profilePath, planProfile(root, catalogPath, routes.plan)],
       ]) {
         fs.inspect(path);
         writeFileSync(path, contents, { flag: 'wx', mode: 0o600 });

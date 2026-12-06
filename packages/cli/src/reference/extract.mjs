@@ -1,5 +1,6 @@
 import { basename, dirname, extname } from 'node:path';
-import { cloneReferenceExpansionPolicy, defaultMemoryConfig, normalizeLowSignalTerm } from '../memory/config.mjs';
+import { matchPathPattern, joinDocRoot } from '../memory/paths.mjs';
+import { cloneReferenceExpansionPolicy, defaultMemoryConfig, normalizeLowSignalTerm, resolveArchiveDirectory } from '../memory/config.mjs';
 
 export const DEFAULT_REFERENCE_LIMIT = 5;
 
@@ -56,10 +57,12 @@ export function referencePathForNode(node) {
 
 export function isArchiveBodyPath(path = '', memoryConfig) {
   const area = memoryConfig?.areas?.find((candidate) => candidate.id === 'archive-body' || candidate.role === 'historical-memory-body');
-  if (!area) return path.startsWith('docs/archive/') && path !== 'docs/archive/README.md';
-  const normalize = (value) => value.replace(/\/\*\*$/, '');
-  return (area.paths ?? []).some((pattern) => path === normalize(pattern) || path.startsWith(`${normalize(pattern)}/`))
-    && !(area.excludePaths ?? []).some((excluded) => path === excluded);
+  if (!area) {
+    const archive = resolveArchiveDirectory(memoryConfig ?? defaultMemoryConfig());
+    return path.startsWith(`${archive}/`) && path !== joinDocRoot(archive, 'README.md');
+  }
+  return area.paths.some(pattern => matchPathPattern(path, pattern))
+    && !(area.excludePaths ?? []).some(pattern => matchPathPattern(path, pattern));
 }
 
 function aliasEntriesForPath(path = '') {

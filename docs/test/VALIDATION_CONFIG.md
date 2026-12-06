@@ -24,6 +24,16 @@ These checks cover configurable markdown validation size budgets and path-specif
 - `dotdotgod config init` writes validation defaults
 - invalid validation config is surfaced by `dotdotgod config` without refreshing `.dotdotgod/`
 
+## Flexible Path Fixtures
+
+```bash
+node --test packages/cli/test/flexible-validation.test.mjs
+```
+
+- Compare strict checks under the default or nested root with Tier 1 for external files and subtrees, even when the primary is missing.
+- At `.`, general workspace Markdown can be lowercase or long but still fails on broken links or shared-to-local references. Strict managed subtrees retain naming, size and README checks; required specs still need traceability. Skipped local and safety-excluded directories do not produce naming errors. Check slugs under resolved plan and archive routes with `--include-local-memory`.
+- Check real containment before reading link and anchor targets, including reference links. Assert byte identity for `traceability links --check` and assert `--write` changes only generated links and compact JSON in eligible files. Exclusions, unsafe targets, multiply linked files and alias-only write paths must not be modified.
+
 ## Manual Smoke
 
 ```bash

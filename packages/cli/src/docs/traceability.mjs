@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
-import { basename, dirname, extname, relative, resolve } from 'node:path';
+import { basename, dirname, relative, resolve } from 'node:path';
 import { rel } from '../primitives.mjs';
 import { DEFAULT_TRACEABILITY_KEYS, defaultMemoryConfig, resolveMemoryArea } from '../memory/config.mjs';
+import { resolveContainedPath } from '../memory/paths.mjs';
 
 function isSecretIndexPath(path) {
   return /(^|\/)(\.env|\.npmrc|\.pypirc|id_rsa|id_dsa|id_ed25519|credentials|secrets?)(\.|\/|$)/i.test(path);
@@ -203,12 +203,18 @@ function validateTraceabilityPathArray(data, field, add, root, config, { require
       add('TRACEABILITY_INVALID_PATH', displayField, `invalid local relative path: ${JSON.stringify(value)}.`);
       continue;
     }
-    const area = resolveMemoryArea(value, config);
-    if (area?.scope === 'local') {
-      add('TRACEABILITY_LOCAL_MEMORY_TARGET', displayField, `target points to local memory area "${area.id}": ${value}. Traceability must point to shared durable files, not active plans or archive memory.`);
-      continue;
+    let area = resolveMemoryArea(value, config);
+    if (area?.scope !== 'local') {
+      try {
+        const target = resolveContainedPath(root, value);
+        area = resolveMemoryArea(target.canonicalId, config);
+      } catch (error) {
+        if (error.code === 'ENOENT') add('TRACEABILITY_MISSING_TARGET', displayField, `target does not exist: ${value}.`);
+        else add('TRACEABILITY_INVALID_PATH', displayField, `cannot access target ${JSON.stringify(value)}: ${error.message}`);
+        continue;
+      }
     }
-    if (!existsSync(resolve(root, value))) add('TRACEABILITY_MISSING_TARGET', displayField, `target does not exist: ${value}.`);
+    if (area?.scope === 'local') add('TRACEABILITY_LOCAL_MEMORY_TARGET', displayField, `target points to local memory area "${area.id}": ${value}. Traceability must point to shared durable files, not active plans or archive memory.`);
   }
 }
 
@@ -262,14 +268,18 @@ function validateTraceabilityContracts(data, root, add, config) {
   }
 }
 
-export function validateTraceabilityBlock(data, root, file, line = null, config = defaultMemoryConfig()) {
+export function validateTraceabilityBlock(data, root, file, line = null, config = defaultMemoryConfig(), { requireSpecKind = true } = {}) {
   const errors = [];
   const add = (code, field, message) => errors.push(traceabilityFieldError(rel(root, file), code, field, message, line, config));
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     add('TRACEABILITY_INVALID_JSON', null, 'Traceability block must be a JSON object.');
     return errors;
   }
-  if (data.kind !== 'spec') add('TRACEABILITY_INVALID_KIND', 'kind', 'must be "spec" for behavior specs.');
+  if (requireSpecKind) {
+    if (data.kind !== 'spec') add('TRACEABILITY_INVALID_KIND', 'kind', 'must be "spec" for behavior specs.');
+  } else if (typeof data.kind !== 'string' || data.kind.trim().length === 0) {
+    add('TRACEABILITY_INVALID_KIND', 'kind', 'must be a non-empty string.');
+  }
   const definitions = traceabilityKeys(config);
   const allowedFields = new Set(['kind', 'contracts', ...definitions.map((definition) => definition.key)]);
   for (const field of Object.keys(data)) if (!allowedFields.has(field)) add('TRACEABILITY_INVALID_FIELD', field, 'is not configured as a traceability field.');

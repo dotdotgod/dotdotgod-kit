@@ -212,8 +212,7 @@ register('project_impact', 'Run bounded graph impact for up to 20 changed paths.
   const args = projectInput(input);
   const review = () => reviewProjectImpact(args.root, args.paths, extra.signal, impactCache);
   if (!currentBound()) {
-    const result = await review();
-    return { ...result, checked: result.ok === true ? args.paths : [], impactStatus: unboundImpactStatus() };
+    return { ...await review(), impactStatus: unboundImpactStatus() };
   }
   const reviewed = await withImpactReview(args.root, currentSession(), args.paths, review, extra.signal);
   return { ...reviewed, impactStatus: { ...reviewed.impactStatus, sessionBound: true } };
@@ -223,7 +222,7 @@ register('impact_status', 'Read this host session\'s advisory pending impact pat
 }, (input) => (currentBound() ? { ...new ImpactState(root, currentSession()).status(input.limit), sessionBound: true } : unboundImpactStatus()), { readOnlyHint: true });
 // The public projectInitialize boundary owns the write confirmation for both callers.
 register('project_initialize', 'Initialize project memory; dry-run is default and writes require explicit confirmation.', {
-  root: z.string().optional(), dryRun: z.boolean().optional(), confirmWrite: z.boolean().optional(), projectName: z.string().optional(), template: z.string().optional(),
+  root: z.string().optional(), dryRun: z.boolean().optional(), confirmWrite: z.boolean().optional(), projectName: z.string().optional(), template: z.string().optional(), documentationRoot: z.string().optional(),
 }, (input, extra) => projectInitialize({ ...projectInput(input), signal: extra.signal }), { destructiveHint: true });
 
 export async function startServer() {

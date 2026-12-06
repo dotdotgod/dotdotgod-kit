@@ -1,28 +1,26 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, ftruncateSync, openSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { usage } from '../cli/usage.mjs';
-import { rel } from '../primitives.mjs';
-import { extractDotdotgodTraceabilityBlocks, syncTraceabilityLinksInContent, validateTraceabilityLinksRegion } from '../docs/traceability.mjs';
-import { readMemoryConfig } from '../memory/config.mjs';
+import { extractDotdotgodTraceabilityBlocks, syncTraceabilityLinksInContent, validateTraceabilityBlock, validateTraceabilityLinksRegion } from '../docs/traceability.mjs';
+import { matchPathPattern, readMemoryConfig, requiresTraceability } from '../memory/config.mjs';
+import { discoverManagedMarkdown, resolveManagedMarkdown } from '../memory/corpus.mjs';
+import { prepareContainedWrite, readContainedFile, recheckContainedWrite } from '../memory/paths.mjs';
 
-function collectDocsMarkdownFiles(root) {
-  const docs = join(root, 'docs');
-  const files = [];
-  const walk = (dir) => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && entry.name.endsWith('.md')) files.push(path);
+function writeTraceability(root, entry, expected, content) {
+  const fd = openSync(expected.realTarget, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    recheckContainedWrite(root, entry.rawPath, expected);
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== expected.stat.dev || opened.ino !== expected.stat.ino) {
+      throw new Error('Traceability file changed during write verification.');
     }
-  };
-  walk(docs);
-  return files;
+    writeFileSync(fd, content);
+    ftruncateSync(fd, Buffer.byteLength(content));
+  } finally { closeSync(fd); }
 }
 
 export function parseTraceabilityOptions(argv) {
   const sub = argv[0];
-  const action = argv[1];
   if (sub !== 'links') usage(sub ? `Unknown traceability command: ${sub}` : 'Missing traceability command.', 'traceability');
   const options = { root: '.', check: false, write: false, json: false };
   for (let i = 1; i < argv.length; i += 1) {
@@ -33,9 +31,6 @@ export function parseTraceabilityOptions(argv) {
     else if (!arg.startsWith('-')) options.root = arg;
     else usage(`Unknown option: ${arg}`, 'traceability links');
   }
-  if (action === '--check' || action === '--write' || action === '--json') {
-    // no-op: action slot is an option, not a positional subcommand.
-  }
   if (options.check && options.write) usage('Choose only one traceability links mode: --check or --write.', 'traceability links');
   options.check = options.check || !options.write;
   options.root = resolve(options.root);
@@ -45,22 +40,50 @@ export function parseTraceabilityOptions(argv) {
 export function runTraceability(argv) {
   const options = parseTraceabilityOptions(argv);
   const config = readMemoryConfig(options.root);
-  const files = collectDocsMarkdownFiles(options.root);
   const results = [];
   const errors = [...(config.errors ?? [])];
-  for (const file of files) {
-    if (options.write && errors.length > 0) break;
-    const content = readFileSync(file, 'utf8');
-    for (const error of validateTraceabilityLinksRegion(content, options.root, file)) errors.push(error);
-    const blocks = extractDotdotgodTraceabilityBlocks(content).filter((block) => !block.error);
-    if (blocks.length === 0) continue;
-    const result = syncTraceabilityLinksInContent(content, blocks.at(-1).data, options.root, file, config);
-    if (!result.ok) {
-      for (const error of result.errors ?? []) errors.push(error);
-      continue;
+  const selection = {
+    includeLocal: false,
+    includeRequiredTraceability: true,
+    allowPath: path => !config.traceability.exclude.some(pattern => matchPathPattern(path, pattern)),
+  };
+  try {
+    for (const entry of errors.length ? [] : discoverManagedMarkdown(options.root, config, selection)) {
+      const { canonicalId, rawPath } = entry;
+      const file = join(options.root, canonicalId);
+      try {
+        const content = readContainedFile(options.root, rawPath, 'utf8');
+        const block = extractDotdotgodTraceabilityBlocks(content).filter(item => !item.error).at(-1);
+        const fileErrors = validateTraceabilityLinksRegion(content, options.root, file);
+        if (block) fileErrors.push(...validateTraceabilityBlock(block.data, options.root, file, block.line, config, {
+          requireSpecKind: requiresTraceability(canonicalId, config),
+        }));
+        if (fileErrors.length) {
+          errors.push(...fileErrors);
+          if (options.write) break;
+          continue;
+        }
+        if (!block) continue;
+        const result = syncTraceabilityLinksInContent(content, block.data, options.root, file, config);
+        if (!result.changed) continue;
+        if (options.write) {
+          // An alias does not grant write authority; its direct target must be selected independently.
+          const direct = entry.isSymlink ? resolveManagedMarkdown(options.root, canonicalId, config, selection) : entry;
+          if (!direct || direct.isSymlink) throw new Error('Cannot write through a traceability alias.');
+          const expected = prepareContainedWrite(options.root, direct.rawPath);
+          if (!expected.stat || expected.stat.dev !== entry.stat.dev || expected.stat.ino !== entry.stat.ino) {
+            throw new Error('Traceability file changed since discovery.');
+          }
+          writeTraceability(options.root, direct, expected, result.content);
+        }
+        results.push({ file: canonicalId, changed: true });
+      } catch (error) {
+        errors.push({ file: canonicalId, code: 'TRACEABILITY_FILE_UNAVAILABLE', message: error.message });
+        if (options.write) break;
+      }
     }
-    if (options.write && result.changed) writeFileSync(file, result.content);
-    if (result.changed) results.push({ file: rel(options.root, file), changed: true });
+  } catch (error) {
+    errors.push({ file: config.documentation.root, code: 'DOCUMENTATION_UNAVAILABLE', message: error.message });
   }
   const ok = errors.length === 0 && (!options.check || results.length === 0);
   const payload = { ok, command: 'traceability links', root: options.root, mode: options.write ? 'write' : 'check', changed: results.length, files: results, errors };

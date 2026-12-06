@@ -1,4 +1,4 @@
-import { matchPathPattern, resolveMemoryArea } from '../memory/config.mjs';
+import { matchPathPattern, resolveArchiveDirectory, resolveMemoryArea, resolvePlanDirectory } from '../memory/config.mjs';
 import { CACHE_DIR } from '../primitives.mjs';
 
 function coversDirectory(dir, config) {
@@ -14,6 +14,9 @@ function coversDirectory(dir, config) {
 }
 
 export function requiredGitignoreEntries(config) {
-  const { root } = config.documentation;
-  return [...['plan', 'archive'].map((area) => `${root}/${area}`).filter((dir) => !coversDirectory(dir, config)), CACHE_DIR];
+  // The validator already reports malformed config; do not derive directory policy from it.
+  if (config.errors?.length) return [CACHE_DIR];
+  const directories = [...new Set([resolvePlanDirectory(config), resolveArchiveDirectory(config)])];
+  const pattern = dir => (dir.includes('/') && !/^[#!]/.test(dir) ? dir : `/${dir}`).replace(/ +$/, spaces => '\\ '.repeat(spaces.length));
+  return [...directories.filter(dir => !coversDirectory(dir, config)).map(pattern), CACHE_DIR];
 }

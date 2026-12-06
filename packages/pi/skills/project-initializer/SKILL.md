@@ -29,7 +29,7 @@ Create a non-destructive dotdotgod baseline with canonical agent instructions, t
 ## Workflow
 
 1. Preserve existing files and unrelated user work.
-2. Run `dotdotgod init <project-root> [--documentation-root PATH] --template <name>` when available; otherwise run `sh <resolved-skill-directory>/scripts/init_project.sh <project-root> --template <name>`. Existing scaffold files are skipped, not replaced; missing local-memory/cache entries may be appended to `.gitignore`.
-3. The POSIX fallback supports bundled templates only. If a custom template was selected and the CLI is unavailable, stop and explain that custom templates require the CLI; do not silently substitute another template.
+2. Preview with `dotdotgod init <project-root> [--documentation-root PATH] --template <name> --dry-run` when available; otherwise run `sh <resolved-skill-directory>/scripts/init_project.sh <project-root> [--documentation-root PATH] --template <name> --dry-run`. Omit `--dry-run` to apply. `PATH` defaults to `docs` for new projects; `.` puts the documentation scaffold at the project root without replacing its README. An existing config supplies the root unless an explicit option conflicts; init never migrates files; missing local-memory/cache entries may be appended to `.gitignore`.
+3. The POSIX fallback supports bundled templates without Node or Python. If a custom template was selected and the CLI is unavailable, stop and explain that custom templates require the CLI; do not silently substitute another template.
 4. Validate the initialized project with `dotdotgod validate <project-root>` when available.
 5. Report created and skipped files, the selected template, validation failures, and unresolved instruction conflicts.
