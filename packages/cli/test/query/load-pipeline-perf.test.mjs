@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ const prepared = { scope: 'docs', indexPolicy: 'prepared-only' };
 const response = () => Response.json({ embeddings: [[1, 0]] });
 
 async function fixture(t, indexed = true) {
-  const root = mkdtempSync(join(tmpdir(), 'dotdotgod-load-pipeline-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dotdotgod-load-pipeline-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'docs'));
   writeFileSync(join(root, 'docs/README.md'), '# Needle\n\nNeedle body.\n');
