@@ -9,7 +9,7 @@ import { buildVectorIndex, queryProject } from '../../src/commands/query.mjs';
 import { chunkMarkdown } from '../../src/query/chunks.mjs';
 import { DEFAULT_EMBEDDING_PROFILE, embeddingProfileIdentity } from '../../src/query/embedding-config.mjs';
 import { graphPath, loadGraph } from '../../src/query/hnsw-index.mjs';
-import { profileFingerprint, writeVectorCache } from '../../src/query/store.mjs';
+import { profileFingerprint } from '../../src/query/store.mjs';
 import { indexPath, openReadOnly, openWriter } from '../../src/storage/index-store.mjs';
 import { buildOutlines, outlinePath, readOutlines } from '../../src/symbols/store.mjs';
 
@@ -205,24 +205,80 @@ test('prepared ANN reopens the committed generation after an interrupted increme
   assert.ok((await query('Entry 2001')).results.some(({ path }) => path === 'docs/DELTA.md'));
 });
 
-for (const format of ['snapshot', 'trio']) test(`first writer migrates outlines and ${format} without passage embeddings`, async (t) => {
+for (const format of ['snapshot', 'trio']) test(`first writer ignores and preserves outlines and vector ${format}`, async (t) => {
   const { root, write } = fixture(t);
   write('src/api.ts', 'export function migrate() {}');
   const outline = await buildOutlines(root);
   rmSync(indexPath(root));
-  writeFileSync(outlinePath(root), JSON.stringify(outline));
-  write('docs/README.md', '# migrate\ncontent');
-  const chunks = chunkMarkdown('docs/README.md', '# migrate\ncontent');
+  const text = '# migrate\ncontent';
+  write('docs/README.md', text);
+  const chunks = chunkMarkdown('docs/README.md', text);
   const directory = join(root, '.dotdotgod/vectors'); mkdirSync(directory);
+  const files = [[outlinePath(root), JSON.stringify(outline)]];
   if (format === 'snapshot') {
-    writeFileSync(join(directory, 'snapshots.json'), JSON.stringify({ schema: 1, profile: fp, dimensions: 2,
-      docs: [], code: [], pending: chunks.map((chunk) => ({ chunk, vector: [1, 0] })) }));
-  } else writeVectorCache(root, chunks, Float32Array.of(1, 0), { profileFingerprint: fp, dimensions: 2 });
-  const result = await buildVectorIndex(root, { embed: () => assert.fail('compatible cached vectors must migrate') });
-  assert.equal(result.manifest.embedded, 0);
-  assert.equal(result.manifest.diagnostics.corpora.docs.recovered, format === 'snapshot' ? 1 : 0);
-  assert.deepEqual(readOutlines(root).files, outline.files);
+    files.push([join(directory, 'snapshots.json'), JSON.stringify({ schema: 1, profile: fp, dimensions: 2,
+      docs: [], code: [], pending: chunks.map((chunk) => ({ chunk, vector: [1, 0] })) })]);
+  } else {
+    files.push([join(directory, 'manifest.json'), JSON.stringify({ schemaVersion: 2, profileFingerprint: fp, dimensions: 2 })],
+      [join(directory, 'chunks.jsonl'), JSON.stringify(chunks[0]) + '\n'],
+      [join(directory, 'embeddings.f32'), Buffer.from(Float32Array.of(1, 0).buffer)]);
+  }
+  for (const [path, bytes] of files) writeFileSync(path, bytes);
+  assert.equal(readOutlines(root), null);
+  const result = await buildVectorIndex(root, { embed: async (batch) => batch.map(() => [1, 0]) });
+  assert.equal(result.manifest.embedded, 1);
+  assert.equal(result.manifest.diagnostics.corpora.docs.recovered, 0);
+  assert.equal(readOutlines(root), null);
+  for (const [path, bytes] of files) assert.deepEqual(readFileSync(path), Buffer.from(bytes));
 });
+
+for (const mode of ['DELETE', 'WAL']) test(`pre-flex v1 ${mode} index is rejected before mutation`, (t) => {
+  const { root } = fixture(t);
+  const db = openWriter(root);
+  const flex = ['doc_origin', 'doc_raw', 'doc_symlink', 'doc_dev', 'doc_ctime'];
+  assert.deepEqual(db.sql('PRAGMA table_info(files)').all().slice(13).map(({ name }) => name), flex);
+  for (const name of flex) db.sql(`ALTER TABLE files DROP COLUMN ${name}`).run();
+  db.close();
+  if (mode === 'DELETE') {
+    const raw = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(indexPath(root));
+    raw.exec('PRAGMA journal_mode=DELETE');
+    raw.close();
+  }
+  const before = readFileSync(indexPath(root));
+  for (const open of [openReadOnly, openWriter, (root) => openWriter(root, undefined, { existingOnly: true, nonblocking: true })]) {
+    assert.throws(() => open(root), /Unsupported incremental index schema/);
+    assert.deepEqual(readFileSync(indexPath(root)), before);
+    assert.deepEqual(fs.readdirSync(join(root, '.dotdotgod')), ['index.sqlite']);
+  }
+});
+
+for (const suffix of ['-wal', '-shm', '-journal']) test(`orphan index ${suffix} is preserved without creating a database`, (t) => {
+  const { root } = fixture(t);
+  const path = indexPath(root);
+  const sidecar = path + suffix;
+  mkdirSync(join(root, '.dotdotgod'));
+  writeFileSync(sidecar, 'preserve');
+  assert.throws(() => openWriter(root), /Orphan SQLite sidecars/);
+  assert.throws(() => openWriter(root, undefined, { existingOnly: true }), /Orphan SQLite sidecars/);
+  assert.equal(readFileSync(sidecar, 'utf8'), 'preserve');
+  assert.deepEqual(fs.readdirSync(join(root, '.dotdotgod')), ['index.sqlite' + suffix]);
+});
+
+for (const change of ['DROP TABLE dirty_queue', 'ALTER TABLE files RENAME COLUMN dir_path TO wrong_path']) {
+  test(`v1 index with ${change} is rejected untouched`, (t) => {
+    const { root } = fixture(t);
+    const db = openWriter(root);
+    db.sql(change).run();
+    db.close();
+    const path = indexPath(root);
+    const before = readFileSync(path);
+    for (const open of [openReadOnly, openWriter, () => openWriter(root, undefined, { existingOnly: true })]) {
+      assert.throws(() => open(root), /Unsupported incremental index schema/);
+      assert.deepEqual(readFileSync(path), before);
+      assert.deepEqual(fs.readdirSync(join(root, '.dotdotgod')), ['index.sqlite']);
+    }
+  });
+}
 
 test('locked legacy trio is not read by other writers, and symlinked cache paths fail closed', (t) => {
   const { root } = fixture(t);

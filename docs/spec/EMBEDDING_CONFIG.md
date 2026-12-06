@@ -91,7 +91,7 @@ Local embeddings first use an ordinarily installed `@huggingface/transformers` p
 SQLite stores completed vector batches as packed Float32 BLOBs. Search reads only
 published document/code membership; interrupted batches can resume but are not yet
 search candidates. Only refreshed corpora are pruned, including empty corpora.
-Compatible legacy snapshots and version-2 exports migrate without new passage calls. A project lock serializes builds
+Legacy v1 snapshots and v2 exports are ignored and left untouched. A project lock serializes builds
 with a 30-second wait and confirmed-dead-owner recovery; malformed locks fail
 closed and require inspection. Diagnostics include invalidation reason, lock wait,
 and per-corpus embedded/reused/recovered counts. Offline regression coverage is
@@ -99,7 +99,7 @@ and per-corpus embedded/reused/recovered counts. Offline regression coverage is
 
 ## Cache and Failures
 
-Each SQLite vector includes dimensions and a secret-free profile fingerprint. The compatibility export retains a version-2 vector manifest with provider/model metadata. Incompatible legacy exports do not migrate. Output-affecting profile changes require a different vector profile. Cache identity includes effective prefixes and a formatting version. Omitted and explicit equivalent E5 formats share identity; object key order does not matter. Query- or document-prefix changes invalidate the cache, and legacy identities without formatting information rebuild once. Credentials remain excluded.
+Each SQLite vector includes dimensions and a secret-free profile fingerprint. There is no `exportLegacy` vector writer. Output-affecting profile changes require a different vector profile. Cache identity includes effective prefixes and a formatting version. Omitted and explicit equivalent E5 formats share identity; object key order does not matter. Query- or document-prefix changes invalidate the cache, and legacy identities without formatting information rebuild once. Credentials remain excluded.
 
 Documentation indexing starts with batches of 16 inputs. Remote HTTP 400/413 token-limit responses split the failed batch in half recursively, preserving input order. A single oversized input fails without further retry; unrelated errors are not retried. Provider response bodies are not exposed in diagnostics.
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -17,10 +17,10 @@ import {
 
 export { impactFingerprint, impactPath, impactReminder, resolveDocumentationRoot, sanitizeDisplayPath };
 
-const CREATE_PENDING = 'CREATE TABLE IF NOT EXISTS pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))';
-const CREATE_PLAN_NOTICES = 'CREATE TABLE IF NOT EXISTS plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)';
+const CREATE_PENDING = 'CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))';
+const CREATE_PLAN_NOTICES = 'CREATE TABLE plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)';
 
-const CREATE_LOAD_STATE = `CREATE TABLE IF NOT EXISTS load_state (
+const CREATE_LOAD_STATE = `CREATE TABLE load_state (
   session TEXT PRIMARY KEY,
   assessed INTEGER NOT NULL DEFAULT 0 CHECK (assessed IN (0,1)),
   loaded INTEGER NOT NULL DEFAULT 0 CHECK (loaded IN (0,1)),
@@ -50,27 +50,55 @@ function enableWal(db) {
   }
 }
 
-function pendingColumns(db) {
-  return db.prepare('PRAGMA table_info(pending)').all().map(({ name }) => name);
+const V3_COLUMNS = {
+  pending: 'session path revision fingerprint created_at expires_at notified',
+  plan_notices: 'session fingerprint notified created_at expires_at',
+  load_state: 'session assessed loaded notified skip_count last_prompt_hash inflight_token inflight_until created_at expires_at',
+};
+
+const LOAD_ZERO_DEFAULTS = ['assessed', 'loaded', 'notified', 'skip_count', 'inflight_until'];
+
+function requireV3(db) {
+  for (const [table, columns] of Object.entries(V3_COLUMNS)) {
+    const rows = db.prepare(`PRAGMA table_info(${table})`).all();
+    const expected = columns.split(' ');
+    if (rows.length !== expected.length || rows.some(({ name, pk, notnull, dflt_value }) =>
+      !expected.includes(name) || pk !== (name === 'session' ? 1 : table === 'pending' && name === 'path' ? 2 : 0)
+      || (table === 'load_state' && (LOAD_ZERO_DEFAULTS.includes(name) ? notnull !== 1 || dflt_value !== '0'
+        : ['created_at', 'expires_at'].includes(name) && notnull !== 1)))) {
+      throw new Error(`Incompatible impact database schema; expected complete v3 table ${table}.`);
+    }
+  }
 }
 
-function migrateAndPurge(db, now, legacySeenAt = now) {
-  db.exec(`${CREATE_PENDING}; ${CREATE_PLAN_NOTICES}; ${CREATE_LOAD_STATE}`);
-  const cols = pendingColumns(db);
-  if (!cols.includes('created_at')) db.exec('ALTER TABLE pending ADD COLUMN created_at INTEGER');
-  if (!cols.includes('expires_at')) {
-    db.exec('ALTER TABLE pending ADD COLUMN expires_at INTEGER');
-    db.prepare('UPDATE pending SET created_at = COALESCE(created_at, ?), expires_at = ? WHERE expires_at IS NULL').run(legacySeenAt, legacySeenAt + RETENTION_MS);
+function rejectOrphanSidecars(path) {
+  if (['-wal', '-shm', '-journal'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false })) && !existsSync(path)) {
+    throw new Error(`Orphan SQLite sidecars at ${path}; preserve/quarantine before creating an impact store.`);
   }
-  if (!cols.includes('notified')) db.exec('ALTER TABLE pending ADD COLUMN notified INTEGER NOT NULL DEFAULT 0');
-  for (const table of ['pending', 'plan_notices', 'load_state']) db.prepare(`DELETE FROM ${table} WHERE expires_at <= ?`).run(now);
+}
+
+function publishFresh(path) {
+  rejectOrphanSidecars(path);
+  const parent = dirname(path);
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, '.impact-'));
+  const temporary = join(dir, 'impact.sqlite');
+  try {
+    const db = new DatabaseSync(temporary);
+    try {
+      db.exec(`BEGIN IMMEDIATE; ${CREATE_PENDING}; ${CREATE_PLAN_NOTICES}; ${CREATE_LOAD_STATE}; COMMIT;`);
+      enableWal(db);
+    } finally { db.close(); }
+    // Publish only the complete schema; racing JS/Python creators must not overwrite the winner.
+    rejectOrphanSidecars(path);
+    try { linkSync(temporary, path); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 // A separate small database keeps advisory state available without opening the content store.
 // Each operation is synchronous and closes its handle; SQLite serializes plugin/server writers.
 export class ImpactState {
-  #legacySeenAt;
-
   constructor(root, sessionId) {
     this.root = resolve(root);
     this.sessionId = validateSessionId(sessionId);
@@ -82,22 +110,25 @@ export class ImpactState {
     // A checkpointed WAL database needs immutable mode to open without creating sidecars.
     const active = existsSync(`${this.path}-wal`) || existsSync(`${this.path}-journal`);
     const path = active ? this.path : `${pathToFileURL(this.path).href}?immutable=1`;
-    return new DatabaseSync(path, { readOnly: true, timeout: BUSY_MS });
+    const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_MS });
+    try { requireV3(db); return db; }
+    catch (error) { db.close(); throw error; }
   }
 
   tx(fn) {
-    mkdirSync(dirname(this.path), { recursive: true });
-    const db = new DatabaseSync(this.path);
+    if (!existsSync(this.path)) publishFresh(this.path);
+    this.database()?.close();
+    const db = new DatabaseSync(`${pathToFileURL(this.path).href}?mode=rw`);
     try {
       db.exec(`PRAGMA busy_timeout=${BUSY_MS}`);
+      requireV3(db);
       enableWal(db);
       db.exec('BEGIN IMMEDIATE');
       try {
         const now = Date.now();
-        migrateAndPurge(db, now, this.#legacySeenAt);
+        for (const table of Object.keys(V3_COLUMNS)) db.prepare(`DELETE FROM ${table} WHERE expires_at <= ?`).run(now);
         const result = fn(db, now);
         db.exec('COMMIT');
-        this.#legacySeenAt = undefined;
         return result;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     } finally { db.close(); }
@@ -130,18 +161,10 @@ export class ImpactState {
     const db = this.database();
     if (!db) return [];
     try {
-      const cols = pendingColumns(db);
-      if (!cols.length) return [];
-      const expiry = cols.includes('expires_at');
-      if (!expiry) {
-        // Legacy retention starts at first observation in this instance, without migrating on read.
-        this.#legacySeenAt ??= Date.now();
-        if (this.#legacySeenAt + RETENTION_MS <= Date.now()) return [];
-      }
       const routes = resolveImpactRoutes(this.root);
       const selected = paths && new Set(paths.map(path => impactPathForRoutes(this.root, path, routes)));
-      return db.prepare(`SELECT path,revision,fingerprint FROM pending WHERE session=?${expiry ? ' AND expires_at > ?' : ''} ORDER BY path`)
-        .all(this.sessionId, ...(expiry ? [Date.now()] : []))
+      return db.prepare('SELECT path,revision,fingerprint FROM pending WHERE session=? AND expires_at > ? ORDER BY path')
+        .all(this.sessionId, Date.now())
         .filter(({ path }) => (!selected || selected.has(path)) && impactPathForRoutes(this.root, path, routes) === path);
     } finally { db.close(); }
   }
@@ -206,7 +229,6 @@ export class ImpactState {
     const db = this.database();
     if (!db) return UNLOADED;
     try {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='load_state'").get()) return UNLOADED;
       const row = db.prepare('SELECT assessed,loaded,notified,skip_count,last_prompt_hash FROM load_state WHERE session=? AND expires_at > ?').get(this.sessionId, Date.now());
       return row ? { assessed: Boolean(row.assessed), loaded: Boolean(row.loaded), notified: Boolean(row.notified), skipCount: row.skip_count, lastPromptHash: row.last_prompt_hash } : UNLOADED;
     } finally { db.close(); }

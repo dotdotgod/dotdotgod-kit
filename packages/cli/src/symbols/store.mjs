@@ -1,8 +1,7 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { readMemoryConfig } from "../memory/config.mjs";
 import { codePaths, containedStat, gitChanges, inspectFile, pathEligibility, sameStat } from "../storage/change-detector.mjs";
-import { indexPath, openReadOnly, openWriter } from "../storage/index-store.mjs";
+import { openReadOnly, openWriter } from "../storage/index-store.mjs";
 import { outlinePolicy as policy } from "./discovery.mjs";
 import { parserIdentity } from "./runtime.mjs";
 export { sourceFiles } from "./discovery.mjs";
@@ -11,138 +10,6 @@ import { EXTRACTOR_ID, languageForPath } from "./languages.mjs";
 
 export const OUTLINE_SCHEMA = 1;
 export const outlinePath = (root) => join(root, ".dotdotgod", "outlines.json");
-function assertCachePath(root) {
-  for (const path of [dirname(outlinePath(root)), outlinePath(root)]) {
-    let stat;
-    try {
-      stat = lstatSync(path);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-    if (stat && !(path === outlinePath(root) ? stat.isFile() : stat.isDirectory()))
-      throw new Error(`Outline cache must not use symlinks or special files: ${path}`);
-  }
-}
-export function readLegacyOutlines(root) {
-  try {
-    assertCachePath(root);
-    const index = JSON.parse(readFileSync(outlinePath(root), "utf8"));
-    if (
-      index.schema !== OUTLINE_SCHEMA ||
-      index.extractor !== EXTRACTOR_ID ||
-      !Array.isArray(index.files)
-    )
-      return null;
-    const paths = new Set();
-    const ids = new Set();
-    for (const file of index.files) {
-      if (
-        typeof file.path !== "string" ||
-        file.path.startsWith("/") ||
-        file.path.split("/").includes("..") ||
-        paths.has(file.path) ||
-        !/^[a-f0-9]{64}$/.test(file.hash)
-      )
-        return null;
-      if (
-        !Number.isInteger(file.sourceLength) ||
-        file.sourceLength < 0 ||
-        !Number.isInteger(file.lineCount) ||
-        file.lineCount < 1
-      )
-        return null;
-      if (
-        file.language !== languageForPath(file.path) ||
-        (file.language === null) !== (file.status === "unsupported")
-      )
-        return null;
-      paths.add(file.path);
-      if (
-        !["parsed", "partial", "unsupported", "failed"].includes(file.status) ||
-        !Array.isArray(file.symbols) ||
-        !Array.isArray(file.imports)
-      )
-        return null;
-      if (
-        file.imports.some(
-          (item) =>
-            typeof item.specifier !== "string" ||
-            !Number.isInteger(item.line) ||
-            item.line < 1,
-        )
-      )
-        return null;
-      for (const symbol of file.symbols) {
-        if (
-          symbol.path !== file.path ||
-          typeof symbol.id !== "string" ||
-          !symbol.id.startsWith(`symbol:${file.path}#`) ||
-          ids.has(symbol.id) ||
-          typeof symbol.kind !== "string" ||
-          typeof symbol.signature !== "string" ||
-          typeof symbol.documentation !== "string"
-        )
-          return null;
-        if (
-          !Number.isInteger(symbol.startLine) ||
-          !Number.isInteger(symbol.endLine) ||
-          symbol.startLine < 1 ||
-          symbol.endLine < symbol.startLine ||
-          symbol.endLine > file.lineCount
-        )
-          return null;
-        if (
-          typeof symbol.name !== "string" ||
-          typeof symbol.qualifiedName !== "string" ||
-          !Number.isInteger(symbol.declarationStartLine) ||
-          symbol.declarationStartLine < symbol.startLine ||
-          symbol.declarationStartLine > symbol.endLine
-        )
-          return null;
-        if ((symbol.bodyStartLine === null) !== (symbol.bodyEndLine === null))
-          return null;
-        if (
-          symbol.bodyStartLine !== null &&
-          (!Number.isInteger(symbol.bodyStartLine) ||
-            !Number.isInteger(symbol.bodyEndLine) ||
-            symbol.bodyStartLine < symbol.declarationStartLine ||
-            symbol.bodyEndLine > symbol.endLine ||
-            symbol.bodyEndLine < symbol.bodyStartLine)
-        )
-          return null;
-        if (
-          !Number.isInteger(symbol.declarationStartOffset) ||
-          !Number.isInteger(symbol.declarationEndOffset) ||
-          symbol.declarationStartOffset < 0 ||
-          symbol.declarationEndOffset < symbol.declarationStartOffset ||
-          symbol.declarationEndOffset > file.sourceLength
-        )
-          return null;
-        if (
-          (symbol.bodyStartOffset === null) !==
-          (symbol.bodyEndOffset === null)
-        )
-          return null;
-        if (
-          symbol.bodyStartOffset !== null &&
-          (!Number.isInteger(symbol.bodyStartOffset) ||
-            !Number.isInteger(symbol.bodyEndOffset) ||
-            symbol.bodyStartOffset < symbol.declarationStartOffset ||
-            symbol.bodyEndOffset > symbol.declarationEndOffset ||
-            symbol.bodyEndOffset < symbol.bodyStartOffset)
-        )
-          return null;
-        ids.add(symbol.id);
-      }
-    }
-    for (const file of index.files)
-      for (const symbol of file.symbols)
-        if (symbol.ownerId !== null && !ids.has(symbol.ownerId)) return null;
-    return index;
-  } catch {
-    return null;
-  }
-}
 export function outlineRecord(store, file) {
   return { path: file.path, hash: file.sha256, language: file.language, sourceLength: file.source_length,
     lineCount: file.line_count, status: file.status, symbols: store.symbols(file.path), imports: JSON.parse(file.imports_json) };
@@ -156,7 +23,7 @@ function storedOutlines(store) {
 
 export function readOutlines(root) {
   const store = openReadOnly(root);
-  if (!store) return existsSync(indexPath(root)) ? null : readLegacyOutlines(root);
+  if (!store) return null;
   try { return storedOutlines(store); }
   finally { store.close(); }
 }
@@ -167,15 +34,14 @@ function eligibleSourceFiles(root, config) {
 }
 
 export function outlineStatus(root) {
-  assertCachePath(root);
   const config = readMemoryConfig(root);
   // Validation hashes independently: unlike refresh it verifies freshness even after stat-preserving edits.
   const files = eligibleSourceFiles(root, config).map((path) => inspectFile(root, path, null, { code: true })).filter(Boolean);
   const index = readOutlines(root);
   if (!index)
     return {
-      ok: files.length === 0 && !existsSync(outlinePath(root)),
-      reason: existsSync(outlinePath(root)) ? "missing-or-invalid" : "missing",
+      ok: files.length === 0,
+      reason: "missing",
       paths: files.map((file) => file.path),
     };
   const old = new Map(index.files.map((file) => [file.path, file]));
@@ -209,7 +75,6 @@ export function outlineStatus(root) {
   };
 }
 export async function buildOutlines(root, { persist = true } = {}) {
-  assertCachePath(root);
   const config = readMemoryConfig(root);
   const db = persist ? openWriter(root) : openReadOnly(root);
   const store = db ?? { meta: () => undefined, files: () => [], file: () => undefined };

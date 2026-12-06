@@ -36,8 +36,7 @@ reserved `default` session ID is rejected case-insensitively before DB access.
 
 - Fast read-only path (`write=false`, `write=False` in Hermes): zero WAL or DDL
   writes, no migration or physical cleanup, and no creation for a missing DB.
-  Reads of TTL-aware rows filter on `expires_at > now`; missing `load_state`
-  is treated as unloaded.
+  Reads filter on `expires_at > now`; no row for the session means unloaded.
 - Write path (`write=true`): inside `BEGIN IMMEDIATE`, physically deletes
   `expires_at <= now` rows from `pending`, `plan_notices`, and `load_state`
   (including other sessions' rows) before applying the write.
@@ -45,21 +44,18 @@ reserved `default` session ID is rejected case-insensitively before DB access.
 Expiry is not a successful review: an empty pending list does not prove all
 edits were reviewed. Existing successful-review revision/content guards remain.
 
-## Migration
+## Supported Stores
 
-Context schema version 4 sets legacy source and job expiry to original created_at
-plus one day, replacing old custom or unlimited lifetimes. Already-old data is
-removed at startup before queued-job recovery. `impact.sqlite` adds `load_state`
-when writing to a v2 store, preserving unexpired pending edits and plan notices.
-Legacy v0/v1 pending columns and missing tables are migrated idempotently on
-write, not on read. Legacy pending rows without expiry receive a one-day TTL;
-Node can anchor it to the store instance's first observation, while Hermes
-anchors it to migration. Healing retains its explicit backup/confirmation behavior.
+Context requires a complete v4 database; Node and Hermes advisory state require a
+complete v3 database. Existing incompatible schemas are rejected untouched, not
+migrated or replaced. See [upgrade and recovery](BREAKING_UPGRADE.md#recover-an-incompatible-store)
+before moving a database. Healing requires explicit confirmation and a complete
+v4 context store.
 
 ## Verification
 
 Controlled-clock tests cover boundary expiry, scope parity, no sliding lifetime,
-restart, legacy migration, read-only filtering, job completion/non-resurrection,
+restart, untouched rejection of older schemas, read-only filtering, job completion/non-resurrection,
 `pending` / `plan_notices` revisions, and fixed `load_state` expiry. Existing atomic
 expiry, WAL, doctor, and packed-runtime tests remain required.
 

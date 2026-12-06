@@ -603,14 +603,14 @@ test("E11 replay requires the latest matching execute marker and excludes aborte
 	const progress = new ExecutionProgressController();
 	const msg = (step: number, stopReason = "stop") => ({ type: "message", message: { role: "assistant", stopReason, content: [{ type: "text", text: "[DONE:" + step + "]" }] } });
 	const marker = (attemptId: string) => ({ type: "custom", customType: "plan-mode-execute", data: { attemptId } });
-	const replay = (entries: unknown[], attempt?: string) => {
+	const replay = (entries: unknown[], attempt: string) => {
 		progress.setTodos(extractTodoItems("Plan:\n1. First task\n2. Second task\n3. Third task"));
 		progress.replayCompletedFromSessionEntries(entries, attempt);
 		return progress.todos.filter(todo => todo.completed).map(todo => todo.step);
 	};
-	assert.deepEqual(replay([msg(1)]), []);
+	assert.deepEqual(replay([msg(1)], "active"), []);
 	assert.deepEqual(replay([marker("old"), msg(1), marker("active"), msg(2)], "active"), [2]);
-	assert.deepEqual(replay([marker("old"), msg(1), marker("active"), msg(2)]), [2]);
+	assert.deepEqual(replay([{ type: "custom", customType: "plan-mode-execute" }, msg(2)], undefined as any), []);
 	assert.deepEqual(replay([marker("old"), msg(1), marker("active"), msg(2)], "old"), [1]);
 	assert.deepEqual(replay([marker("old"), msg(1)], "missing"), []);
 	assert.deepEqual(replay([marker("active"), msg(1), marker("active"), msg(1, "aborted"), msg(2, "error"), msg(3)], "active"), [3]);

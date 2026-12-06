@@ -132,7 +132,7 @@ async function classifyIntent(profile: IntentProfile, input: IntentInput, ctx: E
 }
 
 interface IntentProfile {
-	mode: "manual" | "model" | "advisory" | "always";
+	mode: "manual" | "model" | "advisory";
 	provider?: "ollama" | "openai-compatible" | "host" | "system-one" | "host-classifier";
 	timeoutMs: number;
 }

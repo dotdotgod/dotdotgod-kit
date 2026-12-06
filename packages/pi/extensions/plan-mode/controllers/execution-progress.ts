@@ -50,12 +50,13 @@ export class ExecutionProgressController {
 		return this.todos.length > 0 && this.todos.every((todo) => todo.completed);
 	}
 
-	replayCompletedFromSessionEntries(entries: readonly unknown[], attemptId?: string): void {
+	replayCompletedFromSessionEntries(entries: readonly unknown[], attemptId: string): void {
+		if (!attemptId) return;
 		let executeIndex = entries.length - 1;
 		for (; executeIndex >= 0; executeIndex--) {
 			const entry = entries[executeIndex] as { type?: string; customType?: string; data?: { attemptId?: string } } | undefined;
 			if (entry?.type === "custom" && entry.customType === "plan-mode-execute"
-				&& (attemptId === undefined || entry.data?.attemptId === attemptId)) break;
+				&& entry.data?.attemptId === attemptId) break;
 		}
 		if (executeIndex < 0) return;
 

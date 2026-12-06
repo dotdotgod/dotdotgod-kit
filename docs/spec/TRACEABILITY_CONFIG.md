@@ -2,13 +2,11 @@
 
 ## Purpose
 
-The dotdotgod CLI supports configurable traceability enforcement paths so projects can decide which behavior documents must include final fenced `json dotdotgod` traceability blocks.
-
-Without config, Markdown under `docs/spec/**` except README files requires traceability. Enforcement remains independent from memory-area classification.
+Traceability policy selects which behavior docs require a final fenced `json dotdotgod` block. It is independent of memory-area classification.
 
 ## Config File
 
-Traceability policy lives in the optional root `dotdotgod.config.json` file used by project-level CLI policy. Use `dotdotgod config <root>` to inspect the resolved policy or `dotdotgod config init <root>` to create an editable default config.
+Set policy in optional root `dotdotgod.config.json`. Inspect it with `dotdotgod config <root>` or scaffold it with `dotdotgod config init <root>`.
 
 ## Config Shape
 
@@ -47,9 +45,9 @@ All path fields are arrays. Scalar string path settings are invalid and validati
 
 ## Generated Markdown Link Section
 
-Think of the fenced `json dotdotgod` block as the source of truth. The generated Markdown links are only a reading aid for humans. `dotdotgod validate` checks that both match, `traceability links --check` runs that same drift check in focused mode, and `traceability links --write` repairs the generated view and compact JSON.
+The fenced `json dotdotgod` block is canonical; generated links are a reading aid. Validation and `traceability links --check` detect drift; `--write` syncs links and compacts JSON.
 
-The CLI can normalize canonical blocks under the docs markdown surface to compact single-line JSON and generate human-clickable Markdown views from them with:
+Run:
 
 ```bash
 dotdotgod traceability links <root> [--check|--write] [--json]
@@ -78,9 +76,9 @@ Command behavior:
 
 ## Focused Contract Traceability
 
-For focused behavior contracts and micro-specs, use the resolved keys to make the contract actionable for agents. The four zero-config defaults represent implementation paths, verification evidence paths, related documentation paths, and maintained design-decision paths. `designDecisions` records architecture or design decisions that constrain the behavior, while `relatedDocs` records broader context needed to interpret it. Avoid placing the same target in both fields because parallel graph edges would overstate its ranking evidence. Runnable commands belong in verification documents or project command guidance. Custom path and command keys, including an explicitly configured `verificationCommands` key, continue to use their configured descriptions and validation targets.
+Use resolved keys for focused contracts and micro-specs. Record constraints in `designDecisions` and interpretive context in `relatedDocs`; avoid repeating targets across them because parallel edges inflate ranking. Put runnable commands in verification docs or command guidance. Custom keys, including an explicit `verificationCommands`, use their configured descriptions and targets.
 
-The CLI validates traceability block shape, placement, path safety, memory-area scope, existing path targets, and command string presence. Path fields must point to shared durable files; they must not reference local-memory areas such as `docs/plan/**`, `docs/archive/**`, or custom `memory.areas[]` entries with `scope: "local"`. It does not validate semantic completeness, prove that tests fully cover every behavior, or require one test per focused contract.
+The CLI checks shape, placement, path safety, scope, path existence, and command string presence. Paths must name shared durable files, not local areas such as `docs/plan/**`, `docs/archive/**`, or any `memory.areas[]` with `scope: "local"`. It does not check semantic completeness or prove test coverage, and it does not require a test per contract.
 
 Large specs may add optional JSON-only `contracts[]` entries inside the same canonical block:
 

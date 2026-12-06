@@ -15,15 +15,14 @@ test('plan policy defaults and serialization use isolated empty lists', () => {
   assert.deepEqual(config.clonePlanModePolicy(), empty);
 });
 
-test('plan policy clones exact commands and markdown without legacy fields', () => {
-  const raw = { commands: [command], markdown: { allow: ['docs/plan/**'], deny: ['AGENTS.md'] }, writablePaths: 'ignored' };
+test('plan policy clones exact commands and markdown', () => {
+  const raw = { commands: [command], markdown: { allow: ['docs/plan/**'], deny: ['AGENTS.md'] } };
   const normalized = config.normalizePlanModePolicy(raw);
   assert.deepEqual(normalized, { commands: [command], markdown: raw.markdown });
   normalized.commands[0].args.push('changed');
   normalized.markdown.allow.push('other.md');
   assert.equal(command.args.length, 4);
   assert.equal(raw.markdown.allow.length, 1);
-  assert.deepEqual(config.normalizePlanModePolicy({ writablePaths: '../anything' }), empty);
   assert.deepEqual(config.normalizePlanModePolicy({ markdown: { deny: ['AGENTS.md'] } }), { ...empty, markdown: { allow: [], deny: ['AGENTS.md'] } });
 });
 
@@ -49,7 +48,10 @@ test('plan policy validation reports precise malformed fields without discarding
     [{ surprise: true }, 'planMode.surprise'], [{ markdown: { surprise: [] } }, 'planMode.markdown.surprise'],
   ];
   for (const [policy, field] of cases) assert(config.validateMemoryConfigData({ planMode: policy }).some(error => error.message.includes(`Field "${field}"`)), `${field}: ${JSON.stringify(policy)}`);
-  assert.deepEqual(config.validateMemoryConfigData({ planMode: { writablePaths: { anything: true } } }), []);
+  for (const writablePaths of [[], null, undefined, 'docs/**']) {
+    const policy = { writablePaths };
+    assert.deepEqual(config.validatePlanModePolicy(policy, { allowAbsolutePaths: true }), [{ field: 'planMode.writablePaths', message: 'Unsupported field.' }]);
+  }
 });
 
 test('read and summary retain valid policy while invalid config preserves CLI fallback', () => {

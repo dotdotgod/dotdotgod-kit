@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { EXTRACTOR_ID, languageForPath } from '../src/symbols/languages.mjs';
 import { extractSymbols } from '../src/symbols/parser.mjs';
-import { outlinePath, OUTLINE_SCHEMA, readLegacyOutlines } from '../src/symbols/store.mjs';
+import { outlinePath, OUTLINE_SCHEMA, readOutlines } from '../src/symbols/store.mjs';
 
 const cases = [
   {
@@ -100,14 +100,13 @@ fn run(raw: Option<u32>, payload: Packet) {
   assert.equal((await extractSymbols('fixture.rs', malformed, 'rust')).status, 'partial');
 });
 
-test('legacy outlines cannot reuse records from the old parser generation', (t) => {
+test('legacy outlines are ignored for every parser generation', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ddg-parser-cache-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, '.dotdotgod'));
-  const record = { schema: OUTLINE_SCHEMA, extractor: EXTRACTOR_ID, files: [] };
-  writeFileSync(outlinePath(root), JSON.stringify(record));
-  assert.deepEqual(readLegacyOutlines(root), record);
-  record.extractor = 'outline-v5:vscode-0.3.1:typescript-import-types-1:csharp-0.23.5-contextual-1';
-  writeFileSync(outlinePath(root), JSON.stringify(record));
-  assert.equal(readLegacyOutlines(root), null);
+  for (const extractor of [EXTRACTOR_ID, 'old']) {
+    const bytes = JSON.stringify({ schema: OUTLINE_SCHEMA, extractor, policy: 'legacy', files: [] });
+    writeFileSync(outlinePath(root), bytes);
+    assert.equal(readOutlines(root), null);
+  }
 });

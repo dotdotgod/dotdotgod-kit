@@ -496,6 +496,10 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(showDefault.source, 'default');
     assert.equal(showDefault.path, null);
     assert.equal(showDefault.config.impactRanking.preset, undefined);
+    assert.deepEqual(showDefault.config.load, { documentationSummary: { exclude: ['docs/plan', 'docs/archive'] } });
+    const showText = run(['config', root]);
+    assert.equal(showText.status, 0);
+    assert.doesNotMatch(showText.stdout, /load pinned (paths|bodies)/);
     assert.equal(showDefault.config.traceability.keys.length, 4);
     assert.equal(showDefault.config.impactRanking.fixed.connectionCap, 80);
     assert.equal(showDefault.config.impactRanking.fixed.memoryCap, 20);
@@ -511,6 +515,7 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(existsSync(join(root, 'dotdotgod.config.json')), true);
     const initialized = JSON.parse(readFileSync(join(root, 'dotdotgod.config.json'), 'utf8'));
     assert.equal(initialized.impactRanking.preset, undefined);
+    assert.deepEqual(initialized.load, showDefault.config.load);
     assert.equal(initialized.traceability.keys.length, 4);
     assert.equal(initialized.validation.markdown.maxLines, 200);
     assert.equal(initialized.validation.markdown.maxChars, 10000);
@@ -683,7 +688,9 @@ describe('dotdotgod CLI e2e', () => {
 
     const missingIndex = run(['validate', root, '--include-local-memory', '--check-index', '--json']);
     assert.notEqual(missingIndex.status, 0);
-    assert(JSON.parse(missingIndex.stdout).errors.some((error) => error.code === 'INDEX_MISSING'));
+    const { errors } = JSON.parse(missingIndex.stdout);
+    assert(errors.some((error) => error.code === 'INDEX_MISSING'));
+    assert.equal(errors.find((error) => error.code === 'OUTLINE_INDEX_STALE')?.file, '.dotdotgod/index.sqlite');
 
     const index = json(run(['index', root, '--json']));
     assert.equal(index.ok, true);
@@ -915,20 +922,24 @@ describe('dotdotgod CLI e2e', () => {
     assert(localErrors.some((error) => /docs\/archive\/README\.md/.test(error.message)));
   });
 
-  it('accepts arbitrary impact ranking compatibility config without changing fixed scoring', () => {
+  it('rejects retired config fields without changing fixed impact scoring for valid config', () => {
     const root = createFixture();
-    writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({
-      impactRanking: {
-        preset: 'wild',
-        weights: { unknown: 1 },
-        relationWeights: { unknown: 1 },
-        traceabilityBoosts: { unknown: 1 },
-        ppr: { damping: 2, iterations: 200 },
-        unknown: true,
-        semantic: { enabled: 'yes', threshold: 2, topKPerFile: 100, signals: ['embedding'], includeArchiveBodies: true, unknown: true },
-      },
-    }, null, 2));
+    const configPath = join(root, 'dotdotgod.config.json');
+    writeFileSync(configPath, JSON.stringify({
+      load: { pinnedPaths: [], pinnedBodies: null },
+      planMode: { writablePaths: [] },
+      impactRanking: { preset: 'wild', semantic: { enabled: 'yes' } },
+    }));
+    for (const command of ['config', 'validate']) {
+      const invalid = run([command, root, '--json']);
+      assert.notEqual(invalid.status, 0);
+      const { errors } = JSON.parse(invalid.stdout);
+      for (const field of ['load.pinnedPaths', 'load.pinnedBodies', 'planMode.writablePaths', 'impactRanking.preset', 'impactRanking.semantic.enabled']) {
+        assert(errors.some(({ message }) => message.includes(`Field "${field}"`)), field);
+      }
+    }
 
+    writeFileSync(configPath, JSON.stringify({ impactRanking: { semantic: { enabled: false } } }));
     const valid = run(['validate', root, '--include-local-memory', '--json']);
     assert.equal(valid.status, 0, valid.stdout + valid.stderr);
     assert.equal(JSON.parse(valid.stdout).ok, true);
@@ -996,13 +1007,14 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(refreshed.metadata.changedFiles, 1);
   });
 
-  it('rebuilds incompatible cache schemas during lazy refresh', () => {
+  it('rejects incompatible cache schemas during lazy refresh', () => {
     const root = createFixture();
     assert.equal(run(['index', root, '--json']).status, 0);
     const path = join(root, '.dotdotgod/graph.sqlite');
     const db = new DatabaseSync(path);
     try { db.exec("UPDATE meta SET value='1' WHERE key='cache_version'"); } finally { db.close(); }
     const inode = statSync(path).ino;
+    const before = readFileSync(path);
 
     const validate = run(['validate', root, '--check-index', '--json']);
     assert.notEqual(validate.status, 0);
@@ -1014,11 +1026,13 @@ describe('dotdotgod CLI e2e', () => {
     assert.equal(stalePayload.reason, 'schema-mismatch');
     assert.equal(stalePayload.schemaOk, false);
 
-    const refreshed = json(run(['graph', 'communities', root, '--json']));
-    assert.equal(refreshed.metadata.cacheRefreshed, true);
-    assert.equal(refreshed.metadata.refreshReason, 'schema-mismatch');
-    assert.equal(refreshed.metadata.fullRebuild, true);
-    assert.equal(statSync(path).ino, inode);
+    for (const command of [['graph', 'communities'], ['index']]) {
+      const refused = run([...command, root, '--json']);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /Unsupported structural graph/);
+      assert.equal(statSync(path).ino, inode);
+      assert.deepEqual(readFileSync(path), before);
+    }
   });
 
   it('checks only indexable markdown files for index freshness', () => {

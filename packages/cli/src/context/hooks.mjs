@@ -68,9 +68,6 @@ export async function runHook(event, input = parseHookInput()) {
     const { profile } = resolveDecisionProfile(root);
     if (!profile) return advisory('SessionStart', decisionContext({ kind: 'advisory', errorCode: 'config_invalid' }));
     if (profile.mode === 'advisory') return advisory('SessionStart', decisionContext({ kind: 'advisory' }));
-    if (profile.mode === 'always') {
-      return advisory('SessionStart', decisionContext({ kind: 'advice', action: 'full', refs: [] }).replaceAll('\n', ' '));
-    }
     return {};
   }
 
@@ -83,7 +80,7 @@ export async function runHook(event, input = parseHookInput()) {
     const mode = profile?.mode;
     let context;
     // Let the evaluator handle explicit load commands even in advisory and manual modes.
-    if (!mode || mode === 'model' || mode === 'always' || (typeof rawPrompt === 'string' && rawPrompt.trimStart().startsWith('/'))) {
+    if (!mode || mode === 'model' || (typeof rawPrompt === 'string' && rawPrompt.trimStart().startsWith('/'))) {
       const outcome = await evaluateLoadDecision({ root, rawPrompt, sessionId, budgetMs: 22_000 });
       // Regular advisory guidance belongs to SessionStart; model fallback may still be advisory.
       if (mode !== 'advisory' || outcome.errorCode) context = decisionContext(outcome);

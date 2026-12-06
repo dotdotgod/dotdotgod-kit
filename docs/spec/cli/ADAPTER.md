@@ -50,11 +50,13 @@ reinstall from its new durable location and refresh the native host registration
 
 Install and uninstall previews perform preflight without writing. Status is
 read-only. States are `not-installed`, `installed`, `broken-runtime`,
-`version-drift`, `partial`, `modified`, and `legacy-coexist`. State lives
+`version-drift`, `partial`, and `modified`. State lives
 in `~/.dotdotgod/adapters/state/<host>.json` (user) or
 `<root>/.dotdotgod/adapters/state/opencode.json` (project). The installer
-does not adopt unmanaged files or silently overwrite modified or legacy
-installs. Reinstall can complete a partial managed install; uninstall
+does not detect or unregister old standalone installs. It rejects unmanaged
+current targets and entries (`UNMANAGED_CONFLICT`) and protects modified files.
+Reinstall can complete a partial managed install and prune verified obsolete
+files owned by its marker; uninstall
 removes only verified owned files and the owned OpenCode entry, not user
 config, plans, context stores, graph caches, or unrelated entries.
 Follow the printed native cleanup separately; see [migration](../ADAPTER_MIGRATION.md).

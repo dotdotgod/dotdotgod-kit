@@ -7,11 +7,6 @@ export interface ContextShapingSnapshot {
 	advisorySummary?: string;
 }
 
-type LegacyContextShapingSnapshot = Partial<ContextShapingSnapshot> & {
-	cliContextStatus?: "not_loaded" | "loaded" | "unavailable";
-	cliSummary?: string;
-};
-
 export class ContextShapingController {
 	shapePending = false;
 	fullPromptInjected = false;
@@ -48,17 +43,10 @@ export class ContextShapingController {
 		};
 	}
 
-	restore(snapshot: LegacyContextShapingSnapshot | undefined): void {
-		if (!snapshot) return;
-		this.shapePending = snapshot.shapePending ?? false;
-		this.fullPromptInjected = snapshot.fullPromptInjected ?? false;
-		this.advisoryContextStatus =
-			snapshot.advisoryContextStatus ??
-			(snapshot.cliContextStatus === "loaded"
-				? "ready"
-				: snapshot.cliContextStatus === "unavailable"
-					? "unavailable"
-					: "pending");
-		this.advisorySummary = snapshot.advisorySummary ?? snapshot.cliSummary;
+	restore(snapshot?: Partial<ContextShapingSnapshot>): void {
+		this.shapePending = snapshot?.shapePending ?? false;
+		this.fullPromptInjected = snapshot?.fullPromptInjected ?? false;
+		this.advisoryContextStatus = snapshot?.advisoryContextStatus ?? "pending";
+		this.advisorySummary = snapshot?.advisorySummary;
 	}
 }

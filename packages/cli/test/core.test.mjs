@@ -46,9 +46,8 @@ import {
   memoryAreaForPath,
   memoryConfigSummary,
   normalizeReferenceAlias,
-  queryDocumentation,
+  queryProject,
   readMemoryConfig,
-  readVectorCache,
   resolveMemoryArea,
   resolveReferenceCandidates,
   renderCompactTraceabilityBlock,
@@ -626,19 +625,16 @@ describe('CLI docs helpers', () => {
     assert.equal(guidance.query, 'npx dotdotgod query . "<focus>" --json');
   });
 
-  it('keeps impact ranking config non-blocking while applying valid semantic settings', () => {
+  it('applies valid semantic settings without changing fixed impact ranking', () => {
     const root = fixture();
-    writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ impactRanking: { semantic: { threshold: 0.4, topKPerFile: 3 } } }, null, 2));
+    const semantic = { enabled: false, threshold: 0.4, topKPerFile: 3 };
+    writeFixtureJson(root, 'dotdotgod.config.json', { impactRanking: { semantic } });
     const config = readMemoryConfig(root);
-    assert.equal(config.source, 'dotdotgod.config.json');
+    assert.deepEqual(config.errors, []);
     assert.equal(config.impactRanking.connectionCap, 80);
     assert.equal(config.impactRanking.memoryCap, 20);
     assert.equal(config.impactRanking.ppr.reference, 0.4);
-    assert.equal(config.impactRanking.semantic.threshold, 0.4);
-    for (const impactRanking of [null, 'legacy', [], {
-      preset: 'docs-first', weights: {}, ppr: {}, relationWeights: {}, unknown: true,
-      semantic: { enabled: 'yes', threshold: 2, topKPerFile: 99, signals: ['path'], includeArchiveBodies: true, unknown: true },
-    }]) assert.deepEqual(validateMemoryConfigData({ impactRanking }, root), []);
+    assert.deepEqual(config.impactRanking.semantic, semantic);
   });
 
   it('loads configurable markdown validation budgets and exclusions', () => {
@@ -748,47 +744,31 @@ describe('CLI docs helpers', () => {
     }
   });
 
-  it('ignores legacy pinned-file config and loads documentation-summary exclusions', () => {
-    const defaultLoad = {
-      pinnedPaths: [],
-      pinnedBodies: [],
-      documentationSummary: { exclude: ['docs/plan', 'docs/archive'] },
-    };
+  it('rejects retired pinned-file fields while preserving documentation-summary exclusions', () => {
+    const defaultLoad = { documentationSummary: { exclude: ['docs/plan', 'docs/archive'] } };
     assert.deepEqual(defaultMemoryConfig().load, defaultLoad);
     assert.deepEqual(defaultDotdotgodConfigData().load, defaultLoad);
 
     const root = fixture();
     writeFixtureJson(root, 'dotdotgod.config.json', {
-      load: {
-        pinnedPaths: ['./docs/arch/CODE_CONVENTIONS.md', 'docs/arch/CODE_CONVENTIONS.md'],
-        pinnedBodies: ['docs/arch/**'],
-        documentationSummary: { exclude: ['./docs/private', 'docs/private'] },
-      },
+      load: { documentationSummary: { exclude: ['./docs/private', 'docs/private'] } },
     });
     const config = readMemoryConfig(root);
-    assert.equal(config.source, 'dotdotgod.config.json');
-    assert.deepEqual(config.load.pinnedPaths, []);
-    assert.deepEqual(config.load.pinnedBodies, []);
-    assert.deepEqual(config.load.documentationSummary.exclude, ['docs/private']);
+    assert.deepEqual(config.errors, []);
+    assert.deepEqual(config.load, { documentationSummary: { exclude: ['docs/private'] } });
     assert.deepEqual(memoryConfigSummary(config).load, config.load);
 
-    const invalid = validateMemoryConfigData({
-      load: {
-        pinnedPaths: ['/etc/hosts', '../escape.md', 'docs/*.md'],
-        pinnedBodies: [42, '.env', 'secrets/keys.md'],
-        documentationSummary: { exclude: 'docs/plan' },
-      },
-    }, root);
-    const codes = new Set(invalid.map((error) => error.code));
-    assert.deepEqual([...codes], ['LOAD_CONFIG_INVALID_DOCUMENTATION_SUMMARY_EXCLUDE']);
-    assert.deepEqual(validateMemoryConfigData({ load: { pinnedPaths: 'anything', pinnedBodies: { legacy: true } } }, root), []);
+    for (const key of ['pinnedPaths', 'pinnedBodies']) {
+      for (const value of [[], null, undefined, 'anything']) {
+        const errors = validateMemoryConfigData({ load: { [key]: value } }, root);
+        assert.equal(errors.length, 1);
+        assert.equal(errors[0].code, 'LOAD_CONFIG_RETIRED_FIELD');
+        assert(errors[0].message.includes(`Fix: remove load.${key} from dotdotgod.config.json.`));
+      }
+    }
     assert(validateMemoryConfigData({ load: [] }, root).some((error) => error.code === 'LOAD_CONFIG_INVALID'));
     assert(validateMemoryConfigData({ load: { documentationSummary: [] } }, root).some((error) => error.code === 'LOAD_CONFIG_INVALID_DOCUMENTATION_SUMMARY'));
-
-    writeFixtureJson(root, 'dotdotgod.config.json', { load: { pinnedPaths: ['../escape.md'], pinnedBodies: '.env' } });
-    const fallback = readMemoryConfig(root);
-    assert.deepEqual(fallback.errors, []);
-    assert.deepEqual(fallback.load, defaultLoad);
+    assert(validateMemoryConfigData({ load: { documentationSummary: { exclude: 'docs/plan' } } }, root).some((error) => error.code === 'LOAD_CONFIG_INVALID_DOCUMENTATION_SUMMARY_EXCLUDE'));
   });
 
   it('normalizes optional indexing booleans without changing templates or summaries', () => {
@@ -808,15 +788,14 @@ describe('CLI docs helpers', () => {
     }
   });
 
-  it('discards deprecated Plan Mode writable paths without treating them as permissions', () => {
+  it('rejects retired Plan Mode writable paths and reports fallback policy', () => {
     const root = fixture();
     writeFixtureJson(root, 'dotdotgod.config.json', { planMode: { writablePaths: ['docs/proposals/**'] } });
     const config = readMemoryConfig(root);
+    assert.equal(config.errors[0]?.code, 'PLAN_MODE_CONFIG_INVALID');
+    assert.match(config.errors[0].message, /planMode.writablePaths/);
     assert.deepEqual(config.planMode, { commands: [], markdown: { allow: [], deny: [] } });
     assert.deepEqual(memoryConfigSummary(config).planMode, config.planMode);
-    assert(validateMemoryConfigData({ planMode: { writablePaths: [] } }, root).length === 0);
-    assert(validateMemoryConfigData({ planMode: { writablePaths: ['src/**'] } }, root).length === 0);
-    assert(validateMemoryConfigData({ planMode: { writablePaths: '../docs/**' } }, root).length === 0);
   });
 });
 
@@ -830,23 +809,25 @@ function writePlanStage(root, slug, stage, content, extraFiles = {}) {
 }
 
 describe('impact ranking unit coverage', () => {
-  it('uses fixed impact policy and treats the complete impact ranking namespace as non-blocking', () => {
-    const defaults = readMemoryConfig(fixture()).impactRanking;
-    assert.equal(defaults.connectionCap, 80);
-    assert.equal(defaults.memoryCap, 20);
-    assert.equal(defaults.ppr.reference, 0.4);
-
-    const compatibilityData = { impactRanking: {
-      preset: 'docs-first', weights: { ppr: 20 }, relationWeights: { related_doc: 9 }, ppr: { enabled: false },
-      traceabilityBoosts: { unknown: 'ignored' }, verificationBoosts: null, semanticBoosts: 42, proximityBoosts: [], unknown: true,
-      semantic: { enabled: 'yes', threshold: 2, topKPerFile: 21, includeArchiveBodies: 'yes', signals: ['embedding'], unknown: true },
-    } };
-    assert.deepEqual(validateMemoryConfigData(compatibilityData, fixture()), []);
-    const root = fixture();
-    writeFixtureJson(root, 'dotdotgod.config.json', compatibilityData);
-    const resolved = readMemoryConfig(root).impactRanking;
-    assert.equal(resolved.connectionCap, 80);
-    assert.deepEqual(resolved.semantic, defaults.semantic);
+  it('validates both impact ranking object levels even without memory areas', () => {
+    const invalid = [
+      ...[null, [], 'legacy', undefined].map(value => [value, 'impactRanking']),
+      ...[null, [], false, undefined].map(semantic => [{ semantic }, 'impactRanking.semantic']),
+      ...['preset', 'weights', 'ppr', 'relationWeights', 'unknown'].map(key => [{ [key]: {} }, `impactRanking.${key}`]),
+      ...['signals', 'includeArchiveBodies', 'unknown'].map(key => [{ semantic: { [key]: true } }, `impactRanking.semantic.${key}`]),
+      ...['yes', 0, null].map(enabled => [{ semantic: { enabled } }, 'impactRanking.semantic.enabled']),
+      ...[-0.1, 1.1, '0.4', Infinity, NaN].map(threshold => [{ semantic: { threshold } }, 'impactRanking.semantic.threshold']),
+      ...[-1, 21, 1.5, '3'].map(topKPerFile => [{ semantic: { topKPerFile } }, 'impactRanking.semantic.topKPerFile']),
+    ];
+    for (const [impactRanking, field] of invalid) {
+      const errors = validateMemoryConfigData({ impactRanking });
+      assert.equal(errors.length, 1, field);
+      assert.equal(errors[0].code, 'IMPACT_RANKING_CONFIG_INVALID');
+      assert(errors[0].message.includes(`Field "${field}"`));
+    }
+    for (const impactRanking of [{}, { semantic: {} }, { semantic: { threshold: 0, topKPerFile: 20 } }, { semantic: { threshold: 1, topKPerFile: 0 } }]) {
+      assert.deepEqual(validateMemoryConfigData({ impactRanking }), []);
+    }
   });
 
   it('keeps lexical semantic edges out of the indexed graph', () => {
@@ -855,7 +836,6 @@ describe('impact ranking unit coverage', () => {
     const graph = buildIndex(root).graph;
     assert.equal(graph.edges.some((edge) => edge.confidence === 'INFERRED_LEXICAL_SEMANTIC'), false);
     assert.equal(graph.edges.some((edge) => ['semantic_similarity', 'mentions_package'].includes(edge.relation)), false);
-    assert.deepEqual(validateMemoryConfigData({ impactRanking: { semantic: { signals: ['path'], includeArchiveBodies: true } } }, root), []);
   });
 
   it('scores fixed weighted PPR and memory with explanation-only direct evidence', () => {
@@ -1224,7 +1204,7 @@ describe('local documentation vector query', () => {
       buildIndex: async () => ({ chunks: [{ id: 'bad', path: 'docs/spec/SEARCH.md', heading: 'x'.repeat(500) }], vectors: Float32Array.from([Number.NaN, ...Array(383).fill(0)]), manifest: {} }),
     });
     assert.equal(invalid.status, 'unavailable', 'invalid cached vectors degrade graph impact');
-    await assert.rejects(() => queryDocumentation(root, 'invalid', { embed: async () => [Array(384).fill(Number.NaN)] }), /finite normalized/, 'query keeps fatal invalid-vector semantics');
+    await assert.rejects(() => queryProject(root, 'invalid', { search: 'vector', scope: 'docs', embed: async (texts) => texts.map(() => Array(384).fill(Number.NaN)) }), /finite normalized/, 'query keeps fatal invalid-vector semantics');
   });
 
   it('chunks Markdown by heading and searches shared docs with an incremental fake embedder', async () => {
@@ -1243,7 +1223,8 @@ describe('local documentation vector query', () => {
         return vector;
       });
     };
-    const first = await queryDocumentation(root, '한국어', { limit: 3, embed: fakeEmbed });
+    const options = { scope: 'shared', search: 'vector', limit: 3, embed: fakeEmbed };
+    const first = await queryProject(root, '한국어', options);
     const searchResult = first.results.find((result) => result.path === 'docs/spec/SEARCH.md');
     assert.equal(searchResult?.heading, 'Search > Korean');
     assert(first.results.length <= 3);
@@ -1251,9 +1232,10 @@ describe('local documentation vector query', () => {
     assert(first.results.some((result) => result.path === 'docs/spec/LOAD.md'));
     assert.equal(first.results.some((result) => result.path.startsWith('docs/plan/') || result.path.startsWith('docs/archive/') || result.path === 'docs/secrets.md'), false);
     const firstEmbedded = embeddedTexts;
-    await queryDocumentation(root, '한국어', { limit: 3, embed: fakeEmbed });
+    const second = await queryProject(root, '한국어', options);
     assert.equal(embeddedTexts, firstEmbedded + 1, 'the second query should reuse every cached passage vector');
-    assert.equal(readVectorCache(root)?.manifest.model, 'Xenova/multilingual-e5-small');
+    assert.equal(second.index.model, 'Xenova/multilingual-e5-small');
+    assert.equal(existsSync(join(root, '.dotdotgod/vectors/manifest.json')), false);
   });
 });
 

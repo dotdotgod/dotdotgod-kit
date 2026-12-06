@@ -20,7 +20,6 @@ const OPERATION_ERRORS = {
   PATH_OUTSIDE_ROOT: 'This path is outside the permitted adapter files.',
   UNMANAGED_CONFLICT: 'An unmanaged adapter target already exists.',
   MODIFIED_CONFLICT: 'Managed adapter files were changed locally.',
-  LEGACY_COEXIST_CONFLICT: 'Remove the legacy adapter before continuing.',
   SKILL_CONFLICT: 'An unmanaged skill directory already exists.',
   CONFIG_PARSE_ERROR: 'An adapter configuration or ownership marker is invalid.',
   CONFIG_KEY_CONFLICT: 'The shared configuration contains a conflicting key.',

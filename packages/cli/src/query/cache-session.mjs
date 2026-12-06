@@ -1,112 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { constants, lstatSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { isValidNormalizedVectorValues, readVectorCache, profileFingerprint, vectorCachePaths } from './store.mjs';
+import { isValidNormalizedVectorValues, profileFingerprint } from './store.mjs';
 import { decodeVector, inspectIndexPath, openReadOnly, openWriter } from '../storage/index-store.mjs';
 import { textFingerprint } from './chunks.mjs';
 import { HNSW_THRESHOLD, HnswIndex, appendGraphDelta, checkpointGraph, discardUncommittedDelta, exactSearch,
   graphPath, loadGraph, readGraphGeneration, shouldCheckpointWal, vectorTier, warmGraph } from './hnsw-index.mjs';
-
-export function readPreparedVectorSnapshot(root, identity, chunks, corpora) {
-  const cache = join(root, '.dotdotgod');
-  const directory = join(cache, 'vectors');
-  const lock = join(directory, 'build.lock');
-  const snapshot = join(directory, 'snapshots.json');
-  const unavailable = (reason) => ({ ready: false, reason });
-  const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
-  const lockReason = (entry) => entry?.isSymbolicLink() ? 'unusable' : 'build-in-progress';
-
-  let contents;
-  try {
-    if ([cache, directory].some((path) => {
-      const entry = stat(path);
-      return entry && !entry.isDirectory();
-    })) return unavailable('unusable');
-    const before = stat(lock);
-    if (before) return unavailable(lockReason(before));
-    const entry = stat(snapshot);
-    if (entry && !entry.isFile()) return unavailable('unusable');
-    try {
-      contents = readFileSync(snapshot, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK });
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    const after = stat(lock);
-    if (after) return unavailable(lockReason(after));
-    if (contents === undefined) return unavailable('missing');
-  } catch {
-    return unavailable('unusable');
-  }
-
-  try {
-    const state = JSON.parse(contents);
-    if (state.schema !== 1) return unavailable('schema-mismatch');
-    if (state.profile !== profileFingerprint(identity)) return unavailable('profile-mismatch');
-    const { dimensions } = state;
-    if (dimensions !== null && (!Number.isInteger(dimensions) || dimensions < 1)) return unavailable('corrupt');
-    const committed = new Map();
-    for (const corpus of corpora) {
-      if (!Array.isArray(state[corpus])) return unavailable('corrupt');
-      for (const row of state[corpus]) {
-        if (typeof row?.chunk?.fingerprint !== 'string' || !Array.isArray(row.vector)
-          || row.vector.length !== dimensions || !isValidNormalizedVectorValues(row.vector, dimensions)) return unavailable('corrupt');
-        committed.set(row.chunk.fingerprint, row.vector);
-      }
-    }
-    const current = typeof chunks === 'function' ? chunks() : chunks;
-    const matched = current.filter((chunk) => committed.has(chunk.fingerprint));
-    if (!matched.length) return unavailable('empty');
-    const vectors = new Float32Array(matched.length * dimensions);
-    matched.forEach((chunk, i) => vectors.set(committed.get(chunk.fingerprint), i * dimensions));
-    return { ready: true, chunks: matched, vectors, manifest: { dimensions } };
-  } catch {
-    return unavailable('corrupt');
-  }
-}
-
-export function readLegacyVectorState(root, ownedToken) {
-  const paths = vectorCachePaths(root);
-  const lock = join(paths.directory, 'build.lock');
-  const snapshot = join(paths.directory, 'snapshots.json');
-  const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
-  const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const blocked = () => {
-    const entry = stat(lock);
-    return entry && (!ownedToken || !entry.isFile() || JSON.parse(readFileSync(lock, { encoding: 'utf8', flag })).token !== ownedToken);
-  };
-  try {
-    const directory = stat(paths.directory);
-    if (directory && !directory.isDirectory()) return { reason: 'unusable' };
-    if (blocked()) return { reason: 'build-in-progress' };
-    const file = stat(snapshot);
-    let state; let reason = 'missing';
-    if (file) {
-      if (!file.isFile()) return { reason: 'unusable' };
-      state = JSON.parse(readFileSync(snapshot, { encoding: 'utf8', flag }));
-      if (state.schema !== 1) return { reason: 'schema-mismatch' };
-      if (!/^[a-f0-9]{64}$/.test(state.profile) || (state.dimensions !== null && (!Number.isInteger(state.dimensions) || state.dimensions < 1))) return { reason: 'corrupt' };
-      for (const rows of [state.docs, state.code, state.pending]) {
-        if (!Array.isArray(rows) || rows.some((row) => typeof row?.chunk?.fingerprint !== 'string' || !Array.isArray(row.vector)
-          || row.vector.length !== state.dimensions || !isValidNormalizedVectorValues(row.vector, state.dimensions))) return { reason: 'corrupt' };
-      }
-      reason = 'legacy-migrated';
-    } else {
-      if ([paths.manifest, paths.chunks, paths.embeddings].some((path) => { const file = stat(path); return file && !file.isFile(); })) return { reason: 'unusable' };
-      const diagnostics = {};
-      const legacy = readVectorCache(root, null, diagnostics);
-      reason = diagnostics.reason;
-      if (legacy && /^[a-f0-9]{64}$/.test(legacy.manifest.profileFingerprint) && legacy.chunks.every((chunk) => typeof chunk?.fingerprint === 'string')) {
-        const { dimensions, profileFingerprint: profile } = legacy.manifest;
-        state = { dimensions, profile, docs: [], code: [], pending: [] };
-        legacy.chunks.forEach((chunk, i) => state[chunk.kind === 'symbol' ? 'code' : 'docs']
-          .push({ chunk, vector: legacy.vectors.subarray(i * dimensions, (i + 1) * dimensions) }));
-        reason = 'legacy-migrated';
-      } else if (legacy) reason = 'corrupt';
-    }
-    return blocked() ? { reason: 'build-in-progress' } : { state, reason };
-  } catch { return { reason: 'corrupt' }; }
-}
 
 // openReadOnly() pins a read transaction; both passes must use that handle.
 export function readImpactDocsVectors(store, profileFp, liveHash, cachedCorpus) {
@@ -335,27 +235,19 @@ export async function vectorCacheSession(root, identity, action) {
   const open = () => {
     if (!writer) {
       reader?.close(); reader = null;
-      writer = openWriter(root, token);
+      writer = openWriter(root);
       total = writer.sql('SELECT count(*) AS count FROM vectors WHERE profile_fp=?').get(profile).count;
     }
     return writer;
   };
   try {
     reader = openReadOnly(root);
-    const migration = reader?.meta('vector_migration');
-    const legacy = migration ? null : readLegacyVectorState(root, token);
-    const legacyRows = new Map();
-    if (legacy?.state?.profile === profile) {
-      const { docs, code, pending, dimensions } = legacy.state;
-      for (const [rows, committed] of [[pending, false], [docs, true], [code, true]]) {
-        for (const { chunk, vector } of rows) legacyRows.set(chunk.fingerprint, { dimensions, vector, committed });
-      }
-    }
     const profileExists = reader?.sql('SELECT 1 FROM vectors WHERE profile_fp=? LIMIT 1').get(profile);
+    const hasVectors = profileExists || reader?.sql('SELECT 1 FROM vectors LIMIT 1').get();
     const session = {
       lookup(fingerprint) {
         const row = (writer ?? reader)?.vector(profile, fingerprint);
-        return row ? { ...row, vector: decodeVector(row) } : legacyRows.get(fingerprint);
+        return row ? { ...row, vector: decodeVector(row) } : undefined;
       },
       save(dimensions, rows) {
         const store = open();
@@ -391,7 +283,7 @@ export async function vectorCacheSession(root, identity, action) {
         });
       },
     };
-    return await action(session, { reason: profileExists ? 'valid' : legacy?.state && legacy.state.profile !== profile ? 'profile-mismatch' : legacy?.reason ?? migration,
+    return await action(session, { reason: profileExists ? 'valid' : hasVectors ? 'profile-mismatch' : 'missing',
       lockWaitMs: waited ? Date.now() - started : 0 });
   } finally {
     reader?.close();

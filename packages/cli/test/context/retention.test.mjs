@@ -6,7 +6,6 @@ import test from 'node:test';
 import { ContextStore } from '../../src/context/store.mjs';
 import { ImpactState } from '../../src/context/impact-state.mjs';
 import { RETENTION_MS } from '../../src/primitives.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { IngestionJobRunner } from '../../src/context/jobs.mjs';
 
 test('all scopes expire exactly 24 hours after storage without sliding on reads or restart', t => {
@@ -49,16 +48,13 @@ test('job expiry uses creation, does not revive on completion, and excludes expi
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('impact legacy migration grants one fixed day and new revisions renew only on edits', t => {
+test('impact pending TTL is fixed and independent for each edit', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 });
   const root = mkdtempSync(join(tmpdir(), 'retention-impact-'));
   const state = new ImpactState(root, 'host');
   try {
     writeFileSync(join(root, 'x.ts'), 'value');
     state.mark(['x.ts']);
-    const db = new DatabaseSync(state.path);
-    db.exec('ALTER TABLE pending DROP COLUMN created_at; ALTER TABLE pending DROP COLUMN expires_at;');
-    db.close();
     assert.equal(state.status().count, 1);
     t.mock.timers.tick(RETENTION_MS - 1);
     assert.equal(new ImpactState(root, 'host').status().count, 1);
@@ -68,22 +64,6 @@ test('impact legacy migration grants one fixed day and new revisions renew only 
     t.mock.timers.tick(RETENTION_MS);
     assert.equal(state.status().count, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('version-three migration expires legacy content/jobs from original creation, not upgrade', t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 });
-  const root = mkdtempSync(join(tmpdir(), 'retention-migration-'));
-  let store = new ContextStore(root);
-  try {
-    store.index({ text: 'old' });
-    store.createJob({ kind: 'index', input: { path: 'x' } });
-    store.db.exec('DROP INDEX ingestion_jobs_expiry; DROP INDEX sources_expiry; ALTER TABLE ingestion_jobs DROP COLUMN expires_at; DELETE FROM schema_migrations WHERE version = 4; UPDATE sources SET expires_at = NULL;');
-    store.close();
-    t.mock.timers.tick(RETENTION_MS);
-    store = new ContextStore(root);
-    assert.equal(store.stats().sources, 0);
-    assert.deepEqual(store.listPendingJobs(), []);
-  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('active job deadline aborts the renderer and late output cannot recreate expired data', async () => {

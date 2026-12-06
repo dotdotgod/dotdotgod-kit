@@ -450,29 +450,26 @@ test('AG-04: advisory, manual and invalid config add no trajectory step or load 
   assert.deepEqual(stderr(), ['dotdotgod decision: config_invalid\n']);
 });
 
-test('AG-04: always injects once, even without lastUserInput; opt-out does not consume state', async (t) => {
+test('AG-04: retired always adds no trajectory step or load state', async (t) => {
   const { workspace, pre } = loadFixture(t);
   const ws = workspace('always', { mode: 'always' });
   const state = new ImpactState(ws, SESSION);
-  assert.deepEqual(await pre([ws], { lastUserInput: 'hello /dd:no-load' }), {});
-  assert.equal(existsSync(state.path), false);
-  assert.match(decisionMessage(await pre([ws], { lastUserInput: undefined })), /Recommended project_load.*baseline/);
-  assert.equal(state.getLoadState().notified, true);
+  const stderr = captureStderr(t);
   assert.deepEqual(await pre([ws]), {});
+  assert.equal(existsSync(state.path), false);
+  assert.deepEqual(stderr(), ['dotdotgod decision: config_invalid\n']);
 });
 
-test('AG-04: unsupported host claims once and only fallback always injects', async (t) => {
+test('AG-04: unsupported host claims once without injecting for either fallback', async (t) => {
   const { workspace, pre } = loadFixture(t);
   const stderr = captureStderr(t);
-  for (const [index, fallback] of ['advisory', 'manual', 'always'].entries()) {
+  for (const [index, fallback] of ['advisory', 'manual'].entries()) {
     const ws = workspace(fallback, { mode: 'model', provider: 'host', fallback });
     const state = new ImpactState(ws, SESSION);
     assert.deepEqual(await pre([ws], { lastUserInput: undefined }), {});
     assert.equal(existsSync(state.path), false);
 
-    const output = await pre([ws]);
-    if (fallback === 'always') assert.match(decisionMessage(output), /Recommended project_load.*baseline/);
-    else assert.deepEqual(output, {});
+    assert.deepEqual(await pre([ws]), {});
     const claim = state.getLoadState();
     assert.equal(claim.notified, true);
     assert.equal(claim.loaded, false);
@@ -573,8 +570,9 @@ test('AG-05: short injected budget times out and keeps advisory fallback silent'
 
 test('AG-06: only successful allowlisted project_load calls mark the selected initialized workspace', async (t) => {
   const { base, workspace, pre } = loadFixture(t);
-  const ws = workspace('repo', { mode: 'always' });
-  const other = workspace('other', { mode: 'always' });
+  const ws = workspace('repo', { mode: 'model', provider: 'host' });
+  const other = workspace('other', { mode: 'model', provider: 'host' });
+  const stderr = captureStderr(t);
   const uninitialized = join(base, 'empty');
   mkdirSync(uninitialized);
   const workspaces = [ws, other, uninitialized];
@@ -602,6 +600,7 @@ test('AG-06: only successful allowlisted project_load calls mark the selected in
   const alias = { name: 'mcp__dotdotgod-context__project_load' };
   assert.deepEqual(await post(alias, { workspacePaths: [other], conversationId: 'another-session' }), {});
   assert.equal(new ImpactState(other, 'another-session').getLoadState().loaded, true);
+  assert.deepEqual(stderr(), []);
 });
 
 test('AG-06 (F1): uninitialized workspaces stay silent with a global model profile', async (t) => {
@@ -614,7 +613,7 @@ test('AG-06 (F1): uninitialized workspaces stay silent with a global model profi
   process.env.HOME = home;
   t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
   writeFileSync(join(home, '.dotdotgod/config.json'), JSON.stringify({
-    decision: { mode: 'model', provider: 'host', fallback: 'always' },
+    decision: { mode: 'model', provider: 'host', fallback: 'advisory' },
   }));
   const stderr = captureStderr(t);
   assert.deepEqual(await pre([ws], { cwd: ws }), {});
@@ -622,6 +621,7 @@ test('AG-06 (F1): uninitialized workspaces stay silent with a global model profi
   assert.equal(existsSync(join(ws, '.dotdotgod')), false);
 
   mkdirSync(join(ws, '.dotdotgod'));
-  assert.match(decisionMessage(await pre([ws], { cwd: ws })), /Recommended project_load.*baseline/);
+  assert.deepEqual(await pre([ws], { cwd: ws }), {});
+  assert.equal(new ImpactState(ws, SESSION).getLoadState().notified, true);
   assert.deepEqual(stderr(), ['dotdotgod decision: provider_unsupported_on_host\n']);
 });

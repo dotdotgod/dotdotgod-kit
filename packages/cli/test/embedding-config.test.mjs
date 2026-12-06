@@ -4,10 +4,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { queryDocumentation, queryProject, buildVectorIndex } from '../src/commands/query.mjs';
+import { queryProject, buildVectorIndex } from '../src/commands/query.mjs';
 import { embeddingProfileIdentity, resolveEmbeddingProfile, sanitizeEmbeddingProfile, validateEmbeddingProfile } from '../src/query/embedding-config.mjs';
 import { createEmbedder, resolveEmbedder } from '../src/query/embedder.mjs';
-import { readVectorCache, profileFingerprint, VECTOR_SCHEMA_VERSION, writeVectorCache } from '../src/query/store.mjs';
 
 function fixture() { const root = mkdtempSync(join(tmpdir(), 'dotdotgod-embedding-')); mkdirSync(join(root, 'docs'), { recursive: true }); writeFileSync(join(root, 'docs/README.md'), '# Docs\n\nSemantic retrieval text.\n'); return root; }
 function unitVector(index, dimensions = 3) { return Array.from({ length: dimensions }, (_, position) => position === index ? 1 : 0); }
@@ -81,7 +80,7 @@ describe('embedding configuration and providers', () => {
     } finally { remote.instance.close(); }
   });
 
-  it('invalidates legacy and changed formats but reuses equivalent effective identities', async () => {
+  it('invalidates changed formats but reuses equivalent effective identities', async () => {
     const root = fixture(); let calls = 0;
     const profile = { provider: 'local', model: 'm' };
     const embed = async (texts) => { calls += texts.length; return texts.map(() => unitVector(0)); };
@@ -90,13 +89,6 @@ describe('embedding configuration and providers', () => {
     assert.deepEqual(embeddingProfileIdentity(profile), embeddingProfileIdentity(equivalent));
     assert.equal((await buildVectorIndex(root, { profile: equivalent, embed })).manifest.embedded, 0);
     assert.equal(calls, initial.chunks.length);
-    writeVectorCache(root, initial.chunks, initial.vectors, initial.manifest);
-    const manifestPath = join(root, '.dotdotgod/vectors/manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath));
-    manifest.profileFingerprint = profileFingerprint({ provider: 'local', model: 'm' });
-    writeFileSync(manifestPath, JSON.stringify(manifest));
-    rmSync(join(root, '.dotdotgod/index.sqlite'));
-    assert.equal((await buildVectorIndex(root, { profile, embed })).manifest.embedded, initial.chunks.length);
     const changed = { ...profile, inputFormat: { queryPrefix: 'Q: ', documentPrefix: 'passage: ' } };
     assert.equal((await buildVectorIndex(root, { profile: changed, embed })).manifest.embedded, initial.chunks.length);
     const changedDocument = { ...profile, inputFormat: { queryPrefix: 'Q: ', documentPrefix: 'D: ' } };
@@ -108,7 +100,7 @@ describe('embedding configuration and providers', () => {
     writeFileSync(join(root, 'src/widget.mjs'), '/** Widget lookup. */\nexport function widgetLookup() {}\n');
     const profile = { provider: 'local', model: 'm', inputFormat: { queryPrefix: 'Q|', documentPrefix: 'D|' } };
     const inputs = []; const embed = async (texts) => { inputs.push(...texts); return texts.map(() => unitVector(0)); };
-    await queryDocumentation(root, 'docs', { profile, embed });
+    await queryProject(root, 'docs', { scope: 'docs', search: 'vector', profile, embed });
     assert(inputs.some((text) => text.startsWith('D|Path: docs/'))); assert(inputs.includes('Q|docs'));
     inputs.length = 0;
     await queryProject(root, 'widgetLookup', { profile, embed, search: 'vector' });
@@ -121,21 +113,24 @@ describe('embedding configuration and providers', () => {
     await queryProject(root, 'widgetLookup', { search: 'keyword', profile, embed: async () => { throw new Error('must not embed'); } });
   });
 
-  it('uses an OpenAI-compatible endpoint and rebuilds schema-1 caches', async () => {
+  it('uses an OpenAI-compatible endpoint and ignores legacy metadata', async () => {
     const requests = [];
     const remote = await server(async (request, response) => { let body = ''; for await (const chunk of request) body += chunk; const parsed = JSON.parse(body); requests.push({ authorization: request.headers.authorization, parsed }); response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ data: parsed.input.map((_, index) => ({ index, embedding: unitVector(index % 2) })) })); });
     try {
       const root = fixture();
       const profile = { provider: 'openai-compatible', model: 'remote-model', baseUrl: remote.url, apiKey: 'secret' };
-      const payload = await queryDocumentation(root, 'retrieval', { profile, source: 'project', limit: 1 });
+      const payload = await queryProject(root, 'retrieval', { scope: 'docs', search: 'vector', profile, source: 'project', limit: 1 });
       assert.equal(payload.provider, 'openai-compatible'); assert.equal(payload.dimensions, 3); assert.equal(requests[0].authorization, 'Bearer secret');
       assert(requests[0].parsed.input.every((text) => text.startsWith('passage: ')));
       assert.deepEqual(requests.at(-1).parsed.input, ['query: retrieval']);
-      assert.equal(readVectorCache(root, embeddingProfileIdentity(profile)).manifest.schemaVersion, VECTOR_SCHEMA_VERSION);
-      const manifestPath = join(root, '.dotdotgod/vectors/manifest.json'); const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); manifest.schemaVersion = 1; writeFileSync(manifestPath, JSON.stringify(manifest));
+      const manifestPath = join(root, '.dotdotgod/vectors/manifest.json');
+      const bytes = '{"schemaVersion":1,"dimensions":3}';
+      writeFileSync(manifestPath, bytes);
       rmSync(join(root, '.dotdotgod/index.sqlite'));
-      let calls = 0; await buildVectorIndex(root, { profile, embed: async (texts) => { calls += 1; return texts.map(() => unitVector(0)); } }); assert(calls > 0);
-      assert(!readFileSync(manifestPath, 'utf8').includes('secret'));
+      let calls = 0;
+      await buildVectorIndex(root, { profile, embed: async (texts) => { calls += 1; return texts.map(() => unitVector(0)); } });
+      assert(calls > 0);
+      assert.equal(readFileSync(manifestPath, 'utf8'), bytes);
     } finally { remote.instance.close(); }
   });
 
@@ -174,7 +169,7 @@ describe('embedding configuration and providers', () => {
   it('supports native Ollama responses and sanitizes remote failures', async () => {
     const remote = await server(async (request, response) => { if (request.url === '/api/embed') { let body = ''; for await (const chunk of request) body += chunk; const parsed = JSON.parse(body); response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ embeddings: parsed.input.map(() => unitVector(0)) })); } else if (request.url === '/bad/embeddings') { response.statusCode = 401; response.end('secret response body'); } else { response.setHeader('content-type', 'application/json'); response.end('{bad json'); } });
     try {
-      const root = fixture(); const payload = await queryDocumentation(root, 'docs', { profile: { provider: 'ollama', model: 'nomic', baseUrl: remote.url } }); assert.equal(payload.provider, 'ollama');
+      const root = fixture(); const payload = await queryProject(root, 'docs', { scope: 'docs', search: 'vector', profile: { provider: 'ollama', model: 'nomic', baseUrl: remote.url } }); assert.equal(payload.provider, 'ollama');
       process.env.TEST_EMBEDDING_KEY = 'environment-secret';
       const unauthorized = await createEmbedder({ provider: 'openai-compatible', model: 'm', baseUrl: `${remote.url}/bad`, apiKeyEnv: 'TEST_EMBEDDING_KEY' });
       await assert.rejects(() => unauthorized(['text']), /authentication failure/);

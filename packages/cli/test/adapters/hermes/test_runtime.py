@@ -140,7 +140,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(response["structuredContent"]["ok"], response)
 
     def test_empty_fail_open_decision_preserves_state_and_advisory(self):
-        self.decision_config(self.a, mode="always")
+        self.decision_config(self.a, mode="advisory")
         session = self.runtime.session("cli")
         session.root = self.a
         self.runtime.impact_store(session).mark(["src/api.ts"])
@@ -394,10 +394,10 @@ class RuntimeTest(unittest.TestCase):
         result = self.runtime.before_llm("cli", "resume", platform="cli")
         self.assertIn(advisory, result["context"])
 
-    def test_load_always_and_root_changes_reset_state(self):
+    def test_unsupported_host_fallback_and_root_changes_reset_state(self):
         for root in (self.a, self.b):
-            self.decision_config(root, mode="always")
-        advice = "Recommended project_load with no focus to load the baseline documentation map."
+            self.decision_config(root, mode="model", provider="host", fallback="advisory")
+        advice = "Use project_load when repository context would help; skip it for self-contained work."
         self.assertIn(advice, self.runtime.before_llm("cli", "inspect", platform="cli")["context"])
         session = self.runtime.sessions["cli"]
         self.assertTrue(session.assessed and session.notified)
@@ -521,19 +521,6 @@ class RuntimeTest(unittest.TestCase):
         store = ImpactStore(self.a, "fixture")
         self.assertEqual(store.status()["count"], 0)
         self.assertFalse(store.path.parent.exists())
-        store.path.parent.mkdir(parents=True)
-        with closing(sqlite3.connect(store.path)) as db:
-            db.execute("CREATE TABLE unrelated (x)")
-        initial = store.path.read_bytes()
-        self.assertEqual(store.status()["count"], 0)
-        self.assertEqual(store.path.read_bytes(), initial)
-        self.assertEqual(list(store.path.parent.iterdir()), [store.path])
-        with closing(sqlite3.connect(store.path, isolation_level=None)) as db:
-            db.execute("CREATE TABLE pending (session TEXT, path TEXT, revision TEXT, fingerprint TEXT, PRIMARY KEY (session, path))")
-            db.execute("INSERT INTO pending VALUES (?, 'src/api.ts', 'legacy', NULL)", (store.session_id,))
-        initial = store.path.read_bytes()
-        self.assertEqual(store.status()["pending"], [{"path": "src/api.ts"}])
-        self.assertEqual(store.path.read_bytes(), initial)
         store.mark(["src/api.ts"])
         initial = store.path.read_bytes()
         with closing(store._open()) as db:
@@ -549,21 +536,49 @@ class RuntimeTest(unittest.TestCase):
             self.assertTrue(Path(f"{store.path}-wal").exists())
             self.assertEqual(store.status()["count"], 0)
 
+    def test_orphan_impact_sidecars_are_preserved_without_creating_database(self):
+        store = ImpactStore(self.a, "fixture")
+        store.path.parent.mkdir(parents=True)
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                sidecar = store.path.with_name(store.path.name + suffix)
+                sidecar.write_bytes(b"preserve")
+                self.assertEqual(store.status()["count"], 0)
+                with self.assertRaisesRegex(sqlite3.OperationalError, "Orphan SQLite sidecars"):
+                    store.mark(["src/api.ts"])
+                self.assertEqual(sidecar.read_bytes(), b"preserve")
+                self.assertEqual(list(store.path.parent.iterdir()), [sidecar])
+                sidecar.unlink()
+
+    def test_incompatible_impact_store_is_rejected_without_writes(self):
+        store = ImpactStore(self.a, "fixture")
+        for change in (None, "DROP TABLE load_state", "DROP TABLE plan_notices",
+                       "ALTER TABLE pending DROP COLUMN expires_at", "skip_count without default"):
+            with self.subTest(change=change):
+                store.path.unlink(missing_ok=True)
+                if change:
+                    store.mark(["src/api.ts"])
+                    with closing(sqlite3.connect(store.path, isolation_level=None)) as db:
+                        db.execute("PRAGMA journal_mode=DELETE")
+                        if change == "skip_count without default":
+                            sql, = db.execute("SELECT sql FROM sqlite_schema WHERE name='load_state'").fetchone()
+                            db.execute("DROP TABLE load_state")
+                            db.execute(sql.replace("skip_count INTEGER NOT NULL DEFAULT 0", "skip_count INTEGER NOT NULL"))
+                        else:
+                            db.execute(change)
+                else:
+                    store.path.parent.mkdir(parents=True, exist_ok=True)
+                    store.path.touch()
+                before = store.path.read_bytes()
+                with self.assertRaisesRegex(sqlite3.OperationalError, "expected complete v3"):
+                    store.status()
+                with self.assertRaisesRegex(sqlite3.OperationalError, "expected complete v3"):
+                    store.mark(["src/api.ts"])
+                self.assertEqual(store.path.read_bytes(), before)
+                self.assertEqual(list(store.path.parent.iterdir()), [store.path])
+
     def test_sqlite_v3_node_python_node_interop(self):
         store = ImpactStore(self.a, "v3-interop")
-        # Seed a v2 WAL database (pending + plan_notices, before load_state).
-        store.path.parent.mkdir(parents=True)
-        with closing(sqlite3.connect(store.path, isolation_level=None)) as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute(hermes_impact.CREATE_PENDING)
-            db.execute(hermes_impact.CREATE_PLAN_NOTICES)
-            now = int(time.time() * 1000)
-            db.execute("INSERT INTO pending VALUES (?, 'src/legacy.ts', 'v2', NULL, ?, ?, 0)",
-                       (store.session_id, now, now + 86_400_000))
-        v2_bytes = store.path.read_bytes()
-        self.assertEqual(store.status()["pending"], [{"path": "src/legacy.ts"}])
-        self.assertEqual(store.path.read_bytes(), v2_bytes)
-        self.assertEqual(list(store.path.parent.iterdir()), [store.path])
         module = (CLI / "src/context/impact-state.mjs").as_uri()
         prefix = """
 import { DatabaseSync } from 'node:sqlite';
@@ -592,7 +607,7 @@ for (const table of ['pending', 'plan_notices', 'load_state']) {
 console.log(JSON.stringify(db.prepare("SELECT sql FROM sqlite_master WHERE name='load_state'").get().sql));
 db.close();
 """)
-        self.assertEqual(store.status()["pending"], [{"path": "src/api.ts"}, {"path": "src/legacy.ts"}])
+        self.assertEqual(store.status()["pending"], [{"path": "src/api.ts"}])
         self.assertEqual(ImpactStore(self.a, "expired").status()["count"], 0)
         store.mark(["src/python.ts"])
         result = node("""
@@ -604,7 +619,7 @@ console.log(JSON.stringify({ expired, plan, pending: state.status().pending, loa
 db.close();
 """)
         self.assertEqual(result["expired"], [0, 0, 0])
-        self.assertEqual(result["pending"], [{"path": "src/api.ts"}, {"path": "src/legacy.ts"}, {"path": "src/python.ts"}])
+        self.assertEqual(result["pending"], [{"path": "src/api.ts"}, {"path": "src/python.ts"}])
         self.assertEqual(result["plan"], {"fingerprint": "active"})
         with closing(sqlite3.connect(store.path)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
@@ -614,6 +629,12 @@ db.close();
         python_store.mark(["src/api.ts"])
         with closing(sqlite3.connect(python_store.path)) as db:
             self.assertEqual(db.execute("SELECT sql FROM sqlite_master WHERE name='load_state'").fetchone(), (schema,))
+        result = subprocess.run(["node", "--input-type=module", "-e", prefix + """
+state.markLoaded();
+console.log(JSON.stringify({ pending: state.status().pending, load: state.getLoadState() }));
+""", module, str(self.b), python_store.session_id], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["pending"], [{"path": "src/api.ts"}])
+        self.assertTrue(json.loads(result.stdout)["load"]["loaded"])
 
     def test_hm01_advisory_impact_non_blocking_and_post_tool_call(self):
         self.assertFalse(hasattr(hermes_policy, "GATE"))

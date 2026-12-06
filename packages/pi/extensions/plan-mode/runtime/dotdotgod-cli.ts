@@ -1,6 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
 import { buildDotdotgodCliCandidates } from "../../shared/dotdotgod-cli.ts";
 import { formatCompactImpactSummary, normalizeImpactPath, shouldTrackImpactPath } from "../impact.ts";
 
@@ -46,15 +44,6 @@ export function formatPlanCliContextSummary(impacts: Array<{ path: string; resul
 		lines.push(impact.result.ok ? formatCompactImpactSummary(impact.path, impact.result.data) : `- Impact: skipped or unavailable for ${impact.path}.`);
 	}
 	return lines.join("\n");
-}
-
-export function fingerprintPath(cwd: string, path: string): string | undefined {
-	try {
-		const stat = statSync(resolve(cwd, path));
-		return `${stat.size}:${Math.round(stat.mtimeMs)}`;
-	} catch {
-		return undefined;
-	}
 }
 
 export function collectGitChangedPaths(cwd: string): string[] {

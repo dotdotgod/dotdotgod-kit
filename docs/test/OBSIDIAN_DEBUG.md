@@ -98,17 +98,16 @@ retain their normal fill instead of native purple highlighting. Native hover
 rings and neighbor dimming remain. Real-app checks covered semantic hover color
 and hiding every traceability endpoint when all relation types are disabled.
 
-The native right controls contain a collapsible `닷닷갓 추적관계` section:
+The native right controls contain a collapsible **dotdotgod Traceability** section:
 
-- `문서만 표시`: enabled shows only `.md` nodes and relations between them;
+- **Documents only**: enabled shows only `.md` nodes and relations between them;
   disabled includes all available graph file types, not every repository file.
-- `색상 범례 표시`: show or hide the top relationship legend.
-- `가중치로 선 두께 표시`: use configured weights; otherwise preserve native width.
-- `추적관계 새로고침`: reload the exported JSON, not rebuild the project index.
+- **Show color legend**: show or hide the top relationship legend.
+- **Weight-based line width**: use configured weights; otherwise preserve native width.
+- **Reload traceability**: reload the exported JSON, not rebuild the project index.
 
 The documents-only toggle defaults to disabled; the other toggles default to
-enabled. Values persist in plugin `data.json`. Legacy `showFiles` values migrate
-to the inverse `documentsOnly` value. Applying a setting
+enabled. Values persist in plugin `data.json`. Legacy `showFiles` is ignored; an absent `documentsOnly` defaults to false. Applying a setting
 rebinds all open global graphs. Installation preserves existing option values.
 Live checks confirmed non-Markdown removal, legend hiding, and one controls
 section after reload; defaults were restored after verification.

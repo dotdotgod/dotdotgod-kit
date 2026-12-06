@@ -225,7 +225,7 @@ for (const threshold of ['bytes', 'generations']) {
       }
       return graph;
     });
-    worker.maybeCheckpointStaleHnsw(worker.token, worker.config());
+    worker.maybeCheckpointStaleHnsw(worker.token);
     assert.equal(raced, true);
     assert.ok(existsSync(wal), 'the generation recheck prevents stale publication');
     assert.equal(worker.graph, undefined);

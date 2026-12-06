@@ -1,5 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { extname } from 'node:path';
 import { chunkContent, chunkText, excerpt } from './chunks.mjs';
@@ -24,64 +25,118 @@ export function contextDbPath(root) {
 const SCHEMA_VERSION = 4;
 const MAX_PENDING_JOBS = 100;
 
-function inspectSchema(db) {
-  const objects = new Map(db.prepare("SELECT name, type, sql FROM sqlite_master WHERE name IN ('sources', 'chunks')").all().map((row) => [row.name, row]));
-  const sourceRows = db.prepare('PRAGMA table_info(sources)').all();
-  const chunkRows = db.prepare('PRAGMA table_info(chunks)').all();
-  const requiredSources = ['id', 'scope', 'session_id', 'label', 'kind', 'metadata', 'created_at', 'expires_at'];
-  const requiredChunks = ['source_id', 'scope', 'session_id', 'ordinal', 'body'];
-  const missingSources = requiredSources.filter((name) => !sourceRows.some((row) => row.name === name));
-  const missingChunks = requiredChunks.filter((name) => !chunkRows.some((row) => row.name === name));
-  const sourceShape = sourceRows.length === requiredSources.length && sourceRows.every((row, index) => row.name === requiredSources[index])
-    && sourceRows[0].pk === 1
-    && sourceRows.every((row) => ['scope', 'label', 'kind', 'metadata', 'created_at'].includes(row.name) ? row.notnull === 1 : true);
-  const chunkShape = chunkRows.length === requiredChunks.length && chunkRows.every((row, index) => row.name === requiredChunks[index]);
-  const chunkSql = String(objects.get('chunks')?.sql ?? '').toLowerCase();
-  const compatible = objects.get('sources')?.type === 'table'
-    && objects.get('chunks')?.type === 'table'
-    && chunkSql.includes('using fts5')
-    && chunkSql.includes("tokenize='porter unicode61'")
-    && sourceShape
-    && chunkShape
-    && missingSources.length === 0
-    && missingChunks.length === 0;
-  let version = 0;
-  if (compatible) {
-    const ledger = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
-    if (ledger) version = Number(db.prepare('SELECT coalesce(max(version), 0) AS version FROM schema_migrations').get().version);
-    else version = 1;
-  }
-  return { compatible: compatible && version <= SCHEMA_VERSION, schemaProfile: compatible ? version : null, missing: [...missingSources, ...missingChunks] };
+const TABLE_COLUMNS = {
+  sources: 'id scope session_id label kind metadata created_at expires_at',
+  chunks: 'source_id scope session_id ordinal body',
+  ingestion_jobs: 'id state kind input result error created_at updated_at session_id expires_at',
+  schema_migrations: 'version applied_at',
+};
+const REQUIRED_NOT_NULL = {
+  sources: ['scope', 'label', 'kind', 'metadata', 'created_at'],
+  ingestion_jobs: ['state', 'kind', 'input', 'created_at', 'updated_at'],
+  schema_migrations: ['applied_at'],
+};
+const REQUIRED_INDEXES = {
+  ingestion_jobs_state_created: ['ingestion_jobs', 'state created_at'],
+  ingestion_jobs_expiry: ['ingestion_jobs', 'expires_at'],
+  sources_expiry: ['sources', 'expires_at'],
+};
+
+export function inspectContextSchema(path) {
+  // Read active WAL state, but don't create sidecars for a checkpointed store.
+  const active = existsSync(`${path}-wal`) || existsSync(`${path}-journal`);
+  const uri = active ? path : `${pathToFileURL(path).href}?immutable=1`;
+  const db = new DatabaseSync(uri, { readOnly: true });
+  try { return inspectSchema(db); } finally { db.close(); }
 }
 
-function migrate(db, fromVersion) {
-  if (fromVersion > SCHEMA_VERSION) throw new Error(`Incompatible context database schema version ${fromVersion}; runtime supports ${SCHEMA_VERSION}.`);
+function inspectSchema(db) {
+  const objects = new Map(db.prepare('SELECT name, type, tbl_name, sql FROM sqlite_schema').all().map(row => [row.name, row]));
+  const missing = [...Object.keys(TABLE_COLUMNS), ...['data', 'idx', 'content', 'docsize', 'config'].map(name => `chunks_${name}`)]
+    .filter(name => objects.get(name)?.type !== 'table');
+  const invalid = [];
+  for (const [name, columns] of Object.entries(TABLE_COLUMNS)) {
+    if (missing.includes(name)) continue;
+    const rows = db.prepare(`PRAGMA table_info(${name})`).all();
+    if (rows.map(row => row.name).join(' ') !== columns
+      || (name !== 'chunks' && rows.some((row, i) => row.pk !== (i === 0 ? 1 : 0)))
+      || rows.some(row => REQUIRED_NOT_NULL[name]?.includes(row.name) && row.notnull !== 1)) invalid.push(name);
+  }
+  const chunkSql = objects.get('chunks')?.sql?.toLowerCase() ?? '';
+  if (!missing.includes('chunks') && (!chunkSql.includes('using fts5') || !chunkSql.includes("tokenize='porter unicode61'"))) invalid.push('chunks');
+  for (const [name, [table, columns]] of Object.entries(REQUIRED_INDEXES)) {
+    if (!objects.has(name)) missing.push(name);
+    else if (objects.get(name).type !== 'index' || objects.get(name).tbl_name !== table
+      || db.prepare(`PRAGMA index_info(${name})`).all().map(row => row.name).join(' ') !== columns) invalid.push(name);
+  }
+  const versions = missing.includes('schema_migrations') || invalid.includes('schema_migrations') ? []
+    : db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version);
+  const schemaProfile = versions.at(-1) ?? null;
+  const ledger = versions.join(',');
+  return { compatible: missing.length === 0 && invalid.length === 0 && (ledger === String(SCHEMA_VERSION) || ledger === '1,2,3,4'), schemaProfile, missing, invalid };
+}
+
+function requireCurrentSchema(result) {
+  if (!result.compatible) throw new Error(`Incompatible context database schema; only complete v${SCHEMA_VERSION} stores can be opened or healed. Run doctor for details.`);
+}
+
+function rejectOrphanSidecars(path) {
+  if (['-wal', '-shm', '-journal'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false })) && !existsSync(path)) {
+    throw new Error(`Orphan SQLite sidecars at ${path}; preserve/quarantine before creating a context store.`);
+  }
+}
+
+function publishFresh(path) {
+  const parent = dirname(path);
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, '.context-'));
+  const temporary = join(dir, 'context.sqlite');
+  try {
+    const db = new DatabaseSync(temporary);
+    try { initialize(db); } finally { db.close(); }
+    // Publish only the complete schema without overwriting a racing creator.
+    rejectOrphanSidecars(path);
+    try { linkSync(temporary, path); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function initialize(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);');
-    if (fromVersion < 2) {
-      db.exec(`CREATE TABLE IF NOT EXISTS ingestion_jobs (
-        id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('queued','running','completed','failed','cancelled')),
-        kind TEXT NOT NULL, input TEXT NOT NULL, result TEXT, error TEXT,
-        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-      ); CREATE INDEX IF NOT EXISTS ingestion_jobs_state_created ON ingestion_jobs(state, created_at);`);
-      db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)').run(Date.now());
-      db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)').run(Date.now());
-    }
-    if (fromVersion < 3) {
-      const columns = db.prepare('PRAGMA table_info(ingestion_jobs)').all();
-      if (!columns.some((row) => row.name === 'session_id')) db.exec('ALTER TABLE ingestion_jobs ADD COLUMN session_id TEXT;');
-      db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, ?)').run(Date.now());
-    }
-    if (fromVersion < 4) {
-      db.prepare('UPDATE sources SET expires_at = created_at + ?').run(RETENTION_MS);
-      db.exec('ALTER TABLE ingestion_jobs ADD COLUMN expires_at INTEGER;');
-      db.prepare('UPDATE ingestion_jobs SET expires_at = created_at + ?').run(RETENTION_MS);
-      db.exec('CREATE INDEX ingestion_jobs_expiry ON ingestion_jobs(expires_at); CREATE INDEX sources_expiry ON sources(expires_at);');
-      db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, ?)').run(Date.now());
-    }
+    db.exec(`
+    CREATE TABLE sources (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      session_id TEXT,
+      label TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      metadata TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER
+    );
+    CREATE VIRTUAL TABLE chunks USING fts5(
+      source_id UNINDEXED,
+      scope UNINDEXED,
+      session_id UNINDEXED,
+      ordinal UNINDEXED,
+      body,
+      tokenize='porter unicode61'
+    );
+    CREATE TABLE ingestion_jobs (
+      id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('queued','running','completed','failed','cancelled')),
+      kind TEXT NOT NULL, input TEXT NOT NULL, result TEXT, error TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, session_id TEXT, expires_at INTEGER
+    );
+    CREATE INDEX ingestion_jobs_state_created ON ingestion_jobs(state, created_at);
+    CREATE INDEX ingestion_jobs_expiry ON ingestion_jobs(expires_at);
+    CREATE INDEX sources_expiry ON sources(expires_at);
+    CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+    `);
+    db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(SCHEMA_VERSION, Date.now());
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
+  db.exec('PRAGMA journal_mode=WAL');
 }
 
 function trigrams(value) {
@@ -119,22 +174,18 @@ function typoScore(query, value) {
 export function healContextDatabase(root = process.cwd()) {
   const path = contextDbPath(root);
   if (!existsSync(path)) throw new Error('No context database exists to heal.');
+  requireCurrentSchema(inspectContextSchema(path));
   const stamp = Date.now();
   const backupPath = `${path}.backup-${stamp}`;
   const rebuiltPath = `${path}.healed-${stamp}`;
-  let inspection;
   let replaced = false;
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(`${pathToFileURL(path).href}?mode=rw`);
   try {
-    db.exec('PRAGMA busy_timeout=1000; PRAGMA wal_checkpoint(FULL);');
-    inspection = inspectSchema(db);
-    if (!inspection.compatible || ![1, 2, 3, 4].includes(inspection.schemaProfile)) {
-      throw new Error('Schema is not a recognized recoverable context database; no rebuild performed.');
-    }
+    db.exec('PRAGMA busy_timeout=1000');
+    requireCurrentSchema(inspectSchema(db));
+    if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy) throw new Error('Context database is busy; no rebuild performed.');
     copyFileSync(path, backupPath, 0);
-    migrate(db, inspection.schemaProfile);
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    db.exec(`VACUUM INTO '${rebuiltPath.replaceAll("'", "''")}';`);
+    db.prepare('VACUUM INTO ?').run(rebuiltPath);
   } catch (error) {
     rmSync(rebuiltPath, { force: true });
     throw error;
@@ -147,51 +198,23 @@ export function healContextDatabase(root = process.cwd()) {
   } finally {
     if (!replaced) rmSync(rebuiltPath, { force: true });
   }
-  return { ok: true, backupPath, fromVersion: inspection.schemaProfile, toVersion: SCHEMA_VERSION, rebuilt: true };
+  return { ok: true, backupPath, fromVersion: SCHEMA_VERSION, toVersion: SCHEMA_VERSION, rebuilt: true };
 }
 
 export class ContextStore {
   constructor(root = process.cwd()) {
     this.root = safeRoot(root);
     this.path = contextDbPath(this.root);
-    const existing = existsSync(this.path);
-    let schemaVersion = 1;
-    if (existing) {
-      if (statSync(this.path).size === 0) throw new Error('Incompatible context database schema; empty database cannot be repaired automatically.');
-      const inspection = new DatabaseSync(this.path, { readOnly: true });
-      try {
-        const result = inspectSchema(inspection);
-        if (!result.compatible) throw new Error(`Incompatible context database schema; run doctor before explicit healing${result.missing.length ? ` (missing: ${result.missing.join(', ')})` : ''}.`);
-        schemaVersion = result.schemaProfile;
-      } finally {
-        inspection.close();
-      }
+    if (!existsSync(this.path)) {
+      rejectOrphanSidecars(this.path);
+      publishFresh(this.path);
     }
-    mkdirSync(dirname(this.path), { recursive: true });
-    this.db = new DatabaseSync(this.path);
+    requireCurrentSchema(inspectContextSchema(this.path));
+    this.db = new DatabaseSync(`${pathToFileURL(this.path).href}?mode=rw`);
     try {
-      this.db.exec('PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL;');
-      if (!existing) this.db.exec(`
-        CREATE TABLE sources (
-          id TEXT PRIMARY KEY,
-          scope TEXT NOT NULL,
-          session_id TEXT,
-          label TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          metadata TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          expires_at INTEGER
-        );
-        CREATE VIRTUAL TABLE chunks USING fts5(
-          source_id UNINDEXED,
-          scope UNINDEXED,
-          session_id UNINDEXED,
-          ordinal UNINDEXED,
-          body,
-          tokenize='porter unicode61'
-        );
-      `);
-      migrate(this.db, schemaVersion);
+      this.db.exec('PRAGMA busy_timeout=1000');
+      requireCurrentSchema(inspectSchema(this.db));
+      this.db.exec('PRAGMA journal_mode=WAL');
       this.expire();
       this.db.prepare("UPDATE ingestion_jobs SET state = 'queued', updated_at = ? WHERE state = 'running'").run(Date.now());
     } catch (error) {

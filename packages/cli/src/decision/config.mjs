@@ -5,7 +5,7 @@ import { readProjectConfig } from '../memory/config.mjs';
 
 const MAX_CONFIG_BYTES = 256 * 1024;
 const DEFAULT_PROFILE = Object.freeze({ mode: 'manual', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 });
-const FALLBACK_MODES = ['advisory', 'manual', 'always'];
+const FALLBACK_MODES = ['manual', 'advisory'];
 const MODES = [...FALLBACK_MODES, 'model'];
 const PROVIDERS = ['ollama', 'openai-compatible', 'host', 'system-one', 'host-classifier'];
 const CONNECTION_FIELDS = ['baseUrl', 'apiKey', 'apiKeyEnv'];
@@ -67,9 +67,9 @@ export function validateDecisionProfile(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('decision must be an object.');
   if (Object.keys(data).some((key) => !FIELDS.has(key))) throw new Error('decision contains an unsupported field.');
   const profile = { ...DEFAULT_PROFILE, ...data };
-  if (!MODES.includes(profile.mode)) throw new Error('decision.mode must be advisory, manual, always, or model.');
+  if (!MODES.includes(profile.mode)) throw new Error(`decision.mode must be one of: ${MODES.join(', ')}.`);
   if (!['advice', 'prefetch'].includes(profile.delivery)) throw new Error('decision.delivery must be advice or prefetch.');
-  if (!FALLBACK_MODES.includes(profile.fallback)) throw new Error('decision.fallback must be advisory, manual, or always.');
+  if (!FALLBACK_MODES.includes(profile.fallback)) throw new Error(`decision.fallback must be one of: ${FALLBACK_MODES.join(', ')}.`);
   if (!Number.isInteger(profile.timeoutMs) || profile.timeoutMs < 200 || profile.timeoutMs > 15000) throw new Error('decision.timeoutMs must be an integer from 200 to 15000.');
   if ((profile.mode === 'model' || profile.provider !== undefined) && !PROVIDERS.includes(profile.provider)) throw new Error(`decision.provider must be one of: ${PROVIDERS.join(', ')}.`);
   const needsModel = profile.provider === 'system-one' || profile.provider === 'host-classifier'

@@ -1,5 +1,4 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { readWorkflow } from '../workflows.mjs';
 
 const assets = new URL('../../../assets/adapters/hermes/', import.meta.url);
@@ -32,15 +31,4 @@ export function renderHermesFiles(binding) {
   }
   copyInitializer(files, initializer, 'skills/project-initializer');
   return files;
-}
-
-export function detectHermesLegacy({ installDir, installFs }) {
-  try {
-    if (!installFs.inspect(installDir).stat?.isDirectory()) return false;
-  } catch (error) {
-    // The legacy development install linked the plugin directory itself.
-    if (error.code === 'SYMLINK_REJECTED' && error.details.target === installDir) return true;
-    throw error;
-  }
-  return installFs.inspect(join(installDir, 'mcp/bridge.mjs')).stat?.isFile() ?? false;
 }

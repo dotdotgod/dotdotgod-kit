@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DEFAULT_DOCUMENTATION_ROOT, defaultMemoryConfig, readMemoryConfig } from './config.mjs';
+import { DEFAULT_DOCUMENTATION_ROOT, readMemoryConfig } from './config.mjs';
 import { discoverManagedMarkdown, resolveDocumentationDirectory } from './corpus.mjs';
 
 export { isSharedMemoryPath } from './corpus.mjs';
@@ -64,12 +64,6 @@ export function formatDocumentationTree(paths, documentationRoot = 'docs', maxDe
 
 export function checkedDocumentationRoot(root, documentationRoot) {
   return resolveDocumentationDirectory(root, documentationRoot)?.realRoot ?? null;
-}
-
-// Compatibility for the pre-corpus retrieval callers, which only inspect regular files.
-export function* discoverDocumentation(root, documentationRoot, exclude, options) {
-  const config = defaultMemoryConfig({ documentationRoot });
-  for (const { canonicalId } of discoverManagedMarkdown(root, config, { ...options, exclude, includeAliases: false })) yield canonicalId;
 }
 
 export function buildDocumentationMap(projectRoot = '.', { depth = 5, config, includeLocal = true } = {}) {

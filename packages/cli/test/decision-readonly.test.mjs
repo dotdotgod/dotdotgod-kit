@@ -9,6 +9,7 @@ import { evaluateLoadDecision, formatDecisionInjection } from '../src/context/de
 import { buildDecisionDocsMap } from '../src/memory/documentation-map.mjs';
 import { hasHelpToken } from '../src/cli/usage.mjs';
 import { queryProject } from '../src/commands/query.mjs';
+import { writeIndex } from '../src/index/cache.mjs';
 import { CACHE_VERSION } from '../src/primitives.mjs';
 import { expandReferences } from '../src/reference/resolve.mjs';
 import { buildOutlines } from '../src/symbols/store.mjs';
@@ -203,8 +204,9 @@ test('shared expansion filters explicit and fuzzy candidates before ranking and 
     load: { documentationSummary: { exclude: [] } },
   });
   const paths = ['docs/PUBLIC_DOC.md', 'docs/private/PUBLIC_DOC.md', 'docs/private/PRIVATE_DOC.md', 'docs/plan/PRIVATE_PLAN.md', 'docs/archive/PRIVATE_ARCHIVE.md', 'docs/credentials.md'];
-  const nodes = paths.map((path) => ({ id: `file:${path}`, type: 'file', path }));
-  write('.dotdotgod/manifest.json', JSON.stringify({ version: 15, graph: { nodes, edges: [] } }));
+  for (const path of paths) write(path, '# Candidate');
+  const { files } = writeIndex(root);
+  for (const path of paths) assert.ok(files.some(file => file.path === path), `Missing graph candidate: ${path}`);
   const before = snapshot(root);
   const options = { readOnly: true, scope: 'shared', includeArchive: true, fuzzy: true, maxResults: 1 };
   const prompt = '[[PUBLIC_DOC]] [[PRIVATE_PLAN]] [[docs/credentials.md]] PRIVATE_DOC PRIVATE_ARCHIVE';

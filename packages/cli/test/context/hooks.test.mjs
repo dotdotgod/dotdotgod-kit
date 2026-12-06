@@ -323,7 +323,6 @@ test('HK-05: failed project_impact retains pending, succeeded clears, third-part
 });
 
 const loadAdvisory = 'Use project_load when repository context would help; skip it for self-contained work.';
-const fullAdvice = 'Recommended project_load with no focus to load the baseline documentation map.';
 
 function contextOutput(hookEventName, additionalContext) {
   return { hookSpecificOutput: { hookEventName, additionalContext } };
@@ -333,17 +332,18 @@ test('HK-06: SessionStart gives mode-specific guidance without opening impact.sq
   const root = initProject('dotdotgod-hk06-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [mode, context] of [
-    ['advisory', loadAdvisory], ['manual', ''],
-    ['always', `[DOTDOTGOD PROJECT MEMORY — ADVICE] ${fullAdvice}`], ['model', ''],
+    ['advisory', loadAdvisory], ['manual', ''], ['model', ''], ['always', loadAdvisory],
   ]) {
     writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ decision: { mode, provider: 'host' } }));
+    const warning = mode === 'always' ? 'dotdotgod decision: config_invalid\n' : '';
     for (const session_id of ['s1', undefined, 'default']) {
       const input = { cwd: root, session_id };
       const expected = context ? contextOutput('SessionStart', context) : {};
-      assert.deepEqual(hook('sessionstart', input), expected);
+      assert.deepEqual(hook('sessionstart', input, {}, warning), expected);
       assert.equal(existsSync(impactDbPath(root)), false);
     }
   }
+  writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ decision: { mode: 'model', provider: 'host' } }));
   mkdirSync(dirname(impactDbPath(root)), { recursive: true });
   writeFileSync(impactDbPath(root), 'not a SQLite database');
   assert.deepEqual(hook('sessionstart', { cwd: root, session_id: 's1' }), {});
@@ -404,18 +404,24 @@ test('HK-07: UserPromptSubmit triages skip then advice or read-only prefetch wit
   assert.deepEqual(requests, ['hello', 'Check auth', 'hello', 'Check auth']);
 });
 
-test('HK-08: UserPromptSubmit mode always gives full advice once and respects explicit load controls', (t) => {
+test('HK-08: UserPromptSubmit rejects retired always and respects explicit load controls', (t) => {
   const root = initProject('dotdotgod-hk08-', { decision: { mode: 'always' } });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const input = { cwd: root, session_id: 's1', prompt: 'Work on this project' };
   assert.deepEqual(hook('userpromptsubmit', { ...input, prompt: '/dd:no-load' }), {});
   assert.equal(existsSync(impactDbPath(root)), false);
-  assert.deepEqual(hook('userpromptsubmit', input), contextOutput('UserPromptSubmit', `[DOTDOTGOD PROJECT MEMORY — ADVICE]\n${fullAdvice}`));
-  assert.deepEqual(hook('userpromptsubmit', input), {});
+  assert.deepEqual(hook('userpromptsubmit', input, {}, 'dotdotgod decision: config_invalid\n'), contextOutput('UserPromptSubmit', loadAdvisory));
+  assert.equal(existsSync(impactDbPath(root)), false);
   for (const mode of ['advisory', 'manual']) {
     writeFileSync(join(root, 'dotdotgod.config.json'), JSON.stringify({ decision: { mode } }));
-    assert.deepEqual(hook('userpromptsubmit', { ...input, session_id: mode, prompt: '/dd:load auth' }), {});
-    assert.equal(new ImpactState(root, mode).getLoadState().loaded, true);
+    const state = new ImpactState(root, mode);
+    assert.deepEqual(hook('userpromptsubmit', { ...input, session_id: mode, prompt: '/load auth' }), {});
+    assert.equal(state.getLoadState().loaded, false);
+    for (const [index, command] of ['/dd:load', '/dd-load'].entries()) {
+      const session_id = `${mode}-${index}`;
+      assert.deepEqual(hook('userpromptsubmit', { ...input, session_id, prompt: `${command} auth` }), {});
+      assert.equal(new ImpactState(root, session_id).getLoadState().loaded, true);
+    }
   }
 });
 

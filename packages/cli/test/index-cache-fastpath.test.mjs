@@ -251,17 +251,14 @@ test('root .gitignore preserves parsed imports and symbol declarations in the st
     source === 'file:caller.mjs' && target === symbol.id && relation === 'declares_symbol'), 'missing symbol declaration edge');
 });
 
-test('legacy and committed WAL outline identities invalidate, but unrelated lease writes do not', (t) => {
+test('only committed WAL outlines invalidate, not legacy JSON or unrelated lease writes', (t) => {
   const root = fixture(t);
   const initial = readFreshIndex(root).index;
   assert.equal(initial.outlineStateHash, 'none');
   const policy = outlinePolicy(root);
   const legacy = join(root, '.dotdotgod/outlines.json');
   fs.writeFileSync(legacy, JSON.stringify({ schema: 1, extractor: EXTRACTOR_ID, policy, files: [] }));
-  const migrated = readFreshIndex(root);
-  assert.equal(migrated.metadata.refreshReason, 'outline-changed');
-  fs.writeFileSync(legacy, JSON.stringify({ schema: 1, extractor: EXTRACTOR_ID, policy: 'changed', files: [] }));
-  assert.notEqual(readFreshIndex(root).index.outlineStateHash, migrated.index.outlineStateHash);
+  assert.equal(readFreshIndex(root).metadata.cacheRefreshed, false);
   const writer = openWriter(root);
   t.after(() => writer.close());
   writer.setMeta('outline_policy', policy);

@@ -27,7 +27,7 @@ function asset(response, file) {
   }
 }
 
-export async function startImpactGraphServer({ root, changed, host = '127.0.0.1', port = 0 }) {
+export async function startImpactGraphServer({ root, host = '127.0.0.1', port = 0 }) {
   root = resolve(root);
   if (!['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('Graph UI is local-only; use a loopback host.');
   const build = async () => {

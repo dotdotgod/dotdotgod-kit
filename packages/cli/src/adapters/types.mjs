@@ -1,7 +1,7 @@
 export const ADAPTER_SCHEMA_VERSION = 1;
 export const ADAPTER_HOSTS = Object.freeze(['claude-code', 'codex', 'antigravity', 'opencode', 'hermes', 'pi']);
 export const ADAPTER_STATUSES = Object.freeze([
-  'installed', 'not-installed', 'broken-runtime', 'version-drift', 'partial', 'modified', 'legacy-coexist',
+  'installed', 'not-installed', 'broken-runtime', 'version-drift', 'partial', 'modified',
 ]);
 
 export const UNSAFE_PATH_CHARS = /[\x00-\x1f\x7f-\x9f]/u;

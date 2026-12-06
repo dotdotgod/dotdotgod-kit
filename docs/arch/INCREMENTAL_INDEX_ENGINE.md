@@ -15,13 +15,14 @@ The [structural graph](validation/CACHE_AND_INDEX.md) uses a separate WAL databa
   refresh publishes only its selected corpus membership. Isolated local aborts
   discard staged vectors. Neither path rewrites a monolithic vector snapshot.
 - `hnsw_nodes` maps stable vector IDs to graph nodes and tombstones. `meta`
-  records corpus counts, extraction policy, migration state and graph generations.
+  records corpus counts, extraction policy and graph generations.
   `dirty_queue` holds unique paths pending background reconciliation.
 
-The first writer imports compatible legacy outlines, version-1 vector snapshots
-(including pending rows), or the version-2 manifest/chunks/BLOB trio without an
-embedding call. Readers do not migrate. An unowned legacy build lock defers the
-vector migration; new SQLite readers never consult it for committed data.
+SQLite alone is authoritative. Readers and writers ignore legacy JSON outlines,
+v1 vector snapshots and the v2 manifest/chunks/BLOB trio without changing them.
+Version 1 alone does not identify a compatible index: the pre-flex `files` layout
+lacks `doc_*` columns and is rejected before journal or schema changes. See the
+[upgrade checklist](../spec/BREAKING_UPGRADE.md#recover-an-incompatible-store).
 
 Foreground writers set a 5-second SQLite busy timeout; background and hook
 writers try without waiting. Readers use an existing
@@ -134,5 +135,4 @@ against the verified structural file set, or safely hashes eligible unindexed
 docs. Stale docs do not enter the overlay while the worker catches up. Corpus
 metadata and vectors come from the same read-only snapshot, closed before any
 query inference. Impact never builds or repairs the retrieval store and does not
-broaden Tier 2. A compatible legacy snapshot can supply live-matched vectors
-when SQLite is absent, but cannot supply reusable impact corpus/report state.
+broaden Tier 2. Without a usable committed SQLite corpus, impact remains structural.

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { ImpactState, impactReminder, withImpactReview } from '../../src/context/impact-state.mjs';
 import { validateSessionId } from '../../src/primitives.mjs';
@@ -15,24 +15,16 @@ function loadFixture(t, session = 'load') {
   return new ImpactState(root, session);
 }
 
+import { ContextStore } from '../../src/context/store.mjs';
+
 const unloaded = { assessed: false, loaded: false, notified: false, skipCount: 0, lastPromptHash: null };
 
-test('v2 read does not enable WAL or add v3 DDL; first writer migrates additively', (t) => {
+test('fresh v3 schema is complete and checkpointed reads do not create sidecars', (t) => {
   const state = loadFixture(t);
   assert.deepEqual(state.getLoadState(), unloaded);
-  assert.equal(existsSync(state.path), false);
-  mkdirSync(join(state.root, '.dotdotgod/context'), { recursive: true });
-  const legacy = new DatabaseSync(state.path);
-  legacy.exec(`CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path));
-    CREATE TABLE plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
-  const now = Date.now();
-  legacy.prepare('INSERT INTO pending VALUES (?, ?, ?, ?, ?, ?, ?)').run('load', 'a.ts', 'rev', 'fp', now, now + 60000, 0);
-  legacy.close();
-  const before = readFileSync(state.path);
-  assert.deepEqual(state.getLoadState(), unloaded);
-  assert.equal(state.status().count, 1);
-  assert.deepEqual(readFileSync(state.path), before);
-  assert.equal(existsSync(`${state.path}-wal`), false);
+  assert.equal(state.status().count, 0);
+  assert.equal(existsSync(dirname(state.path)), false);
+  state.mark(['a.ts']);
   assert.equal(state.claimAdvisedOnce(), true);
   assert.equal(state.claimAdvisedOnce(), false);
   assert.deepEqual(state.getLoadState(), { ...unloaded, assessed: true, notified: true });
@@ -51,6 +43,54 @@ test('v2 read does not enable WAL or add v3 DDL; first writer migrates additivel
     }
   } finally { db.close(); }
 });
+
+for (const suffix of ['-wal', '-shm', '-journal']) test(`orphan impact ${suffix} is preserved without creating a database`, t => {
+  const state = loadFixture(t);
+  mkdirSync(dirname(state.path), { recursive: true });
+  writeFileSync(state.path + suffix, 'preserve');
+  assert.equal(state.status().count, 0);
+  assert.throws(() => state.mark(['a.ts']), /Orphan SQLite sidecars/);
+  assert.throws(() => state.claimAdvisedOnce(), /Orphan SQLite sidecars/);
+  assert.equal(readFileSync(state.path + suffix, 'utf8'), 'preserve');
+  assert.deepEqual(readdirSync(dirname(state.path)), ['impact.sqlite' + suffix]);
+});
+
+for (const [name, change] of [
+  ['pre-v3', 'DROP TABLE load_state'],
+  ['v3 without plan notices', 'DROP TABLE plan_notices'],
+  ['v3 without pending TTL', 'ALTER TABLE pending DROP COLUMN expires_at'],
+  ['v3 without a skip_count default', (db) => {
+    const { sql } = db.prepare("SELECT sql FROM sqlite_schema WHERE name='load_state'").get();
+    db.exec(`DROP TABLE load_state; ${sql.replace('skip_count INTEGER NOT NULL DEFAULT 0', 'skip_count INTEGER NOT NULL')}`);
+  }],
+  ['empty file', null],
+]) {
+  test(`${name}: impact reads and writes reject untouched with a current context store`, t => {
+    const state = loadFixture(t);
+    const content = new ContextStore(state.root);
+    content.index({ text: 'current content' });
+    content.close();
+    if (change) {
+      state.mark(['a.ts']);
+      const db = new DatabaseSync(state.path);
+      try {
+        db.exec('PRAGMA journal_mode=DELETE');
+        if (typeof change === 'function') change(db);
+        else db.exec(change);
+      } finally { db.close(); }
+    } else writeFileSync(state.path, '');
+    const before = readFileSync(state.path);
+    const files = readdirSync(dirname(state.path));
+    assert.throws(() => state.status(), /Incompatible impact database schema/);
+    assert.throws(() => state.getLoadState(), /Incompatible impact database schema/);
+    assert.throws(() => state.mark(['b.ts']), /Incompatible impact database schema/);
+    assert.throws(() => state.claimAdvisedOnce(), /Incompatible impact database schema/);
+    assert.deepEqual(readFileSync(state.path), before);
+    assert.deepEqual(readdirSync(dirname(state.path)), files);
+    const reopened = new ContextStore(state.root);
+    try { assert.equal(reopened.search({ query: 'current' }).length, 1); } finally { reopened.close(); }
+  });
+}
 
 test('lease expiry replaces token without recording a hash, stale CAS fails, and fifth distinct skip is terminal', (t) => {
   const state = loadFixture(t);
@@ -179,12 +219,12 @@ test('cancellation retains pending even if the reviewer returns success after ab
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('IS-01..IS-05: v2 schema, WAL, read-only path, becameNonEmpty, clearPaths, claimUnnotified concurrency, plan_notices', async () => {
+test('IS-01..IS-05: v3 schema, WAL, read-only path, becameNonEmpty, clearPaths, claimUnnotified concurrency, plan_notices', async () => {
   const { existsSync } = await import('node:fs');
   const { DatabaseSync } = await import('node:sqlite');
   const { spawn } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
-  const root = mkdtempSync(join(tmpdir(), 'impact-v2-'));
+  const root = mkdtempSync(join(tmpdir(), 'impact-v3-'));
   try {
     // Missing DB read-only status creates nothing
     const emptyState = new ImpactState(root, 'sess-a');
@@ -202,7 +242,7 @@ test('IS-01..IS-05: v2 schema, WAL, read-only path, becameNonEmpty, clearPaths, 
     assert.deepEqual(emptyState.mark(['a.ts']), { becameNonEmpty: true });
     assert.deepEqual(emptyState.mark(['b.ts']), { becameNonEmpty: false });
 
-    // v2 schema: WAL, pending.notified, plan_notices exact 5 columns, no pending(expires_at) index
+    // Current schema: WAL, pending.notified, plan_notices exact 5 columns, no pending(expires_at) index
     const db = new DatabaseSync(emptyState.path);
     try {
       assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');

@@ -23,8 +23,5 @@
     "documentationSummary": {
       "exclude": ["docs/plan", "docs/post", "docs/archive"]
     }
-  },
-  "planMode": {
-    "writablePaths": ["docs/plan/**", "docs/archive/**"]
   }
 }

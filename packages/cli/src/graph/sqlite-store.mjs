@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, openSync, renameSync, unlinkSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { acquireGraphLock, addEdge, addNode, readGraphManifest, readGraphShards } from './store.mjs';
+import { safeReadFlags } from '../index/files.mjs';
+import { acquireGraphLock, addEdge, addNode } from './store.mjs';
 import { comparePaths, externalTargetsChanged, updateGraphOwners } from './sqlite-owners.mjs';
 
 export const GRAPH_CACHE_VERSION = 16;
 export const GRAPH_SCHEMA_VERSION = 1;
 const APP_ID = 'dotdotgod-graph';
 export const graphDbPath = (root) => join(root, '.dotdotgod', 'graph.sqlite');
-const tables = ['structural_files', 'owner_digests', 'node_contributions', 'file_references', 'graph_edges'];
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE structural_files (
@@ -53,7 +53,7 @@ const corrupt = (path, cause) => dbError('CORRUPT', `Invalid structural graph. S
 const busy = (error) => [5, 6].includes(error.errcode & 255);
 const database = (path, options = {}) => new (process.getBuiltinModule('node:sqlite').DatabaseSync)(path, options);
 
-function inspectPath(root, allowJournal = false) {
+export function inspectGraphDbPath(root) {
   const path = graphDbPath(resolve(root));
   const parents = [];
   for (let dir = dirname(path); ; dir = dirname(dir)) {
@@ -70,13 +70,23 @@ function inspectPath(root, allowJournal = false) {
     return entry;
   };
   const main = file(path), wal = file(`${path}-wal`), shm = file(`${path}-shm`), journal = file(`${path}-journal`);
-  if ((journal && !allowJournal) || (wal && !shm) || (!main && (wal || shm))) {
+  if (journal || (wal && !shm) || (!main && (wal || shm))) {
     throw dbError('SIDECARS', `Incomplete WAL or rollback journal at ${path}; graph unavailable, no recovery attempted.`);
   }
   return { path, main, wal, shm, indexSizeBytes: Number(main?.size ?? 0n) + Number(wal?.size ?? 0n) };
 }
 
-export const inspectGraphDbPath = (root) => inspectPath(root);
+const incompatible = (path, reason) => dbError('INCOMPATIBLE',
+  `Unsupported structural graph (${reason}): ${path}. Stop readers and writers, preserve/quarantine the database and its sidecars, then run dotdotgod index.`);
+
+function assertWalHeader(path) {
+  // Immutable SQLite reads report DELETE mode even for a checkpointed WAL file.
+  const header = Buffer.alloc(2);
+  const fd = openSync(path, safeReadFlags);
+  try { readSync(fd, header, 0, header.length, 18); }
+  finally { closeSync(fd); }
+  if (header[0] !== 2 || header[1] !== 2) throw incompatible(path, 'not WAL');
+}
 
 function identity(db, path) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='meta' AND type='table'").get()) {
@@ -177,6 +187,7 @@ function dbRead(info, run) {
     db = database(wal ? path : `${pathToFileURL(path).href}?immutable=1`, { readOnly: true });
     db.exec('PRAGMA trusted_schema=OFF; BEGIN');
     const id = identity(db, path);
+    if (id.current) assertWalHeader(path);
     const after = inspectGraphDbPath(dirname(dirname(path)));
     if (!sameFile(main, after.main) || (!wal && after.wal) || (wal && (!sameFile(wal, after.wal) || !sameFile(shm, after.shm)))) {
       throw dbError('BUSY', `Structural graph changed while opening: ${path}`);
@@ -192,30 +203,13 @@ function dbRead(info, run) {
   finally { db?.close(); }
 }
 
-function readLegacy(root) {
-  // A v15 shard generation can be GC'd between the manifest and shard reads.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const manifest = readGraphManifest(root);
-    if (manifest?.version !== 15 || (manifest.schemaVersion ?? manifest.version) !== 15) return null;
-    try {
-      const graph = readGraphShards(root, manifest);
-      return graph ? { ...manifest, storageEngine: 'json-legacy', graph } : null;
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  return null;
-}
-
-// Discriminated read result. Legacy is consulted only while SQLite is absent.
+// Discriminated read result for the SQLite graph.
 // withGraph:false omits expansion, not baseline/count validation.
 export function readStructuralGraph(root, { withGraph = true } = {}) {
   const path = graphDbPath(root);
   try {
-    let info = inspectGraphDbPath(root);
-    if (!info.main) {
-      const index = readLegacy(root);
-      info = inspectGraphDbPath(root);
-      if (!info.main) return index ? { state: 'legacy', base: null, index } : { state: 'missing', base: null };
-    }
+    const info = inspectGraphDbPath(root);
+    if (!info.main) return { state: 'missing', base: null };
     return dbRead(info, (db, { meta, current, base }) => current
       ? { state: 'sqlite', base, index: { ...readCurrent(db, info.path, meta, withGraph), indexSizeBytes: info.indexSizeBytes }, targetsChanged: externalTargetsChanged(root, db) }
       : { state: 'schema-mismatch', base, cacheVersion: Number(meta.cache_version) || null, graphSchemaVersion: Number(meta.schema_version) || null });
@@ -259,7 +253,7 @@ function checked(input, options, staged) {
 function initial(root, path, options, makeInput) {
   if (!verifyBase(options.base, null)) return null;
   const input = makeInput(null);
-  if (!input) return null;
+  if (!input || inspectGraphDbPath(root).main) return null;
   const tmp = join(dirname(path), `graph.${process.pid}.${randomUUID()}.sqlite.tmp`);
   const parent = stat(dirname(path));
   closeSync(openSync(tmp, 'wx', 0o600));
@@ -290,37 +284,29 @@ function initial(root, path, options, makeInput) {
 
 function established(root, info, options, makeInput) {
   const { path, main } = info;
-  // Prove ownership without allowing SQLite to recover or modify unknown data.
-  dbRead(info, () => {});
-  let db = database(`${pathToFileURL(path).href}?mode=rw`);
+  // Reject incompatible files before opening a writable SQLite connection.
+  dbRead(info, (db, { current, meta }) => {
+    if (!current) throw incompatible(path, 'schema mismatch');
+    readCurrent(db, path, meta, false);
+  });
+  const db = database(`${pathToFileURL(path).href}?mode=rw`);
   try {
     db.exec(`PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=${options.nonblocking ? 0 : 5000}`);
     if (!sameFile(main, inspectGraphDbPath(root).main)) return null;
-    const wasWal = db.prepare('PRAGMA journal_mode').get().journal_mode === 'wal';
-    // Retain the old DELETE-mode cache's exclusive lock after a successful
-    // rebuild so the WAL header switch cannot race another writer.
-    if (!wasWal) db.exec('PRAGMA locking_mode=EXCLUSIVE');
+    if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') throw incompatible(path, 'not WAL');
     db.exec('BEGIN IMMEDIATE');
     const { meta, current, base } = identity(db, path);
+    if (!current) throw incompatible(path, 'schema mismatch');
     if (!verifyBase(options.base, base) || options.checkReady?.() === false) return null;
-    const previous = current ? readCurrent(db, path, meta, false) : null;
+    const previous = readCurrent(db, path, meta, false);
     const input = makeInput(previous);
     if (!input) return null;
-    if (!current) {
-      for (const table of tables) db.exec(`DROP TABLE IF EXISTS ${table}`);
-      db.exec(schema);
-    }
-    const staged = stage(root, db, previous, input, meta.instance || randomUUID());
-    if (!checked(input, options, staged) || !sameFile(main, inspectPath(root, !wasWal).main)) return null;
+    const staged = stage(root, db, previous, input, meta.instance);
+    if (!checked(input, options, staged) || !sameFile(main, inspectGraphDbPath(root).main)) return null;
     db.exec('COMMIT');
-    if (!wasWal) {
-      db.exec('PRAGMA journal_mode=WAL');
-      db.close();
-      db = null;
-    }
     const committed = inspectGraphDbPath(root);
     return { ...staged.publication, indexSizeBytes: committed.indexSizeBytes, walBytes: Number(committed.wal?.size ?? 0n) };
-  } finally { db?.close(); }
+  } finally { db.close(); }
 }
 
 // makeInput(previous) runs under the init lock or BEGIN IMMEDIATE, synchronously.

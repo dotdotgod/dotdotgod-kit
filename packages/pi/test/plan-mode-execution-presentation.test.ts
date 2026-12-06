@@ -65,7 +65,7 @@ it("F3: execution and review notices render safe, complete copy", () => {
 		blocked: /\[BLOCKED\].*waiting for user input/, no_progress: /no progress.*remaining items unchanged/,
 		budget_exhausted: /auto-continuation limit 10\/10 reached/, replan_signal: /Returned to Plan Mode \(\[REPLAN\]\)/,
 		replan_consecutive_failures: /Verification #2 failed 4 times consecutively/,
-		legacy_executing_recovery: /verification evidence is unavailable/, corrupted_evidence_recovery: /evidence could not be restored/,
+		corrupted_evidence_recovery: /evidence could not be restored/,
 		branch_switch_executing: /prior passes may not reflect current disk files/,
 	};
 	const pauseGuidance = "Reply to continue, or run /dd:plan <reason> to revise the plan.";

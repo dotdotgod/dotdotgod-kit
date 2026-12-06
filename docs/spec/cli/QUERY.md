@@ -39,7 +39,7 @@ reading a prepared index does not rebuild missing or incompatible artifacts.
 
 `--prepared-only` is the Load policy. It rejects invalid project configuration and symlinked documentation roots. If the configured docs root is missing, it returns empty results with a repository-selection hint, before traversal, cache reads or provider activity.
 
-It searches prepared SQLite lexical rows, excluding missing, changed, or out-of-policy paths. Cold documentation falls back to filesystem keywords; legacy outlines and compatible snapshots remain readable before migration. With an embedding profile, it reads only committed vectors matching current indexed passages. It never acquires or waits for a build lock, migrates legacy caches, or repairs graph files. If a compatible snapshot is unavailable, hybrid returns keywords and a warning without opening the embedder; explicit vector search fails. A ready snapshot needs one query-role embedding.
+It searches prepared SQLite lexical rows, excluding missing, changed, or out-of-policy paths. Cold documentation falls back to filesystem keywords. With an embedding profile, it reads only committed vectors matching current indexed passages. It never acquires or waits for a build lock, migrates legacy caches, or repairs graph files. If a compatible snapshot is unavailable, hybrid returns keywords and a warning without opening the embedder; explicit vector search fails. A ready snapshot needs one query-role embedding.
 
 `--no-write` remains strictly offline and keyword-only, even with `--search vector`; it is the policy for decision prefetch.
 
@@ -47,8 +47,8 @@ It searches prepared SQLite lexical rows, excluding missing, changed, or out-of-
 
 Document and code membership is committed separately from completed vector batches.
 A refresh replaces only the selected corpora, including clearing an empty corpus;
-shared refreshes preserve vectors outside shared scope. Compatible legacy snapshots
-and exports migrate without passage re-embedding. Successful batches of 16 vectors
+shared refreshes preserve vectors outside shared scope. V1 snapshots and v2 exports
+are ignored and left untouched. Successful batches of 16 vectors
 checkpoint in SQLite and resume by profile and passage fingerprint. A project build lock serializes writers, waits
 up to 30 seconds, and recovers a confirmed dead process owner. Malformed locks
 fail closed after timeout; manual inspection may be required. Diagnostics report
@@ -95,11 +95,11 @@ Query writes only derived caches; it never edits source/docs/config or installs
 an LSP server. Unsupported files and partial parses are reported, not claimed as
 fully extracted. Source ranges must be hash-verified before implementation reads.
 
-## Internal Compatibility
+## JavaScript API
 
-queryDocumentation/buildVectorIndex remain documentation-first internal APIs.
-Graph impact's vector overlay continues its documentation candidate semantics;
-CLI runQuery uses queryProject for the expanded default contract.
+Use `queryProject` from `@dotdotgod/cli` for project retrieval.
+`queryDocumentation` is no longer exported. Graph impact uses committed
+documentation vectors, not code vectors.
 
 ## Traceability
 

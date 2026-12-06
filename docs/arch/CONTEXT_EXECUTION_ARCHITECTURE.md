@@ -42,7 +42,7 @@ Pi 1.0.0 owns MCP discovery, connections, cancellation, and cleanup. Calls retur
 
 ## Storage And Retention
 
-Storage enforces [24-hour retention](../spec/CONTEXT_RETENTION.md) across content, jobs, and impact rows using `node:sqlite` (`DatabaseSync`, Node `>=22.5.0`) below `.dotdotgod/context/`. Source metadata stays separate from FTS5 chunks with WAL, bounded busy timeout, transactional rollback, and operation-owned provenance (`unknown` on legacy read-time normalization).
+Storage enforces [24-hour retention](../spec/CONTEXT_RETENTION.md) across content, jobs, and impact rows using `node:sqlite` (`DatabaseSync`, Node `>=22.5.0`) below `.dotdotgod/context/`. Source metadata stays separate from FTS5 chunks with WAL, bounded busy timeout, transactional rollback, and operation-owned provenance (`unknown` for missing provenance in otherwise supported records).
 
 ## Chunking, Ranking, Ingestion, And Safe Fetch
 
@@ -67,7 +67,7 @@ Advisory impact and hook logic are split by responsibility:
 
 1. `database(write = false)` returns `undefined` when `impact.sqlite` does not exist (never creates directories or files).
 2. Writable connections use `PRAGMA busy_timeout = 5000` and `PRAGMA journal_mode = WAL` before `BEGIN IMMEDIATE`.
-3. **Fast read-only path (`write = false`)**: queries use available expiry fields without `BEGIN IMMEDIATE`, DDL, or physical `DELETE`. Older layouts migrate on write; the installer does not open these stores.
+3. **Fast read-only path (`write = false`)**: queries filter by expiry without `BEGIN IMMEDIATE`, DDL, or physical `DELETE`. Both runtimes reject incompatible stores before write access; the installer does not open these stores.
 4. **Write path (`write = true`)**: runs inside `BEGIN IMMEDIATE`, prunes `expires_at <= now` from `pending`, `plan_notices`, and `load_state`, performs the atomic mutation (`mark` returning `{ becameNonEmpty }`, `clearPaths`, `claimUnnotified` via `UPDATE ... RETURNING`, `recordPlanNotice`, `claimPlanNotice`, or `clearPlanNotice`), and commits.
 
 Non-bound hooks use `clearPaths` on successful `PostToolUse(project_impact)` and retain pending rows on failure. Session-bound MCP (`withImpactReview`) protects concurrent edits via revision/fingerprint CAS. External or shell mutations remain outside observed-edit interception.
@@ -83,7 +83,7 @@ bounded recovery evidence without leaking raw module paths.
 
 ## Phase 3 Components
 
-`ContextStore` owns the migration ledger, bounded trigram scan, and durable ingestion-job rows (`BEGIN IMMEDIATE` migration, restart requeue, explicit backup-before-heal). `IngestionJobRunner` is a concurrency-one local pump whose `close()` drains active work before store shutdown/heal. Session IDs remain opaque validated routing keys.
+`ContextStore` owns the v4 schema ledger, bounded trigram scan, and durable ingestion-job rows (transactional fresh creation, restart requeue, explicit backup-before-heal). `IngestionJobRunner` is a concurrency-one local pump whose `close()` drains active work before store shutdown/heal. Session IDs remain opaque validated routing keys.
 
 ## Related Behavior And Verification
 

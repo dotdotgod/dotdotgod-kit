@@ -245,8 +245,3 @@ export async function resolveEmbedder(root, options = {}) {
   if (!resolved.profile) throw new Error('Embedding is not configured. Set embedding in project or global configuration to use vector search.');
   return { ...resolved, identity: embeddingProfileIdentity(resolved.profile), embed: options.embed ? withInputFormat(options.embed, resolved.profile) : await createEmbedder(resolved.profile, options) };
 }
-
-export async function embedTexts(texts) {
-  const { embed } = await resolveEmbedder('.');
-  return embed(texts);
-}

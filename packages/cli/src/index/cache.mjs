@@ -2,18 +2,18 @@ import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseCommon } from '../cli/usage.mjs';
-import { CACHE_DIR, CACHE_VERSION, MANIFEST_FILE, rel } from '../primitives.mjs';
+import { CACHE_VERSION, rel } from '../primitives.mjs';
 import { readMemoryConfig, memoryConfigSummary } from '../memory/config.mjs';
 import { graphStats } from '../graph/store.mjs';
 import { publishStructuralGraph, readStructuralGraph } from '../graph/sqlite-store.mjs';
 import { assertIndexSource, cacheFile, configuredLocalIndexCandidates, discoverIndexPaths, eligibleIndexPaths, missingPath, safeSegments, StructuralInputRace, verifyIndexSource } from './files.mjs';
 import { readGitProof } from './git-checkpoint.mjs';
 import { buildGraph } from '../graph/extract.mjs';
-import { buildOutlines, outlineRecord, readLegacyOutlines } from '../symbols/store.mjs';
+import { buildOutlines, outlineRecord } from '../symbols/store.mjs';
 import { DECLARATIONS, EXTRACTOR_ID, LANGUAGE_EXTENSIONS } from '../symbols/languages.mjs';
 import { parserIdentity } from '../symbols/runtime.mjs';
 import { addOutlineGraph } from '../symbols/graph.mjs';
-import { incrementalIndexStatus, inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
+import { incrementalIndexStatus, openReadOnly } from '../storage/index-store.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const orderedKeys = (value) => Array.isArray(value) ? value.map(orderedKeys) : value && typeof value === 'object'
@@ -24,11 +24,7 @@ const extracts = (path) => path.endsWith('.md') || basename(path) === 'package.j
 
 function withOutlineState(root, run) {
   const store = openReadOnly(root);
-  if (!store) {
-    const legacy = inspectIndexPath(root).exists ? null : readLegacyOutlines(root);
-    const rows = legacy?.files.map(({ path, hash, status }) => [path, hash, status]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    return run(legacy ? digest([legacy.policy, ...rows]) : 'none', legacy?.policy, () => legacy?.files ?? []);
-  }
+  if (!store) return run('none', undefined, () => []);
   try {
     const policy = store.meta('outline_policy');
     const rows = store.sql("SELECT path, sha256, status FROM files WHERE kind='code' ORDER BY path").all();
@@ -129,7 +125,6 @@ export function readIndex(root) {
 }
 
 const archiveBodiesIncluded = (config) => config.areas.some((area) => area.id === 'archive-body' && area.includeBodiesByDefault !== false);
-const legacyPath = `${CACHE_DIR}/${MANIFEST_FILE}`;
 const sameBase = (index, base) => Boolean(base && index?.instance === base.instance && index?.generation === base.generation);
 
 function statusOf(root, result, snapshot, reason) {
@@ -140,7 +135,7 @@ function statusOf(root, result, snapshot, reason) {
   const structuralEngine = index?.storageEngine ?? (state === 'schema-mismatch' ? 'sqlite-wal' : null);
   return { incrementalIndex, indexEngine: incrementalIndex.present ? 'sqlite-wal' : null, structuralEngine,
     ok, status: ok ? 'fresh' : state === 'missing' ? 'missing' : result.error ? 'unavailable' : 'stale',
-    cachePath: structuralEngine === 'json-legacy' ? legacyPath : rel(root, cacheFile(root)),
+    cachePath: rel(root, cacheFile(root)),
     indexedFiles: index?.files?.length ?? 0, currentFiles: snapshot.files.length, staleFiles: index ? stale.length : snapshot.files.length,
     ...(index ? { examples: stale.slice(0, 10), graph: index.graph ? graphStats(index.graph) : index.stats } : {}),
     ...(index?.indexSizeBytes == null ? {} : { indexSizeBytes: index.indexSizeBytes, shards: index.shards }),
@@ -155,7 +150,7 @@ export function verifyIndex(root, config) {
   const { index, state, error, targetsChanged } = result;
   const snapshot = fileSnapshot(root, index, { config });
   const reason = state === 'sqlite' ? withOutlineState(root, (hash) => refreshReason(index, snapshot, hash, targetsChanged))
-    : state === 'legacy' ? 'schema-mismatch' : state;
+    : state;
   return { status: statusOf(root, result, snapshot, reason), changed: snapshot.changed, removed: snapshot.removed, error,
     indexedPaths: new Set(index?.files?.map(({ path }) => path)) };
 }

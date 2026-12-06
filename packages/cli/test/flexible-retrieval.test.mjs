@@ -29,6 +29,14 @@ for (const name of ['M3', 'M4']) test(`${name} cold, FTS and vector retrieval ag
   assert.deepEqual(paths(await queryProject(root, 'fixtureCode', { ...prepared, scope: 'code', search: 'keyword', home })), [code]);
 });
 
+test('prepared shared query with no documentation root or index returns an empty result', async (t) => {
+  const { root, home } = createFixture(t, 'filesystem');
+  rmSync(join(root, 'docs'), { recursive: true });
+  const result = await queryProject(root, 'Fixture', { ...prepared, scope: 'shared', home });
+  assert.deepEqual(result.results, []);
+  assert.match(result.warnings[0], /Documentation root "docs" is missing/);
+});
+
 test('external areas still work when the primary root is absent; prepared reads suppress removed areas', async (t) => {
   const { root, home, fixture } = createFixture(t, 'M3');
   renameSync(join(root, 'handbook'), join(root, 'moved'));

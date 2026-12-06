@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { buildDotdotgodCliCandidates } from "../extensions/shared/dotdotgod-cli.ts";
-import { buildLoadPrompt, collectSnapshot, estimateTextMetrics, extractDocsPathMentions, formatDocumentationTree, hasOtherLoadCommand, listMarkdownFiles, listReadmeFiles, runDotdotgodMap } from "../extensions/load-project/utils.ts";
+import loadProject from "../extensions/load-project/index.ts";
+import { runSharedDocumentationMap } from "../extensions/load-project/map.ts";
+import { buildLoadPrompt, formatDocumentationTree } from "../extensions/load-project/prompt.ts";
+import { collectSnapshot, estimateTextMetrics } from "../extensions/load-project/snapshot.ts";
 
 function fixture(): string {
 	return mkdtempSync(join(tmpdir(), "dotdotgod-load-test-"));
@@ -28,23 +31,33 @@ describe("dotdotgod CLI resolution", () => {
 	});
 });
 
-describe("dotdotgod map consumption", () => {
-	it("uses the source checkout map JSON contract", () => {
-		const root = fixture();
-		write(root, "packages/cli/bin/dotdotgod.mjs", `#!/usr/bin/env node
-const depth = Number(process.argv[process.argv.indexOf("--depth") + 1]);
-console.log(JSON.stringify({ ok: true, root: process.argv[3], documentationRoot: "docs", depth, exclude: ["docs/plan"], paths: ["docs/README.md"], tree: "docs/\\n  - README.md" }));
-`);
-		const result = runDotdotgodMap(root, 3);
-		assert.equal(result.ok, true);
-		assert.equal(result.command, "local workspace CLI");
-		assert.equal(result.data?.depth, 3);
-		assert.equal(result.data?.tree, "docs/\n  - README.md");
-	});
+it("registers only /dd:load and sends a full shared map", async t => {
+	const root = fixture();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	write(root, "docs/README.md");
+	write(root, "docs/plan/task/PRIVATE.md");
+	const map = runSharedDocumentationMap(root, 5);
+	assert.equal(map.ok, true);
+	assert.equal(map.data?.tree, "docs/\n  - README.md");
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const messages: string[] = [];
+	loadProject({
+		registerFlag() {},
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
+		getFlag: () => false,
+		sendUserMessage: (text: string) => messages.push(text),
+		appendEntry() {},
+	} as any);
+	assert.deepEqual([...commands.keys()], ["dd:load"]);
+	await commands.get("dd:load")!.handler("", { cwd: root, isIdle: () => true, sessionManager: { getEntries: () => [] } });
+	assert.equal(messages.length, 1);
+	assert.match(messages[0]!, /in full mode/);
+	assert.ok(messages[0]!.includes(map.data!.tree));
+	assert.doesNotMatch(messages[0]!, /PRIVATE\.md/);
 });
 
 describe("load-project discovery", () => {
-	it("collects all shared Markdown and READMEs in one walk by default", (t) => {
+	it("collects shared Markdown paths in one walk by default", (t) => {
 		const root = fixture();
 		t.after(() => rmSync(root, { recursive: true, force: true }));
 		write(root, "AGENTS.md");
@@ -61,11 +74,7 @@ describe("load-project discovery", () => {
 		const snapshot = collectSnapshot(root);
 		assert.ok(snapshot.present.includes("AGENTS.md"));
 		assert.deepEqual(snapshot.exclude, ["docs/plan", "docs/archive"]);
-		assert.deepEqual(snapshot.directories, [{
-			path: "docs/spec", exists: true,
-			markdownFiles: ["docs/spec/README.md", "docs/spec/domain/DETAILS.md", "docs/spec/domain/ReadMe.MD"],
-			readmeFiles: ["docs/spec/README.md", "docs/spec/domain/ReadMe.MD"],
-		}]);
+		assert.deepEqual(snapshot.documentationPaths, ["docs/README.md", "docs/spec/README.md", "docs/spec/domain/DETAILS.md", "docs/spec/domain/ReadMe.MD"]);
 		assert.deepEqual(reads.mock.calls.map(({ arguments: [path] }) => path), ["docs", "docs/spec", "docs/spec/domain"].map(path => join(fs.realpathSync(root), path)));
 	});
 
@@ -85,7 +94,7 @@ describe("load-project discovery", () => {
 		const present = ["AGENTS.md", "memory/README.md", "memory/spec/README.md"];
 		const missing = ["CLAUDE.md", "CODEX.md", "README.md", "memory/test/README.md", "memory/arch/README.md", "memory/plan/README.md", "memory/archive/README.md"];
 		assert.deepEqual(collectSnapshot(root, { includeDirectories: false }), {
-			present, missing, directories: [], exclude: ["memory/private"], documentationRoot: "memory",
+			present, missing, exclude: ["memory/private"], documentationRoot: "memory",
 		});
 		assert.equal(reads.mock.callCount(), 0);
 		assert.deepEqual(checks.mock.calls.map(({ arguments: [path] }) => path).sort(), [...present, ...missing].map(path => join(root, path)).sort());
@@ -97,15 +106,7 @@ describe("load-project discovery", () => {
 		write(root, "docs/spec/README.md");
 		write(root, "docs/private/SECRET.md");
 		const snapshot = collectSnapshot(root);
-		assert.deepEqual(snapshot.directories.map((directory) => directory.path), ["docs/spec"]);
-	});
-
-	it("keeps optional list limits only for compatibility helpers", () => {
-		const root = fixture();
-		write(root, "docs/spec/README.md");
-		write(root, "docs/spec/domain/DETAILS.md");
-		assert.deepEqual(listMarkdownFiles(root, "docs/spec", 1), ["docs/spec/README.md"]);
-		assert.deepEqual(listReadmeFiles(root, "docs/spec"), ["docs/spec/README.md"]);
+		assert.deepEqual(snapshot.documentationPaths, ["docs/spec/README.md"]);
 	});
 });
 
@@ -114,21 +115,16 @@ describe("documentation tree", () => {
 		present: ["AGENTS.md"],
 		missing: [],
 		exclude: ["docs/plan", "docs/archive"],
-		directories: [{
-			path: "docs/spec",
-			exists: true,
-			markdownFiles: [
-				"docs/README.md",
-				"docs/spec/README.md",
-				"docs/spec/plan-mode/README.md",
-				"docs/spec/plan-mode/runtime/README.md",
-				"docs/spec/plan-mode/runtime/api/README.md",
-				"docs/spec/plan-mode/runtime/api/SECOND.md",
-				"docs/spec/plan-mode/runtime/api/alpha/DETAIL.md",
-				"docs/spec/plan-mode/runtime/api/zeta/nested/DETAIL.md",
-			],
-			readmeFiles: [],
-		}],
+		documentationPaths: [
+			"docs/README.md",
+			"docs/spec/README.md",
+			"docs/spec/plan-mode/README.md",
+			"docs/spec/plan-mode/runtime/README.md",
+			"docs/spec/plan-mode/runtime/api/README.md",
+			"docs/spec/plan-mode/runtime/api/SECOND.md",
+			"docs/spec/plan-mode/runtime/api/alpha/DETAIL.md",
+			"docs/spec/plan-mode/runtime/api/zeta/nested/DETAIL.md",
+		],
 	};
 
 	it("shows every boundary file and names each summarized child directory", () => {
@@ -205,16 +201,8 @@ describe("documentation tree", () => {
 	});
 });
 
-describe("load-project helpers", () => {
-	it("extracts docs paths and estimates text metrics", () => {
-		assert.deepEqual(extractDocsPathMentions("review docs/spec/domain behavior."), ["docs/spec/domain"]);
-		assert.deepEqual(estimateTextMetrics("one two"), { characters: 7, words: 2, approxTokens: 2 });
-	});
-
-	it("detects conflicting load commands", () => {
-		assert.equal(hasOtherLoadCommand([{ name: "load", sourceInfo: { path: "/other/load.ts" } }]), true);
-		assert.equal(hasOtherLoadCommand([{ name: "load", sourceInfo: { path: "/extensions/load-project/index.ts" } }]), false);
-	});
+it("estimates text metrics", () => {
+	assert.deepEqual(estimateTextMetrics("one two"), { characters: 7, words: 2, approxTokens: 2 });
 });
 
 describe("alternate documentation root", () => {

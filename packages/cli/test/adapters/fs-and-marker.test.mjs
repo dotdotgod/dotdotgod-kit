@@ -163,8 +163,6 @@ test('marker snapshots, seven R/O statuses, and conflict preflights preserve con
   assert.throws(() => userFs.removeFile(global, Buffer.from('')), { code: 'PATH_OUTSIDE_ROOT' });
   const status = (options) => inspectManagedStatus(store, options).status;
   assert.equal(status(), 'not-installed');
-  assert.equal(status({ legacy: true }), 'legacy-coexist');
-  assert.throws(() => assertNoManagedConflict(store, { legacy: true }), { code: 'LEGACY_COEXIST_CONFLICT' });
   fs.writeAtomic(main, raw, null);
   assert.throws(() => assertNoManagedConflict(store), { code: 'UNMANAGED_CONFLICT' });
   store.write({ ...marker, phase: 'staging' }, null);

@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readMemoryConfig } from '../memory/config.mjs';
-import { readImpactDocsVectors, readPreparedVectorSnapshot } from '../query/cache-session.mjs';
+import { readImpactDocsVectors } from '../query/cache-session.mjs';
 import { resolveEmbedder } from '../query/embedder.mjs';
 import { DEFAULT_EMBEDDING_PROFILE, embeddingProfileIdentity, resolveEmbeddingProfile } from '../query/embedding-config.mjs';
 import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
-import { documentationChunks, documentationPolicy, inspectDocument, inspectFile, resolveCachedDocument } from '../storage/change-detector.mjs';
-import { inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
+import { documentationPolicy, inspectDocument, inspectFile, resolveCachedDocument } from '../storage/change-detector.mjs';
+import { openReadOnly } from '../storage/index-store.mjs';
 import { hasCanonicalSeedSpelling } from './runtime-cache.mjs';
 import { buildChangedFileProfile, canonicalizeChangedPath } from './vector-profile.mjs';
 
@@ -40,10 +40,6 @@ export function prepareVectorImpactCorpus(root, index, options = {}) {
     if (!profile) return disabled('Embedding is not configured.');
     const identity = embeddingProfileIdentity(profile);
     const ready = (snapshot) => ({ ...snapshot, status: 'ready', profile, source });
-    if (!inspectIndexPath(root).exists) {
-      const legacy = readPreparedVectorSnapshot(root, identity, () => documentationChunks(root, readMemoryConfig(root), null), ['docs']);
-      return legacy.ready ? ready({ cacheable: false, corpus: legacy }) : unavailable(`Prepared docs vectors: ${legacy.reason}.`);
-    }
     const store = openReadOnly(root);
     if (!store) return unavailable('Prepared docs vector store is unavailable.');
     try {

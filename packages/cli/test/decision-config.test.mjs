@@ -68,7 +68,7 @@ test('decision profiles are defaulted and replaced whole at each precedence leve
 
 test('invalid project JSON or schema blocks a valid global profile with one decision diagnostic', (t) => {
   const { project, global, write, resolve, run } = fixture(t);
-  write(global, { decision: { mode: 'always' } });
+  write(global, { decision: { mode: 'advisory' } });
   for (const data of [null, { memory: { areas: null } }, { decision: null }, { decision: { fallback: 'model' } }]) {
     write(project, data);
     assert.equal(resolve().source, 'invalid');
@@ -96,6 +96,23 @@ test('validate ignores invalid global decision config and config inspection does
   const result = run('config', '--json');
   assert.equal(result.status, 1);
   assert.equal(JSON.parse(result.stdout).errors[0].code, 'DECISION_CONFIG_INVALID');
+});
+
+test('retired always is rejected with the supported choices in project and global configs', (t) => {
+  const { project, global, write, resolve, run } = fixture(t);
+  for (const path of [project, global]) {
+    for (const [field, choices] of [['mode', 'manual, advisory, model'], ['fallback', 'manual, advisory']]) {
+      write(path, { decision: { [field]: 'always' } });
+      assert.equal(resolve().profile, null);
+      const result = run('config', '--json');
+      assert.equal(result.status, 1, result.stderr);
+      const { errors } = JSON.parse(result.stdout);
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].code, 'DECISION_CONFIG_INVALID');
+      assert.ok(errors[0].message.includes(`decision.${field} must be one of: ${choices}.`), errors[0].message);
+    }
+    rmSync(path);
+  }
 });
 
 test('config warns about project remote credentials and redacts raw keys', (t) => {
@@ -160,9 +177,9 @@ test('config reads reject symlinks, non-regular files and more than 256 KiB', (t
     assert.equal(run('config', '--json').status, 1);
     rmSync(project);
   }
-  const json = JSON.stringify({ decision: { mode: 'always' } });
+  const json = JSON.stringify({ decision: { mode: 'advisory' } });
   writeFileSync(project, json.padEnd(262144));
-  assert.equal(resolve().profile.mode, 'always');
+  assert.equal(resolve().profile.mode, 'advisory');
   writeFileSync(project, json.padEnd(262145));
   assert.equal(resolve().source, 'invalid');
   rmSync(project);

@@ -34,8 +34,6 @@ export const DEFAULT_VALIDATION_POLICY = {
   },
 };
 export const DEFAULT_LOAD_POLICY = {
-  pinnedPaths: [],
-  pinnedBodies: [],
   documentationSummary: {
     exclude: ['docs/plan', 'docs/archive'],
   },
@@ -83,7 +81,6 @@ function memoryAreasForRoot(documentationRoot = DEFAULT_DOCUMENTATION_ROOT) {
   { id: 'docs', label: 'Project Documentation', paths: [documentationRoot === '.' ? '**/*.md' : d('**')], scope: 'shared', freshness: 'fresh', role: 'project-documentation', priority: 60, includeBodiesByDefault: true },
   ].filter(area => documentationRoot !== '.' || area.id !== 'docs-index');
 }
-const DEFAULT_MEMORY_AREAS = memoryAreasForRoot();
 
 function cloneClarifyGuidance(clarify) {
   if (!clarify || typeof clarify !== 'object' || Array.isArray(clarify)) return undefined;
@@ -177,23 +174,8 @@ function normalizeReferenceExpansionPolicy(raw) {
   return cloneReferenceExpansionPolicy({ fuzzy: { lowSignal: { add: lowSignal.add, remove: lowSignal.remove } } });
 }
 
-function normalizeImpactRankingPolicy(raw) {
-  const candidate = raw && typeof raw === 'object' && !Array.isArray(raw)
-    && raw.semantic && typeof raw.semantic === 'object' && !Array.isArray(raw.semantic)
-    ? raw.semantic
-    : {};
-  const semantic = {
-    ...(typeof candidate.enabled === 'boolean' ? { enabled: candidate.enabled } : {}),
-    ...(isFiniteNumberInRange(candidate.threshold, 0, 1) ? { threshold: candidate.threshold } : {}),
-    ...(Number.isInteger(candidate.topKPerFile) && candidate.topKPerFile >= 0 && candidate.topKPerFile <= 20 ? { topKPerFile: candidate.topKPerFile } : {}),
-  };
-  return cloneImpactRankingPolicy({ semantic });
-}
-
 export function cloneLoadPolicy(policy = DEFAULT_LOAD_POLICY) {
   return {
-    pinnedPaths: [...(policy.pinnedPaths ?? [])],
-    pinnedBodies: [...(policy.pinnedBodies ?? [])],
     documentationSummary: {
       exclude: [...(policy.documentationSummary?.exclude ?? DEFAULT_LOAD_POLICY.documentationSummary.exclude)],
     },
@@ -311,7 +293,6 @@ function normalizeValidationPolicy(raw) {
   });
 }
 
-// Legacy planMode.writablePaths is accepted but discarded on normalization.
 export function normalizePlanModePolicy(raw) {
   return clonePlanModePolicy(raw);
 }
@@ -329,7 +310,7 @@ export function validatePlanModePolicy(policy, { allowAbsolutePaths = false } = 
     && !value.split('/').some(part => part === '.' || part === '..')
     && !value.includes('//');
   if (!object(policy)) { add('planMode', 'Expected an object.'); return errors; }
-  fields(policy, ['commands', 'markdown', 'writablePaths'], 'planMode');
+  fields(policy, ['commands', 'markdown'], 'planMode');
   if (policy.commands !== undefined) {
     if (!Array.isArray(policy.commands)) add('planMode.commands', 'Expected an array of command rules.');
     else for (const [index, rule] of policy.commands.entries()) {
@@ -365,8 +346,6 @@ export function validatePlanModePolicy(policy, { allowAbsolutePaths = false } = 
 function normalizeLoadPolicy(raw, fallbackExclude) {
   const normalize = (values) => (Array.isArray(values) ? [...new Set(values.map(normalizePathPattern))] : []);
   return cloneLoadPolicy({
-    pinnedPaths: [],
-    pinnedBodies: [],
     documentationSummary: {
       exclude: raw?.documentationSummary?.exclude === undefined
         ? fallbackExclude
@@ -505,6 +484,9 @@ export function validateMemoryConfigData(data, root = '.', file = MEMORY_CONFIG_
     if (!load || typeof load !== 'object' || Array.isArray(load)) {
       add('LOAD_CONFIG_INVALID', 'load', 'Expected an object.');
     } else {
+      for (const key of ['pinnedPaths', 'pinnedBodies']) {
+        if (Object.hasOwn(load, key)) add('LOAD_CONFIG_RETIRED_FIELD', `load.${key}`, 'This field has been removed.', `remove load.${key} from ${file}.`);
+      }
       if (load.documentationSummary !== undefined) {
         const summary = load.documentationSummary;
         if (!summary || typeof summary !== 'object' || Array.isArray(summary)) {
@@ -535,6 +517,36 @@ export function validateMemoryConfigData(data, root = '.', file = MEMORY_CONFIG_
         } else {
           for (const key of ['add', 'remove']) {
             if (lowSignal[key] !== undefined && (!Array.isArray(lowSignal[key]) || lowSignal[key].some((value) => typeof value !== 'string' || !value.trim()))) add('REFERENCE_EXPANSION_CONFIG_INVALID_LOW_SIGNAL_TERMS', `referenceExpansion.fuzzy.lowSignal.${key}`, 'Expected an array of non-empty strings.');
+          }
+        }
+      }
+    }
+  }
+  if (Object.hasOwn(data, 'impactRanking')) {
+    const ranking = data.impactRanking;
+    const invalid = (field, message, fix) => add('IMPACT_RANKING_CONFIG_INVALID', field, message, fix);
+    if (!ranking || typeof ranking !== 'object' || Array.isArray(ranking)) {
+      invalid('impactRanking', 'Expected an object.');
+    } else {
+      for (const key of Object.keys(ranking)) {
+        if (key !== 'semantic') invalid(`impactRanking.${key}`, 'Only semantic settings are supported; scoring is fixed.', `remove impactRanking.${key} from ${file}.`);
+      }
+      if (Object.hasOwn(ranking, 'semantic')) {
+        const semantic = ranking.semantic;
+        if (!semantic || typeof semantic !== 'object' || Array.isArray(semantic)) {
+          invalid('impactRanking.semantic', 'Expected an object.');
+        } else {
+          for (const [key, value] of Object.entries(semantic)) {
+            const field = `impactRanking.semantic.${key}`;
+            if (key === 'enabled') {
+              if (typeof value !== 'boolean') invalid(field, 'Expected a boolean.');
+            } else if (key === 'threshold') {
+              if (!isFiniteNumberInRange(value, 0, 1)) invalid(field, 'Expected a finite number from 0 to 1.');
+            } else if (key === 'topKPerFile') {
+              if (!Number.isInteger(value) || value < 0 || value > 20) invalid(field, 'Expected an integer from 0 to 20.');
+            } else {
+              invalid(field, 'Only enabled, threshold, and topKPerFile are supported.', `remove ${field} from ${file}.`);
+            }
           }
         }
       }
@@ -615,7 +627,7 @@ export function readMemoryConfig(root = '.', { data, errors } = readProjectConfi
     areas,
     traceability: data.traceability === undefined ? defaults.traceability : normalizeTraceabilityPolicy(data.traceability),
     validation: data.validation === undefined ? defaults.validation : normalizeValidationPolicy(data.validation),
-    impactRanking: normalizeImpactRankingPolicy(data.impactRanking),
+    impactRanking: cloneImpactRankingPolicy(data.impactRanking),
     referenceExpansion: normalizeReferenceExpansionPolicy(data.referenceExpansion),
     load: normalizeLoadPolicy(data.load, loadExclude),
     planMode: data.planMode === undefined ? defaults.planMode : normalizePlanModePolicy(data.planMode),

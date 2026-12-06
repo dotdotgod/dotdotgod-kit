@@ -36,5 +36,5 @@ Verify safe internal normalization and canonical alias deduplication. Reject esc
 - Confirm `load.documentationSummary.exclude` defaults to `docs/plan` and `docs/archive`, remains independent from local-memory areas, accepts an explicit empty list, and rejects invalid objects, non-arrays, absolute paths, traversal paths, and unsupported patterns.
 - Confirm Pi recursively discovers sorted shared Markdown; no-argument loads render depth 5, focused loads render depth 3 with unique-file query results, and both omit plan/archive bodies by default.
 - Confirm Plan Mode automatic compact loads use empty focus, skip semantic query, and apply the same root documentation-exclusion array and fallback defaults as explicit Pi loads.
-- Confirm legacy `planMode.writablePaths` is ignored and absent from normalized config. See [Native Plan Storage Verification](NATIVE_PLAN_STORAGE.md) for Pi write boundaries.
-- Confirm arbitrary legacy `load.pinnedPaths`/`load.pinnedBodies` values are non-blocking, normalize to empty arrays, and do not alter full or compact Load output.
+- Confirm legacy `planMode.writablePaths` is rejected. See [Native Plan Storage Verification](NATIVE_PLAN_STORAGE.md) for Pi write boundaries.
+- Confirm arbitrary legacy `load.pinnedPaths`/`load.pinnedBodies` values fail config validation.

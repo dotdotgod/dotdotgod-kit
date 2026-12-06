@@ -24,12 +24,10 @@ export { validatePlanPath } from "./controllers/plan-artifact.ts";
 export {
 	normalizePlanCommandRequest,
 	tokenizeShellCommand,
-	isSafeCommand,
 	getDotdotgodCliArgs,
 	isDotdotgodCliCommand,
 } from './tools.ts';
 
-export type { PendingImpactItem } from "./impact.ts";
 export {
 	formatReferenceExpansionSummary,
 	formatCompactImpactSummary,

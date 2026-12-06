@@ -26,7 +26,9 @@ Prefer pausing or archiving stale work over leaving every possible future idea a
 
 ## Active Plans
 
-- [Flexible Documentation Paths](flexible-documentation-paths/README.md): active; workspace document discovery, validation and plan storage.
+- [Legacy and Unused Code Cleanup](legacy-cleanup/README.md): ready-to-archive; breaking-release cleanup of dead code, retired config/decision/API/Pi/adapter shims, and fresh-only SQLite schemas.
+
+- [Flexible Documentation Paths](flexible-documentation-paths/README.md): ready-to-archive; committed at `e441a2b`, workspace document discovery, validation and plan storage.
 
 - `plan-mode-no-unnecessary-prompts/README.md` — read freely, write only plans, and create a fresh plan on ambiguous review.
 

@@ -150,13 +150,13 @@ it("invalidates pending answer batches on shutdown and branch changes", async ()
 	}
 });
 
-it("imports legacy impact once and never resurrects successfully reviewed paths on resume", () => harness(async ({ ctx, emit, entries }) => {
+it("ignores old impact gates without discarding live MCP impact", () => harness(async ({ ctx, emit, entries }) => {
 	const state = new ImpactState(ctx.cwd, ctx.sessionManager.getSessionId());
-	assert.equal(state.status().count, 1);
-	assert.equal(entries.filter(entry => entry.customType === "impact-mcp-migrated").length, 1);
-	state.complete(state.snapshot());
 	assert.equal(state.status().count, 0);
-	await emit("session_start");
-	assert.equal(state.status().count, 0);
-	assert.equal(entries.filter(entry => entry.customType === "impact-mcp-migrated").length, 1);
+	await emit("tool_result", { toolName: "write", input: { path: "src/current.ts" }, isError: false });
+	for (const event of ["session_start", "session_tree"]) {
+		await emit(event);
+		assert.deepEqual(state.status().pending.map(item => item.path), ["src/current.ts"]);
+		assert.ok(!entries.some(entry => entry.customType === "impact-mcp-migrated"));
+	}
 }, ["legacy.ts"]));

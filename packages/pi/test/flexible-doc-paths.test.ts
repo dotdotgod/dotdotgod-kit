@@ -5,7 +5,7 @@ import { test } from "node:test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 // @ts-expect-error The frozen cross-adapter fixture is JavaScript without declarations.
 import { cases, createFixture } from "../../cli/test/fixtures/flexible-paths/workspace.mjs";
-import { buildLoadPrompt, extractDocsPathMentions, formatDocumentationTree } from "../extensions/load-project/prompt.ts";
+import { buildLoadPrompt, formatDocumentationTree } from "../extensions/load-project/prompt.ts";
 import { collectSnapshot } from "../extensions/load-project/snapshot.ts";
 import { runSharedDocumentationMap } from "../extensions/load-project/map.ts";
 import { buildPlanModeContextPrompt } from "../extensions/plan-mode/prompts.ts";
@@ -80,8 +80,6 @@ test("shared Pi map and prompt serve external areas when the primary root is mis
 	assert.deepEqual(snapshot.documentationPaths, ["DESIGN.md", "book/ch1.md", "packages/app/NOTES.md"]);
 	assert.equal(formatDocumentationTree(snapshot, 3), map.data?.tree);
 	assert.match(map.data!.tree, /^- handbook\/: missing\n- DESIGN\.md/);
-	assert.deepEqual(extractDocsPathMentions("See ./README.md, README.md, spec/FEATURE.md and src/app.ts.", "."), ["README.md", "spec/FEATURE.md"]);
-	assert.deepEqual(extractDocsPathMentions("See DESIGN.md and ./book/ch1.md.", "a/../handbook", map.data!.paths), ["DESIGN.md", "book/ch1.md"]);
 });
 
 test("Pi shared map omits local data while project_memory_load respects configured opt-in", async t => {

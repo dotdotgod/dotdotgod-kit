@@ -18,7 +18,7 @@ export type VerificationCheckOutcome = "passed" | "failed" | "timed_out" | "abor
 export type ExecutionPauseState = "blocked" | "no_progress" | "budget_exhausted" | "aborted" | "error";
 export type ExecutionReplanTrigger = "signal" | "consecutive_failures";
 export type ExecutionNoticeKind = "replan_consecutive_failures" | "replan_signal" | "blocked" | "no_progress" | "budget_exhausted"
-	| "legacy_executing_recovery" | "corrupted_evidence_recovery" | "branch_switch_executing";
+	| "corrupted_evidence_recovery" | "branch_switch_executing";
 export type PlanReviewFailureReason = "invalid_path" | "unreadable" | "malformed_verification" | "changed_during_review" | "unexpected_error" | "chat_requires_saved_plan" | ChatProposalFailure;
 
 export const MAX_EXECUTION_CONTINUATIONS = 10;

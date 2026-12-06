@@ -15,14 +15,14 @@ A customized planning mode for Pi. Planning permits host-allowed reads without a
   - `get_search_content`
 - The planning prompt stays generic across project types.
 - Plan Mode answers read questions directly. For a recognized review request without a clear target, the planning assistant picks a descriptive kebab-case slug for a new README, using a new slug or a short suffix such as `-2` on collision. Pi never overwrites an existing destination, locks the chosen path for retries, and binds follow-up edits after reporting the saved path. No picker, presentation, or implementation occurs in that authoring turn.
-- The mode-neutral project-memory extension keeps `project_memory_load` available in initialized, unloaded branches in ordinary or Plan Mode. Default `manual` gives no automatic guidance; opt-in `advisory` gives a hidden hint and `always` gives a one-time forced-load prompt. It calls MCP `project_load` with the configured documentation summary exclusions (an explicit `[]` clears them), while retaining compact UI and exactly-once completion. `/dd:load` uses a shared-only map and prepared-only query. Plan Mode itself owns only planning-specific context shaping. Its first planning request refreshes bounded advisory impact/reference context without automatic project-wide validation. Compaction remains owned by Pi and its settings.
+- `project_memory_load` is available in initialized, unloaded branches in both modes. Default `manual` is silent; `advisory` gives a hidden hint and `model` enables triage. `/dd:load` uses a shared-only map and prepared-only query. See [Load](../../../../docs/spec/LOAD_PROJECT.md). Plan Mode refreshes only bounded advisory impact and reference context; Pi owns compaction.
 - Active plan tasks are managed as kebab-case directories under `docs/plan/<task-slug>/` for projects initialized with `project-initializer`.
 - Under `docs/`, all directories use kebab-case and all markdown file names use UPPER_SNAKE_CASE, including `README.md`.
 - Interactive Plan Mode checks the active plan README for unresolved `Discussion Queue` items before execution review. If queued user-discussion items remain, Pi opens the Plan Decision Wizard first and suppresses final execution review until the queue is resolved or the user returns to planning.
 - The Plan Decision Wizard shows one question at a time with options and Other / custom answer. Back/Next preserves local drafts; an editable summary confirms all answers in one batch, without agent turns between questions. Cancel discards drafts. Required deferred decisions still block review. The agent records confirmed answers and updates the plan before separate execution approval; new questions reopen the wizard. Custom-UI fallback follows the same sequential/batch flow.
 - Final review of saved plans and chat proposals offers **Execute** and **Keep chatting** in TUI and RPC/native UI. Keep chatting or dismissing (Esc in TUI) returns to restricted planning without sending a message; request revisions in ordinary chat. The TUI has a scrollable preview and action bar; RPC/native fallback pages through the full chat proposal before offering the two choices. Chat with unresolved decisions needs a saved README for the wizard.
 - Extension-generated planning, discussion-queue and execution-handoff user messages are sent with explicit `deliverAs: "followUp"` delivery so hook-time messages queue safely while the agent is active.
-- Idle Plan Mode chat uses the configured `decision` model in `model` mode, or Pi’s active model in `advisory`/`always`, to recognize requests such as “run this plan,” “실행하자,” or a contextual “응.” Default `manual` disables automatic classification, not explicit plan presentation or review. A failed provider is not retried and does not itself open review. A recognized review request can reopen the last offer directly. With classification disabled, inconclusive, or unavailable, ask the planning assistant to re-present it in ordinary chat, even after an advisory reply. Both paths revalidate the retained source without substituting another target.
+- Idle Plan Mode chat uses the configured `decision` model in `model` mode, or Pi’s active model in `advisory`, to recognize requests such as “run this plan” or a contextual “yes.” Default `manual` disables automatic classification, not explicit plan presentation or review. A failed provider is not retried and does not itself open review. A recognized review request can reopen the last offer directly. With classification disabled, inconclusive, or unavailable, ask the planning assistant to re-present it in ordinary chat, even after an advisory reply. Both paths revalidate the retained source without substituting another target.
 - When the latest planning request contains explicit `[[...]]` refs, Plan Mode adds bounded `dotdotgod expand` results to planning context before broad search.
 - When the request contains high-signal natural refs such as `PLAN_MODE`, path-like mentions, or quoted doc names, Plan Mode may add bounded `dotdotgod expand --fuzzy` results before broad search; fuzzy low-signal suppression follows the resolved dotdotgod CLI config.
 - Completed saved task directories should be moved to `docs/archive/plan/<task-slug>/` after execution and verification.
@@ -65,16 +65,11 @@ Allowed:
 
 - File/code reading: `read`, `grep`, `find`, `ls`
 - Active plan Markdown under `<documentation.root>/plan/<task-slug>/`: `edit`, `write`
-- Directory names under `docs/` must be kebab-case; markdown file names must be UPPER_SNAKE_CASE.md
-- Read-only bash commands: `rg`, `git status`, `git diff`, `yarn info`, `npm view`, etc.
-- Persistent impact widgets are disabled. Read-only MCP `impact_status` exposes bounded session records without reviewing or clearing them. Reminders remain advisory; planning/user permission checks remain independent.
-- MCP `project_impact` reviews up to twenty paths per call. Successful reviews clear only covered unchanged revisions. No native impact/status wrapper or custom ten-line impact renderer remains; inspect the MCP envelope and host-rendered output.
+- Read-only shell inspection, subject to host policy.
+- MCP `impact_status` is read-only; `project_impact` reviews up to twenty paths and clears only covered, unchanged revisions. Reminders are advisory.
 - Web/document research: `web_search`, `code_search`, `fetch_content`, `get_search_content`
 
 Blocked:
 
 - Source/config or non-plan writes; no path exceptions or grant prompts
-- Shell rm, mv, cp, mkdir and touch at any location, including plan/archive housekeeping
-- `git add`, `git commit`, `git push`, `git reset`, etc.
-- `npm install`, `yarn add`, `pnpm add`, etc.
-- `sudo`, `kill`, editor launches, etc.
+- Mutating shell commands, including plan/archive housekeeping, Git writes, and package installs. See the [tool policy](../../../../docs/spec/plan-mode/TOOL_POLICY.md).

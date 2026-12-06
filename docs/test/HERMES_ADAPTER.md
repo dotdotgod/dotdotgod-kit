@@ -14,9 +14,9 @@ The package verify command checks Python stdlib lifecycle/impact/transport tests
 - `test_runtime.py` (`HM-01`..`HM-03a` plus routing/session suites):
   - `HM-01`: verifies all three legacy blocking sites are removed (`execute`/`execute_file` never raises `PermissionError` for pending impact, `before_tool` never returns `"block"`, and `before_tool` exceptions fail open returning `None`); verifies `before_llm` emits non-blocking advisory reminders.
   - `HM-02`: verifies `resolve_documentation_root` (`knowledge/plan` and `knowledge/archive` excluded, `knowledge/post` preserved; invalid/malicious config falls back to `'docs'`) and aligned `impact_status` schema `{ok, count, pending: [{path}], truncated}`.
-  - `HM-03a` (Path 1): verifies Python↔Node `impact.sqlite` WAL + ms-TTL cross-interop, `Proxy` principal key isolation with fixed `contextSessionId`, SQL `?`-binding with metacharacter paths, `contained()` rejection of `../`/sibling/external symlinks, `before_llm` display-path escaping, and raw exception `$HOME` masking.
+  - `HM-03a` (Path 1): verifies Python↔Node complete v3 `impact.sqlite` WAL + ms-TTL cross-interop, `Proxy` principal key isolation with fixed `contextSessionId`, SQL `?`-binding with metacharacter paths, `contained()` rejection of `../`/sibling/external symlinks, `before_llm` display-path escaping, and raw exception `$HOME` masking.
   - Routing/lifecycle regressions: unrestricted labels/absolute project paths, concurrent repositories, same-root session isolation, explicit resume/reconnect, load opt-out, unselected-session isolation, nested `task_id` hooks, failed/subset impact, re-edit reopening, and non-Git fail-open behavior.
-- `packages/cli/test/adapters/hermes-resources.test.mjs`: verifies the rendered Python plugin, 19 shared tools plus `select_root`, three generated canonical skills, non-blocking hooks, and legacy detection.
+- `packages/cli/test/adapters/hermes-resources.test.mjs`: verifies the rendered Python plugin, 19 shared tools plus `select_root`, three generated canonical skills, non-blocking hooks, and managed install coverage.
 - Shared `packages/cli/test/context/` tests retain execution limits, source-filtered search, fetch safeguards, provenance, destructive confirmation, job restart, and recovery coverage.
 
 ## Isolated Pinned Host Smoke

@@ -7,8 +7,8 @@ Embedding configuration resolution, provider execution, index orchestration, and
 - `query/embedding-config.mjs` resolves and validates the whole effective profile.
 - `query/embedder.mjs` owns role-based input formatting, local initialization and remote transport.
 - `commands/query.mjs` owns chunks, batching, incremental reuse, and ranking.
-- `query/cache-session.mjs` owns writer serialization, scope publication, and legacy migration reads.
-- `storage/index-store.mjs` owns SQLite transactions and packed vector persistence; `query/store.mjs` retains the legacy compatibility export.
+- `query/cache-session.mjs` owns writer serialization, and scope publication.
+- `storage/index-store.mjs` owns SQLite transactions and packed vector persistence.
 - `impact/vector-overlay.mjs` reuses the resolved index/provider.
 
 The provider interface returns ordered, finite, consistently sized, normalized vectors. Local pipelines are cached by model ID rather than globally so multiple projects can use different models in one process.
@@ -22,8 +22,7 @@ The cache fingerprint canonically orders provider/model/endpoint and includes ef
 SQLite WAL batch commits store completed vectors independently of published corpus
 membership. A failed remote build can reuse those vectors on resume. Isolated local
 inference stages vectors until success to avoid persisting aborted cold batches.
-Compatible snapshots (including pending rows) and version-2 exports migrate without
-passage calls. See [INCREMENTAL_INDEX_ENGINE.md](INCREMENTAL_INDEX_ENGINE.md). A project lock serializes builds
+V1 snapshots and v2 exports are ignored and left untouched. See [INCREMENTAL_INDEX_ENGINE.md](INCREMENTAL_INDEX_ENGINE.md). A project lock serializes builds
 with a 30-second wait and confirmed-dead-owner recovery; malformed locks fail
 closed and require inspection. Diagnostics include invalidation reason, lock wait,
 and per-corpus embedded/reused/recovered counts. Offline regression coverage is

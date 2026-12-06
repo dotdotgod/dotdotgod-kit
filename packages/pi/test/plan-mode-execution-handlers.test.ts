@@ -512,7 +512,7 @@ scenario("plan intent and execution approval both reject stale input or branch r
 scenario("intent does not authorize changed bytes or headless execution and logs canonical errors only", async h => {
 	await h.bind(plan);
 	h.hooks.classify = (ctx, request) => classifyPlanExecutionIntent(ctx, request, {
-		resolveProfile: () => ({ profile: { mode: "always", timeoutMs: 2000 } }),
+		resolveProfile: () => ({ profile: { mode: "advisory", timeoutMs: 2000 } }),
 		completePrompt: async () => JSON.stringify({ intent: "execute", target: "named", planSlug: "../AGENTS.md", reason: canary }),
 	});
 	assert.deepEqual(await h.emit("input", input("run this plan")), { action: "continue" });
@@ -1072,15 +1072,9 @@ scenario("H7 branch A/B/C isolation, reset freshness, preserve failures, and ign
 	assert.equal(h.phase().executionEvidence.lastCheck.outcome, "failed");
 	const spoof = structuredClone(c.at(-1));
 	spoof.data.mode = { mode: "planning", activeTools: ["unapproved_tool"] };
-	spoof.data.gates = { pendingImpactItems: [{ path: "legacy.ts" }] };
 	await h.fork("spoof", [spoof]);
 	assert.ok(h.activeTools().includes("questionnaire"));
 	assert.ok(!h.activeTools().includes("unapproved_tool"));
-	assert.ok(!h.active().some(e => e.customType === "impact-mcp-migrated"));
-	await h.emit("session_start");
-	assert.equal(h.active().filter(e => e.customType === "impact-mcp-migrated").length, 1);
-	await h.emit("session_tree");
-	assert.equal(h.active().filter(e => e.customType === "impact-mcp-migrated").length, 1);
 	h.flags.set("dd-plan", true);
 	const before = h.read("entry").length;
 	await h.fork("override", structuredClone(c), "session_start");
@@ -1089,18 +1083,23 @@ scenario("H7 branch A/B/C isolation, reset freshness, preserve failures, and ign
 	assert.match((await h.start()).content, /PLAN MODE ACTIVE/);
 });
 
-scenario("H7 legacy recovery is persisted once, replays only after marker and carries debt", async h => {
+scenario("H7 missing evidence clears untrusted progress and requires fresh review", async h => {
 	await h.approve();
 	const saved = structuredClone(h.active().at(-1));
 	delete saved.data.executionEvidence;
-	const message = (text: string) => ({ type: "message", message: assistant(text) });
-	const entries = [message("[DONE:2]"), journal("plan-mode-execute", {}), message("[DONE:1]"), saved];
+	saved.data.execution.todos[1].completed = true;
+	const entries = [journal("plan-mode-execute", {}), { type: "message", message: assistant("[DONE:1]") }, saved];
+	const sent = h.read("send").length;
 	await h.fork("legacy", entries, "session_start");
 	assert.deepEqual(h.calls.slice(-2).map(call => call.kind), ["entry", "notify"]);
 	assert.equal(h.phase().executionEvidence.attemptId, "recovery");
 	assert.equal(h.phase().executionEvidence.editRevision, 0);
 	assert.equal(h.phase().executionEvidence.unverifiedDebt, true);
-	assert.deepEqual(h.phase().execution.todos.map((todo: any) => todo.completed), [true, false]);
+	assert.equal(h.phase().mode.mode, "planning");
+	assert.equal(h.phase().artifact.currentPlanPath, plan);
+	assert.deepEqual(h.phase().execution.todos, []);
+	assert.equal(h.read("send").length, sent);
+	assert.match(h.read("notify").at(-1).message, /could not be restored/);
 	const count = entries.length;
 	await h.emit("session_start");
 	assert.equal(entries.length, count);
@@ -1129,6 +1128,7 @@ scenario("H7 malformed executing branch matrix and archive fallback", async (h, 
 		"invalid pending": (_, saved) => { saved.artifact.pendingReviewPath = "docs/plan/../../outside/README.md"; },
 		"recovery forgery": (_, saved) => { saved.executionEvidence.attemptId = "recovery"; },
 		"missing marker": entries => { entries.splice(markerIndex, 1); },
+		"attempt mismatch": entries => { entries[markerIndex].data.attemptId = "different-attempt"; },
 		"marker path mismatch": entries => { entries[markerIndex].data.planPath = other; },
 		"artifact path mismatch": (_, saved) => { saved.artifact.currentPlanPath = other; },
 		"duplicate todo": (_, saved) => { saved.execution.todos.push(saved.execution.todos[0]); },
@@ -1141,6 +1141,7 @@ scenario("H7 malformed executing branch matrix and archive fallback", async (h, 
 		await h.fork(name, entries);
 		assert.equal(h.phase().mode.mode, "planning", name);
 		assert.equal(h.phase().executionEvidence.attemptId, "recovery", name);
+		assert.deepEqual(h.phase().execution.todos, [], name);
 		assert.match(h.read("notify").at(-1).message, /could not be restored/, name);
 	}
 	const touched = structuredClone(valid);

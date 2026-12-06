@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { assertNoManagedConflict, createMarkerStore } from '../../src/adapters/marker-store.mjs';
-import { detectHermesLegacy, renderHermesFiles } from '../../src/adapters/hosts/hermes.mjs';
+import { renderHermesFiles } from '../../src/adapters/hosts/hermes.mjs';
 
 const cliEntry = fileURLToPath(new URL('../../bin/dotdotgod.mjs', import.meta.url));
 const pinned = { mode: 'pinned', nodePath: process.execPath, cliEntry };
@@ -19,7 +19,7 @@ const storeFor = (homeDir) => createMarkerStore({ homeDir, cwd: homeDir, env: {}
 function installFixture(homeDir, binding = pinned) {
   const store = storeFor(homeDir);
   const files = renderHermesFiles(binding);
-  const state = assertNoManagedConflict(store, { legacy: detectHermesLegacy(store), plannedFiles: [...files.keys()] });
+  const state = assertNoManagedConflict(store, { plannedFiles: [...files.keys()] });
   const time = new Date().toISOString();
   const marker = {
     schemaVersion: 1, phase: 'staging', ...options, installDir: store.installDir,
@@ -67,21 +67,21 @@ if (process.argv[2] === '--fixture') {
     assert.equal(existsSync(join(homeDir, '.dotdotgod/context')), false);
   });
 
-  test('legacy detection is read-only, including dangling development links', (t) => {
-    const homeDir = mkdtempSync(join(realpathSync(tmpdir()), 'hermes-legacy-'));
+  test('unowned Hermes targets and dangling links are refused without changes', (t) => {
+    const homeDir = mkdtempSync(join(realpathSync(tmpdir()), 'hermes-unmanaged-'));
     t.after(() => rmSync(homeDir, { recursive: true, force: true }));
     const store = storeFor(homeDir);
     const { installDir, markerPath } = store;
-    assert.equal(detectHermesLegacy(store), false);
     mkdirSync(join(installDir, '..'), { recursive: true });
-    symlinkSync(join(homeDir, 'missing'), installDir);
-    assert.equal(detectHermesLegacy(store), true);
-    assert.throws(() => assertNoManagedConflict(store, { legacy: detectHermesLegacy(store) }), { code: 'LEGACY_COEXIST_CONFLICT' });
+    const missing = join(homeDir, 'missing');
+    symlinkSync(missing, installDir);
+    assert.throws(() => assertNoManagedConflict(store), { code: 'SYMLINK_REJECTED' });
+    assert.equal(readlinkSync(installDir), missing);
     rmSync(installDir);
     mkdirSync(join(installDir, 'mcp'), { recursive: true });
-    writeFileSync(join(installDir, 'mcp/bridge.mjs'), 'legacy bytes');
-    assert.equal(detectHermesLegacy(store), true);
-    assert.equal(readFileSync(join(installDir, 'mcp/bridge.mjs'), 'utf8'), 'legacy bytes');
+    writeFileSync(join(installDir, 'mcp/bridge.mjs'), 'unmanaged bytes');
+    assert.throws(() => assertNoManagedConflict(store), { code: 'UNMANAGED_CONFLICT' });
+    assert.equal(readFileSync(join(installDir, 'mcp/bridge.mjs'), 'utf8'), 'unmanaged bytes');
     assert.equal(existsSync(markerPath), false);
   });
 }

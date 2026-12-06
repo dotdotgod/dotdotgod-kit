@@ -38,22 +38,3 @@ export function renderAntigravityFiles(binding, { coreVersion }) {
   }
   return files;
 }
-
-export function detectAntigravityLegacy({ installDir, installFs }) {
-  try {
-    if (!installFs.inspect(installDir).stat?.isDirectory()) return false;
-  } catch (error) {
-    if (error.code === 'SYMLINK_REJECTED') return error.details.target === installDir;
-    throw error;
-  }
-  return [['mcp', 'server.mjs'], ['scripts', 'hook-runtime.mjs']].some(([directory, file]) => {
-    const parent = join(installDir, directory);
-    try {
-      return installFs.inspect(parent).stat?.isDirectory() === true
-        && installFs.inspect(join(parent, file)).stat?.isFile() === true;
-    } catch (error) {
-      if (error.code === 'SYMLINK_REJECTED') return false;
-      throw error;
-    }
-  });
-}

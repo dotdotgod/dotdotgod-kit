@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAdapterFs } from '../fs-safety.mjs';
 import { runtimeArgv, runtimeHookCommand } from '../runtime-binding.mjs';
 import { readWorkflow } from '../workflows.mjs';
 
@@ -46,35 +45,4 @@ export function renderCodexFiles(binding, { coreVersion }) {
   }
   files.set(`${plugin}/LICENSE`, readFileSync(new URL('../../../LICENSE', import.meta.url)));
   return files;
-}
-
-export function detectCodexLegacy({ installDir, ctx: { homeDir } }) {
-  const plugins = dirname(installDir);
-  const codexHome = dirname(plugins);
-  const fs = createAdapterFs({ root: codexHome, homeDir });
-  const isDirectory = (path) => fs.inspect(path).stat?.isDirectory() === true;
-  function isLegacy(path) {
-    try {
-      const mcp = join(path, 'mcp');
-      return isDirectory(path) && isDirectory(mcp) && fs.inspect(join(mcp, 'server.mjs')).stat?.isFile() === true;
-    } catch (error) {
-      // Only an exact old plugin location (or its version directory) identifies a dev link.
-      if (error.code === 'SYMLINK_REJECTED') return error.details.target === path;
-      throw error;
-    }
-  }
-  try {
-    if (!isDirectory(codexHome) || !isDirectory(plugins)) return false;
-    if (isLegacy(join(plugins, 'dotdotgod'))) return true;
-    if (isDirectory(installDir) && isDirectory(join(installDir, 'plugins')) && isLegacy(join(installDir, plugin))) return true;
-    const cache = join(plugins, 'cache');
-    const market = join(cache, 'dotdotgod');
-    const versions = join(market, 'dotdotgod');
-    if (!isDirectory(cache) || !isDirectory(market) || !isDirectory(versions)) return false;
-    return readdirSync(versions, { withFileTypes: true }).some((entry) =>
-      (entry.isDirectory() || entry.isSymbolicLink()) && isLegacy(join(versions, entry.name)));
-  } catch (error) {
-    if (error.code === 'SYMLINK_REJECTED') return false;
-    throw error;
-  }
 }

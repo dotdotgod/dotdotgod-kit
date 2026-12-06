@@ -9,7 +9,7 @@ import { refreshStructuralIndexIfStale } from '../index/cache.mjs';
 import { isExcludedIndexDir, shouldIndexPath } from '../index/files.mjs';
 import { discoverManagedMarkdown, externalDocAreaSpecs, isSharedMemoryPath, resolveDocumentationDirectory, resolveManagedMarkdown } from '../memory/corpus.mjs';
 import { cachedDocument, containedStat, docChunks, docFastPaths, docsPolicy, documentationPolicy, gitChanges, inspectDocument, inspectFile, isDocumentLink, matchesDocument, pathEligibility, sameDocument, sameStat } from '../storage/change-detector.mjs';
-import { activeWorkerLease, enqueueDirtyPath, inspectIndexPath, openReadOnly, openWriter, workerLease } from '../storage/index-store.mjs';
+import { activeWorkerLease, enqueueDirtyPath, openReadOnly, openWriter, workerLease } from '../storage/index-store.mjs';
 import { outlinePolicy } from '../symbols/discovery.mjs';
 import { outlineChunks, outlineRecord } from '../symbols/store.mjs';
 import { resolveEmbedder, withEmbeddingOperation } from '../query/embedder.mjs';
@@ -332,11 +332,11 @@ export class BackgroundIndexWorker {
       } });
       if (refreshed) this.structuralDirty = false;
     }
-    if (queueEmpty && !this.structuralDirty && !this.tier2Pending) this.maybeCheckpointStaleHnsw(token, config);
+    if (queueEmpty && !this.structuralDirty && !this.tier2Pending) this.maybeCheckpointStaleHnsw(token);
     this.scheduleEmbeddings(token, config);
   }
 
-  maybeCheckpointStaleHnsw(token, config) {
+  maybeCheckpointStaleHnsw(token) {
     const store = this.store;
     let profile, path, genKey, committedGen, graph;
     try {

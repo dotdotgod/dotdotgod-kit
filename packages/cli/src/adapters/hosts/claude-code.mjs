@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAdapterFs } from '../fs-safety.mjs';
 import { runtimeArgv, runtimeHookCommand } from '../runtime-binding.mjs';
 import { readWorkflow } from '../workflows.mjs';
 
@@ -51,39 +50,4 @@ Only after the user opts in, add \`--claude-plans\` to the CLI initialization co
     files.set(`plugin/skills/project-initializer/${relative(initializer, path).split(sep).join('/')}`, readFileSync(path));
   }
   return files;
-}
-
-export function detectClaudeCodeLegacy({ ctx: { homeDir } }) {
-  const claude = join(homeDir, '.claude');
-  const plugins = join(claude, 'plugins');
-  const cache = join(plugins, 'cache');
-  const fs = createAdapterFs({ root: claude, homeDir });
-  const isDirectory = (path) => fs.inspect(path).stat?.isDirectory() === true;
-  try {
-    if (![claude, plugins, cache].every(isDirectory)) return false;
-    for (const market of readdirSync(cache, { withFileTypes: true })) {
-      if (!market.isDirectory()) continue;
-      const plugin = join(cache, market.name, 'dotdotgod');
-      const versions = isDirectory(join(cache, market.name)) && fs.inspect(plugin).stat;
-      if (!versions?.isDirectory()) continue;
-      for (const version of readdirSync(plugin, { withFileTypes: true })) {
-        if (!version.isDirectory() && !version.isSymbolicLink()) continue;
-        const path = join(plugin, version.name);
-        const mcp = join(path, 'mcp');
-        try {
-          if (isDirectory(path) && isDirectory(mcp)
-            && ['server.mjs', 'cli.mjs'].some((file) => fs.inspect(join(mcp, file)).stat?.isFile())) return true;
-        } catch (error) {
-          if (error.code !== 'SYMLINK_REJECTED') throw error;
-          if (error.details.target === path) return true;
-        }
-      }
-    }
-  } catch (error) {
-    if (error.code !== 'SYMLINK_REJECTED') throw error;
-    const rel = relative(cache, error.details.target).split(sep);
-    // A link at cache/<market>/dotdotgod is a candidate, not a link at the cache or market itself.
-    return rel.length === 2 && rel[0] !== '..' && rel[1] === 'dotdotgod';
-  }
-  return false;
 }

@@ -1,12 +1,9 @@
-import { lstatSync, mkdirSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { posix, join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { textFingerprint } from '../query/chunks.mjs';
 import { indexTerms } from './fts-search.mjs';
-import { readLegacyVectorState } from '../query/cache-session.mjs';
-import { outlineChunks, readLegacyOutlines } from '../symbols/store.mjs';
-import { refreshDocs } from './change-detector.mjs';
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -14,7 +11,8 @@ CREATE TABLE IF NOT EXISTS files (
   path TEXT PRIMARY KEY, dir_path TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('doc','code','other')),
   mtime_ms REAL NOT NULL, size INTEGER NOT NULL, ino TEXT NOT NULL, sha256 TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('parsed','partial','unsupported','failed')), language TEXT, line_count INTEGER NOT NULL,
-  source_length INTEGER NOT NULL, imports_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+  source_length INTEGER NOT NULL, imports_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+  doc_origin TEXT, doc_raw TEXT, doc_symlink INTEGER, doc_dev TEXT, doc_ctime TEXT
 );
 CREATE INDEX IF NOT EXISTS files_dir ON files(dir_path);
 CREATE INDEX IF NOT EXISTS files_kind ON files(kind,status,path);
@@ -82,6 +80,18 @@ export function inspectIndexPath(root) {
     shm: Boolean(file(`${path}-shm`)), journal: Boolean(file(`${path}-journal`)) };
 }
 
+const V1_TABLES = 'meta files dir_hashes symbols chunks chunks_fts vectors corpus_fingerprints pending_corpora hnsw_nodes dirty_queue'.split(' ');
+const FILE_COLUMNS = 'path dir_path kind mtime_ms size ino sha256 status language line_count source_length imports_json updated_at doc_origin doc_raw doc_symlink doc_dev doc_ctime';
+
+function assertCurrentSchema(store) {
+  const tables = new Set(store.sql("SELECT name FROM sqlite_schema WHERE type='table'").all().map(({ name }) => name));
+  // Inserts into files are positional, including the five flex columns.
+  const columns = store.sql('PRAGMA table_xinfo(files)').all().map(({ name }) => name).join(' ');
+  if (store.meta('schema_version') !== '1' || !V1_TABLES.every(name => tables.has(name)) || columns !== FILE_COLUMNS) {
+    throw new Error('Unsupported incremental index schema. Preserve/quarantine index.sqlite and its sidecars, then run dotdotgod index.');
+  }
+}
+
 export function openReadOnly(root) {
   const { path, exists, size, wal, shm, journal } = inspectIndexPath(root);
   if (!exists || size === 0 || journal || (wal && !shm)) return null;
@@ -90,7 +100,7 @@ export function openReadOnly(root) {
     db = database(wal ? path : `${pathToFileURL(path).href}?immutable=1`, { readOnly: true });
     db.exec('PRAGMA busy_timeout=0; BEGIN');
     const store = new IndexStore(db);
-    if (store.meta('schema_version') !== '1') throw new Error('Unsupported incremental index schema.');
+    assertCurrentSchema(store);
     return store;
   } catch (error) {
     db?.close();
@@ -112,64 +122,57 @@ function enableWal(db) {
   }
 }
 
-export function openWriter(root, legacyLock, { existingOnly = false, nonblocking = false } = {}) {
-  const { path, exists } = inspectIndexPath(root);
-  if (existingOnly && !exists) return null;
-  if (!existingOnly) mkdirSync(dirname(path), { recursive: true });
-  const db = database(existingOnly ? `${pathToFileURL(path).href}?mode=rw` : path);
-  try {
-    db.exec(`PRAGMA busy_timeout=${nonblocking ? 0 : 5000}`);
-    if (existingOnly) {
-      const store = new IndexStore(db);
-      if (store.meta('schema_version') !== '1') throw new Error('Unsupported incremental index schema.');
-      return store;
-    }
-    if (nonblocking) db.exec('PRAGMA journal_mode=WAL');
-    else enableWal(db);
-    const store = new IndexStore(db);
-    store.transaction(() => {
-      db.exec(schema);
-      const version = store.meta('schema_version');
-      if (version && version !== '1') throw new Error('Unsupported incremental index schema.');
-      if (!version) {
-        store.setMeta('schema_version', '1');
-        store.setMeta('instance', randomUUID());
-      }
-      if (!store.sql('PRAGMA table_info(files)').all().some(({ name }) => name === 'doc_origin')) {
-        db.exec(`ALTER TABLE files ADD COLUMN doc_origin TEXT; ALTER TABLE files ADD COLUMN doc_raw TEXT;
-          ALTER TABLE files ADD COLUMN doc_symlink INTEGER; ALTER TABLE files ADD COLUMN doc_dev TEXT;
-          ALTER TABLE files ADD COLUMN doc_ctime TEXT`);
-      }
-      migrateLegacyCachesIfPresent(root, store, legacyLock);
-    });
-    return store;
-  } catch (error) { db.close(); throw error; }
+function rejectOrphanSidecars({ path, exists, wal, shm, journal }) {
+  if (!exists && (wal || shm || journal) && !stat(path)) {
+    throw new Error(`Orphan SQLite sidecars at ${path}; preserve/quarantine before rebuilding the index.`);
+  }
 }
 
-function migrateLegacyCachesIfPresent(root, store, legacyLock) {
-  if (!store.meta('outline_migration')) {
-    const legacy = readLegacyOutlines(root);
-    if (legacy) {
-      for (const file of legacy.files) store.replaceFile(file, file.symbols, outlineChunks({ files: [file] }));
-      if (typeof legacy.policy === 'string') {
-        store.setMeta('outline_policy', legacy.policy);
-        store.setMeta('outline_count', String(legacy.files.length));
-      }
-    }
-    store.setMeta('outline_migration', 'done');
+function publishFresh(root, path) {
+  const parent = dirname(path);
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, '.index-'));
+  const temporary = join(dir, 'index.sqlite');
+  try {
+    const db = database(temporary);
+    try {
+      const store = new IndexStore(db);
+      store.transaction(() => {
+        db.exec(schema);
+        store.setMeta('schema_version', '1');
+        store.setMeta('instance', randomUUID());
+      });
+      db.exec('PRAGMA journal_mode=WAL');
+    } finally { db.close(); }
+    rejectOrphanSidecars(inspectIndexPath(root));
+    // Publish only the complete schema, without overwriting a competing creator.
+    try { linkSync(temporary, path); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Keep the options position for worker and advisory callers.
+export function openWriter(root, _unused, { existingOnly = false, nonblocking = false } = {}) {
+  const info = inspectIndexPath(root);
+  const { path, exists } = info;
+  rejectOrphanSidecars(info);
+  if (!exists) {
+    if (existingOnly) return null;
+    publishFresh(root, path);
   }
-  if (!store.meta('vector_migration')) {
-    const { state, reason } = readLegacyVectorState(root, legacyLock);
-    if (reason === 'build-in-progress') return;
-    if (state) {
-      const { profile, dimensions, docs, code, pending } = state;
-      store.putVectors(profile, dimensions, [...docs, ...code].map(({ chunk, vector }) => ({ fingerprint: chunk.fingerprint, vector })));
-      store.putVectors(profile, dimensions, pending.map(({ chunk, vector }) => ({ fingerprint: chunk.fingerprint, corpus: chunkCorpus(chunk), vector })));
-      for (const corpus of ['docs', 'code']) store.commitCorpus(profile, corpus, state[corpus].map(({ chunk }) => chunk.fingerprint));
-      if (docs.length && !store.meta('docs_root')) refreshDocs(root, store, undefined, true);
-    }
-    store.setMeta('vector_migration', reason);
-  }
+  const reader = openReadOnly(root);
+  if (!reader) throw new Error(`Cannot inspect existing incremental index: ${path}`);
+  reader.close();
+  const db = database(`${pathToFileURL(path).href}?mode=rw`);
+  try {
+    db.exec(`PRAGMA busy_timeout=${nonblocking ? 0 : 5000}`);
+    const store = new IndexStore(db);
+    assertCurrentSchema(store);
+    if (existingOnly) return store;
+    if (nonblocking) db.exec('PRAGMA journal_mode=WAL');
+    else enableWal(db);
+    return store;
+  } catch (error) { db.close(); throw error; }
 }
 
 export function workerLease(store) {

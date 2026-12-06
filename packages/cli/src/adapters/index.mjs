@@ -5,10 +5,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { setupCodexPlan as setupPlan } from './codex-plan.mjs';
 import { adapterError, DotdotgodServiceError } from './errors.mjs';
 import { createAdapterFs, requireProjectRoot } from './fs-safety.mjs';
-import { detectAntigravityLegacy, renderAntigravityFiles } from './hosts/antigravity.mjs';
-import { detectClaudeCodeLegacy, renderClaudeCodeFiles } from './hosts/claude-code.mjs';
-import { detectCodexLegacy, renderCodexFiles } from './hosts/codex.mjs';
-import { detectHermesLegacy, renderHermesFiles } from './hosts/hermes.mjs';
+import { renderAntigravityFiles } from './hosts/antigravity.mjs';
+import { renderClaudeCodeFiles } from './hosts/claude-code.mjs';
+import { renderCodexFiles } from './hosts/codex.mjs';
+import { renderHermesFiles } from './hosts/hermes.mjs';
 import { inspectOpenCodeConfig, openCodeFiles } from './hosts/opencode.mjs';
 import { assertNoManagedConflict, createMarkerStore, inspectManagedStatus } from './marker-store.mjs';
 import { createOptionalSkillStore } from './optional-skills.mjs';
@@ -16,11 +16,11 @@ import { bindRuntime } from './runtime-binding.mjs';
 import { ADAPTER_HOSTS, ADAPTER_SCHEMA_VERSION, UNSAFE_PATH_CHARS } from './types.mjs';
 
 const hosts = {
-  'claude-code': [renderClaudeCodeFiles, detectClaudeCodeLegacy],
-  codex: [renderCodexFiles, detectCodexLegacy],
-  antigravity: [renderAntigravityFiles, detectAntigravityLegacy],
-  hermes: [renderHermesFiles, detectHermesLegacy],
-  opencode: [openCodeFiles],
+  'claude-code': renderClaudeCodeFiles,
+  codex: renderCodexFiles,
+  antigravity: renderAntigravityFiles,
+  hermes: renderHermesFiles,
+  opencode: openCodeFiles,
 };
 
 function result(command, fields) {
@@ -51,11 +51,11 @@ function validate(ctx, command, { host, scope, root, withSkills, codex, catalog 
 }
 
 function inspectHost(store, request) {
-  if (request.host !== 'opencode') return { legacy: hosts[request.host][1](store) };
+  if (request.host !== 'opencode') return {};
   const { marker, snapshot } = store.read();
   if (marker?.sharedConfigEdits.length > 1) throw adapterError('CONFIG_PARSE_ERROR', { target: store.markerPath });
   const config = inspectOpenCodeConfig(store, { scope: request.scope, marker });
-  return { config, owned: marker?.sharedConfigEdits[0], legacy: config.legacy, configOwnerSnapshot: snapshot };
+  return { config, owned: marker?.sharedConfigEdits[0], configOwnerSnapshot: snapshot };
 }
 
 function assertSameOwner(store, expected, actual) {
@@ -96,10 +96,10 @@ export async function installAdapter(ctx, options = {}) {
   if (host === 'pi') return changePiSkills(ctx, request, dryRun, 'install');
 
   const runtime = bindRuntime(ctx, { usePath });
-  const files = hosts[host][0](runtime.binding, ctx);
+  const files = hosts[host](runtime.binding, ctx);
   const store = createMarkerStore(ctx, request);
-  const { config, owned, legacy, configOwnerSnapshot } = inspectHost(store, request);
-  const { marker, snapshot, snapshots } = assertNoManagedConflict(store, { legacy, plannedFiles: [...files.keys()] });
+  const { config, owned, configOwnerSnapshot } = inspectHost(store, request);
+  const { marker, snapshot, snapshots } = assertNoManagedConflict(store, { plannedFiles: [...files.keys()] });
   if (config) assertSameOwner(store, configOwnerSnapshot, snapshot);
   const edit = config?.plan('install');
   if (edit?.present && !owned) throw adapterError('UNMANAGED_CONFLICT', { target: edit.path });
@@ -163,8 +163,8 @@ export async function uninstallAdapter(ctx, options = {}) {
   if (host === 'pi') return changePiSkills(ctx, request, dryRun, 'uninstall');
 
   const store = createMarkerStore(ctx, request);
-  const { config, owned, legacy, configOwnerSnapshot } = inspectHost(store, request);
-  const { marker, snapshot, snapshots } = assertNoManagedConflict(store, { legacy });
+  const { config, owned, configOwnerSnapshot } = inspectHost(store, request);
+  const { marker, snapshot, snapshots } = assertNoManagedConflict(store);
   if (config) assertSameOwner(store, configOwnerSnapshot, snapshot);
   const edit = owned && config.plan('uninstall');
   const skills = createOptionalSkillStore(ctx, request).planUninstall({ withSkills });
@@ -209,9 +209,9 @@ function hostStatus(ctx, request) {
     if (host === 'pi') info = { status: skills.status, issue: skills.issue };
     else {
       store = createMarkerStore(ctx, request);
-      const { legacy, config, owned } = inspectHost(store, request);
-      info = inspectManagedStatus(store, { legacy });
-      if (!legacy && !info.issue) {
+      const { config, owned } = inspectHost(store, request);
+      info = inspectManagedStatus(store);
+      if (!info.issue) {
         const { marker } = store.read();
         runtime = marker?.runtime;
         total = marker && Object.keys(marker.managedFiles).length;
@@ -229,10 +229,8 @@ function hostStatus(ctx, request) {
     'version-drift': `${runtime?.mode} v${info.cliVersion} (core v${ctx.coreVersion})`,
     partial: host === 'pi' ? 'Missing optional skill files' : info.missing?.length ? `missing ${info.missing.length}/${total} managed files` : 'Installation was interrupted',
     modified: host === 'pi' ? 'Optional skill files changed locally' : `${info.modified?.length} managed files changed locally`,
-    'legacy-coexist': 'Legacy adapter detected',
   })[info.status];
-  const comment = ({ 'legacy-coexist': 'Remove the legacy adapter first, then reinstall:',
-    modified: 'Inspect and resolve conflicts first, then reinstall:' })[info.status];
+  const comment = info.status === 'modified' ? 'Inspect and resolve conflicts first, then reinstall:' : undefined;
   const recovery = ['installed', 'not-installed'].includes(info.status) ? [] : [{ ...(comment && { comment }), argv }];
   return { host, scope, ...info, detail, recovery, runtime, skills, installDir: store?.installDir };
 }

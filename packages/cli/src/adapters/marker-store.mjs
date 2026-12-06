@@ -122,8 +122,7 @@ function inspectManagedFiles(store) {
   return { ...state, missing, modified, snapshots };
 }
 
-export function inspectManagedStatus(store, { legacy = false, coreVersion = store.ctx.coreVersion } = {}) {
-  if (legacy) return { status: 'legacy-coexist' };
+export function inspectManagedStatus(store, { coreVersion = store.ctx.coreVersion } = {}) {
   try {
     const { marker, missing, modified } = inspectManagedFiles(store);
     if (!marker) {
@@ -141,9 +140,8 @@ export function inspectManagedStatus(store, { legacy = false, coreVersion = stor
   }
 }
 
-export function assertNoManagedConflict(store, { legacy = false, plannedFiles = [] } = {}) {
+export function assertNoManagedConflict(store, { plannedFiles = [] } = {}) {
   const target = store.installDir;
-  if (legacy) throw adapterError('LEGACY_COEXIST_CONFLICT', { target });
   const { stat } = store.installFs.inspect(target);
   const state = inspectManagedFiles(store);
   if (stat && (!state.marker || !stat.isDirectory())) throw adapterError('UNMANAGED_CONFLICT', { target });

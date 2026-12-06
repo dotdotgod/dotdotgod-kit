@@ -4,7 +4,7 @@
 
 Reference expansion resolves short user-written project-memory references from the dotdotgod graph index.
 
-The feature avoids repeated full-repository `find` or `grep` scans. It reuses the structural graph in `.dotdotgod/graph.sqlite` to turn references such as `[[PLAN_MODE]]` into bounded, ranked project-memory candidates. When the database is absent, `expand --no-write` can use a compatible v15 JSON cache (`cached`); it does not migrate it. Once the database exists it is authoritative.
+The feature avoids repeated full-repository `find` or `grep` scans. It reuses the structural graph in `.dotdotgod/graph.sqlite` to turn references such as `[[PLAN_MODE]]` into bounded, ranked project-memory candidates. `expand --no-write` uses only the current SQLite graph when available and never falls back to v15 JSON. Without a usable graph it uses the read-only file fallback.
 
 ## Commands
 

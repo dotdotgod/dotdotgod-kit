@@ -64,9 +64,6 @@ export function formatExecutionNotice(kind: ExecutionNoticeKind, summary: SafeEx
 			message = `${reason}${progress ? ` Progress preserved (${progress}).` : ""} ${reviewAction}`;
 			break;
 		}
-		case "legacy_executing_recovery":
-			message = `Resumed legacy executing plan in Plan Mode: verification evidence is unavailable${progress ? ` (progress preserved: ${progress})` : ""}. ${reviewAction}`;
-			break;
 		case "corrupted_evidence_recovery":
 			message = `Plan execution evidence could not be restored; returned to Plan Mode for safe re-review. ${reviewAction}`;
 			break;

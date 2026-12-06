@@ -47,7 +47,7 @@ the payload omits the absolute project root.
 
 Open the global **Graph view**. The plugin's collapsible section provides:
 
-- **Documents only**: keep Markdown endpoints only.
+- **Documents only**: keep Markdown endpoints only. If upgrading from `showFiles: false`, enable this toggle explicitly; the old field is no longer read.
 - **Show color legend**: show relation toggles and document-group keys.
 - **Weight-based line width**: draw configured relative weights.
 - **Reload traceability**: reread the export, not rerun the CLI.

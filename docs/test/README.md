@@ -25,7 +25,7 @@ Use this area for test strategy, coverage notes, regression cases, and manual ve
 - `CONFIG_COMMAND.md`: project-level config show/init command checks.
 - `CONFIG_TEMPLATES.md`: initialization template selection, isolation, shadowing, packaging, and fallback checks.
 - `EMBEDDING_CONFIG.md`: provider precedence, transport, credentials, dynamic dimensions, and cache invalidation checks.
-- `HOOKS.md`: non-blocking advisory hook tests (`HK-01`..`HK-05`, `AG-01`..`AG-03`), `impact.sqlite` v2, legacy `runtime/*.json` ignore, and smoke checks.
+- `HOOKS.md`: non-blocking advisory hook tests (`HK-01`..`HK-05`, `AG-01`..`AG-03`), `impact.sqlite` v3, legacy `runtime/*.json` ignore, and smoke checks.
 - `CLI_INTERFACE.md`: baseline CLI help/version and invalid invocation checks.
 - `CLI_MAP.md`: shared documentation-map command, depth, filtering, JSON, errors, side effects, and adapter parity checks.
 - `CODE_OUTLINE_QUERY.md`: multilingual extraction, hybrid retrieval, outline freshness, and installed-parser smoke checks.

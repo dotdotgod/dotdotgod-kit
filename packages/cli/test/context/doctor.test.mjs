@@ -47,7 +47,9 @@ test('runDoctor inspects an existing context schema read-only', () => {
     const after = statSync(dbPath);
     assert.equal(result.ok, true);
     assert.equal(result.status, 'OK');
-    assert.equal(result.checks.find((entry) => entry.id === 'schema-compatibility').status, 'OK');
+    const schema = result.checks.find((entry) => entry.id === 'schema-compatibility');
+    assert.equal(schema.status, 'OK');
+    assert.equal(schema.details.schemaProfile, 4);
     assert.equal(result.checks.find((entry) => entry.id === 'store-statistics').details.sources, 1);
     assert.equal(after.size, before.size);
     assert.equal(after.mtimeMs, before.mtimeMs);
@@ -68,7 +70,10 @@ test('runDoctor fails an incompatible database without repairing it', () => {
     const after = statSync(dbPath);
     assert.equal(result.ok, false);
     assert.equal(result.status, 'FAIL');
-    assert.deepEqual(result.checks.find((entry) => entry.id === 'schema-compatibility').details.missing.sort(), ['chunks', 'sources']);
+    assert.deepEqual(result.checks.find((entry) => entry.id === 'schema-compatibility').details.missing.sort(), ['chunks', 'ingestion_jobs', 'schema_migrations', 'sources'].concat(
+      ['config', 'content', 'data', 'docsize', 'idx'].map(name => `chunks_${name}`),
+      ['ingestion_jobs_expiry', 'ingestion_jobs_state_created', 'sources_expiry'],
+    ).sort());
     assert.equal(after.size, before.size);
     assert.equal(after.mtimeMs, before.mtimeMs);
   } finally {

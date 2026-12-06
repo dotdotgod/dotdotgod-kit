@@ -55,7 +55,7 @@ Print mode sends none of these custom messages, preserving the final assistant m
 
 ## Branch Restore
 
-Restore uses only the current branch, never sibling entries or saved tool selections. Executing requires a matching marker, valid saved path or exact uncompacted chat entry/digest, and matching check hash/count. Non-aborted step progress is replayed; pass freshness is reset. Valid `/tree` execution warns without a write. Headless/print startup and branch restore never resume chat execution. A validated chat identity survives headless recovery only for debt, without progress or authority. Missing/changed sources (including compaction checked before tools or user bash) and corrupt evidence recover without trusting an invalid chat identity. Legacy v2 retains validated saved-plan progress and unverified debt. Recovery checkpoints before notice; Execute is required again.
+Restore uses only the current branch and never saved tool selections. Execution requires a matching marker, valid saved path or exact uncompacted chat entry/digest, and matching check hash/count. Non-aborted step progress is replayed only for the matching attempt; pass freshness is reset. Valid `/tree` execution warns without a write. Headless/print startup and branch restore never resume chat execution. A validated chat identity survives headless recovery only for debt, without progress or authority. Missing or changed sources and corrupt evidence recover without trusting invalid chat identity. Compaction is checked before tools or user bash. Missing execution evidence does not trigger legacy progress replay. Old advisory gate items and controller aliases are ignored. Recovery checkpoints before notice and requires fresh Execute.
 
 ## Traceability
 

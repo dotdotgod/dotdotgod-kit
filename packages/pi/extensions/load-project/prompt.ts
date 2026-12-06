@@ -1,7 +1,5 @@
 // @ts-expect-error The CLI public API exports JavaScript without declarations.
 import { formatDocumentationTree as renderDocumentationTree } from "@dotdotgod/cli";
-// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
-import { isCanonicalFileId, isExcludedPath, normalizeDocumentationRoot } from "@dotdotgod/cli/memory/paths";
 import type { DocumentationMapRunResult } from "./map.ts";
 import type { ProjectMemorySnapshot } from "./snapshot.ts";
 import { DEFAULT_DOCUMENTATION_SUMMARY_EXCLUDE } from "./snapshot.ts";
@@ -15,25 +13,8 @@ export interface QueryRunResult { ok: boolean; command?: string; error?: string;
 export function formatDocumentationTree(snapshot: ProjectMemorySnapshot, maxDepth: number): string {
 	if (snapshot.unavailable) return "- Configured documentation map is unavailable.";
 	const root = snapshot.documentationRoot ?? "docs";
-	const paths = snapshot.documentationPaths ?? [...new Set([
-		...snapshot.present.filter(path => !snapshot.localMarkers?.has(path) && (root === "." || path.startsWith(root + "/"))),
-		...snapshot.directories.flatMap(directory => directory.markdownFiles),
-	])];
+	const paths = snapshot.documentationPaths ?? snapshot.present.filter(path => !snapshot.localMarkers?.has(path) && (root === "." || path.startsWith(root + "/")));
 	return renderDocumentationTree(paths, root, maxDepth, { primaryExists: snapshot.primaryExists });
-}
-
-export function documentationSummaryDirectories(snapshot: ProjectMemorySnapshot): ProjectMemorySnapshot["directories"] {
-	return snapshot.directories;
-}
-
-export function extractDocsPathMentions(text: string, documentationRoot = "docs", knownPaths: readonly string[] = []): string[] {
-	const root = normalizeDocumentationRoot(documentationRoot);
-	if (root === null) return [];
-	const known = new Set(knownPaths);
-	const mentions = text.matchAll(/(?:^|[\s\x60"'(:])@?(?:\.\/)?([\w.-]+(?:\/[\w.-]+)*)(?=$|[\s\x60"'),;:])/gm);
-	return [...new Set(Array.from(mentions, match => match[1]!.replace(/\.+$/, "")).filter(path =>
-		isCanonicalFileId(path) && !isExcludedPath(path)
-		&& (known.has(path) || (root === "." ? /\.md$/i.test(path) : path.startsWith(root + "/")))))];
 }
 
 function formatQueryResults(result: QueryRunResult | undefined): string {

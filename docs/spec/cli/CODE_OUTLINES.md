@@ -17,8 +17,7 @@ outlines; it does not launch an async parser. No language server/config registry
 editor installation, Ctags fallback or automatic summary is required.
 
 Metadata is stored in ignored `.dotdotgod/index.sqlite` with extractor policy,
-per-file hashes/status, and declarations/imports. Compatible `.dotdotgod/outlines.json`
-caches remain readable before migration.
+per-file hashes/status, and declarations/imports. Legacy `.dotdotgod/outlines.json` is ignored and left untouched.
 Zero-symbol parsed files remain explicit records. Source changes during parsing
 abort the refresh. Changed/deleted records are replaced/removed; unchanged successful
 records reuse extraction without reopening the source when its size, mtime and

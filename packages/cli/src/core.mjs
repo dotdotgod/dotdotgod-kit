@@ -1,5 +1,5 @@
 import { runInit } from './init.mjs';
-import { commandUsage, hasHelpToken, helpCommandFromArgs, isHelpToken, isVersionToken, printVersion, usage } from './cli/usage.mjs';
+import { hasHelpToken, helpCommandFromArgs, isHelpToken, isVersionToken, printVersion, usage } from './cli/usage.mjs';
 import { runValidate } from './validate/run.mjs';
 import { runIndex, runStatus } from './index/cache.mjs';
 import { runConfig } from './commands/config.mjs';
@@ -19,7 +19,7 @@ export { isCanonicalFileId, isExcludedPath, joinDocRoot, normalizePathPattern, p
 export { resolveArchiveDirectory, resolvePlanDirectory } from './memory/config.mjs';
 export { BUILT_IN_TEMPLATE_NAMES, DEFAULT_TEMPLATE_NAME, builtInTemplateData, builtInTemplateScaffold, builtInTemplateText, dotdotgodHome, resolveInitializationTemplate } from './config/templates.mjs';
 export { buildCommunities, relationWeight } from './graph/communities.mjs';
-export { addEdge, addNode, compactGraph, expandGraph, graphStats, jsonSize, shardFile, writeJson } from './graph/store.mjs';
+export { addEdge, addNode, graphStats } from './graph/store.mjs';
 export { cacheFile, collectIndexFiles, fingerprint, shouldIndexPath } from './index/files.mjs';
 export { buildMemoryAreas, detectCommandGuidance, detectPackageManager } from './memory/summary.mjs';
 export { buildDocumentationMap, formatDocumentationTree } from './memory/documentation-map.mjs';
@@ -35,11 +35,11 @@ export { buildVectorImpactOverlay, VECTOR_RELATION_WEIGHT } from './impact/vecto
 export { formatCompactImpactOutput, formatYmlGraphImpactError, formatYmlImpactOutput } from './impact/format.mjs';
 export { runConfig } from './commands/config.mjs';
 export { runMap } from './commands/map.mjs';
-export { buildVectorIndex, cosineScore, parseQueryOptions, queryDocumentation, queryProject, rankVectorFiles, runQuery } from './commands/query.mjs';
+export { buildVectorIndex, cosineScore, parseQueryOptions, queryProject, rankVectorFiles, runQuery } from './commands/query.mjs';
 export { runEmbedding } from './commands/embedding.mjs';
 export { EmbeddingRuntimeMissingError, embeddingRuntimeRoot, embeddingRuntimeStatus, installEmbeddingRuntime, resolvePersistentTransformers } from './query/embedding-runtime.mjs';
 export { chunkMarkdown, collectDocumentationChunks, collectDocumentationMarkdown, textFingerprint } from './query/chunks.mjs';
-export { readVectorCache, VECTOR_DIMENSIONS, VECTOR_MODEL, VECTOR_SCHEMA_VERSION, profileFingerprint, vectorCachePaths, writeVectorCache } from './query/store.mjs';
+export { VECTOR_DIMENSIONS, VECTOR_MODEL, profileFingerprint } from './query/store.mjs';
 export { DEFAULT_EMBEDDING_PROFILE, EMBEDDING_PROVIDERS, embeddingProfileIdentity, resolveEmbeddingProfile, sanitizeEmbeddingProfile, validateEmbeddingProfile } from './query/embedding-config.mjs';
 export { createEmbedder, resolveEmbedder } from './query/embedder.mjs';
 export { extractBracketReferences, extractFuzzyReferences, normalizeReferenceAlias } from './reference/extract.mjs';

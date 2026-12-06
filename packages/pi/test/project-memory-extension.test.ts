@@ -4,7 +4,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { buildLoadPrompt, collectSnapshot } from "../extensions/load-project/utils.ts";
+import { buildLoadPrompt } from "../extensions/load-project/prompt.ts";
+import { collectSnapshot } from "../extensions/load-project/snapshot.ts";
 import projectMemory from "../extensions/project-memory/index.ts";
 import { PROJECT_MEMORY_EXPLICIT_LOAD_MARKER, PROJECT_MEMORY_LOAD_TOOL } from "../extensions/project-memory/context.ts";
 
@@ -200,7 +201,7 @@ test("manual and explicit refs bypass triage without disabling the unloaded tool
 	assert.deepEqual(model.branch, []);
 });
 
-test("always retains forced-load guidance; opt-out is single-turn and explicit loads close the tool", async t => {
+test("retired always gives non-forcing advisory; opt-out is single-turn and explicit loads close the tool", async t => {
 	const f = fixture(t, { mode: "always" });
 	await f.emit("session_start");
 	for (const alias of ["/dd:no-load", "dd:no-load", "/no-load"]) {
@@ -209,7 +210,7 @@ test("always retains forced-load guidance; opt-out is single-turn and explicit l
 		assert.deepEqual(f.branch, []);
 	}
 	const guidance = await f.prompt("Inspect project architecture");
-	assert.match(guidance.message.content, /call project_memory_load exactly once/i);
+	assert.equal(guidance.message.content, "Use project_memory_load when repository context would help; skip it for self-contained work.");
 	assert.equal(guidance.message.display, false);
 	assert.equal(f.streamSimple.mock.callCount(), 0);
 	const before = [...f.branch];
@@ -220,7 +221,7 @@ test("always retains forced-load guidance; opt-out is single-turn and explicit l
 	assert.equal(f.active(), false);
 	assert.equal(await f.emit("before_agent_start", { prompt: "Load output" }), undefined);
 	assert.equal((f.latestState() as any).loaded, true);
-	for (const command of ["/load", "/dd:load", "/dd-load"]) {
+	for (const command of ["/dd:load", "/dd-load"]) {
 		const g = fixture(t, host);
 		await g.emit("session_start");
 		assert.equal(await g.prompt(`${command} docs`), undefined);
@@ -229,21 +230,26 @@ test("always retains forced-load guidance; opt-out is single-turn and explicit l
 	}
 });
 
-test("v2 branch restore recognizes completion and old load entries without borrowing sibling state", async t => {
+test("only the active branch's latest v3 state restores memory", async t => {
 	const f = fixture(t, host);
-	const legacy = { type: "custom", customType: "project-memory-auto-state", data: { version: 2, assessed: true, pending: true } };
-	f.branch.push(legacy);
+	const state = (data: object) => ({ type: "custom", customType: "project-memory-auto-state", data });
+	const oldLoad = { type: "custom", customType: "project-memory-load" };
+	const loaded = state({ version: 3, assessed: true, loaded: true });
+	f.branch.push(loaded, { type: "compaction" });
 	await f.emit("session_start");
-	assert.equal(f.active(), true);
-	f.branch.push({ type: "custom", customType: "project-memory-load" }, { type: "compaction" });
-	await f.emit("session_tree");
 	assert.equal(f.active(), false);
-	f.branch.splice(1, 2, { ...legacy, data: { ...legacy.data, pending: false } });
-	await f.emit("session_tree");
-	assert.equal(f.active(), false);
-	f.branch.splice(1);
-	await f.emit("session_tree");
-	assert.equal(f.active(), true);
+	for (const branch of [
+		[loaded, state({ version: 2, assessed: true, pending: false }), oldLoad],
+		[state({ assessed: true, pending: true }), oldLoad],
+		[oldLoad],
+	]) {
+		f.branch.splice(0, f.branch.length, loaded);
+		await f.emit("session_tree");
+		assert.equal(f.active(), false);
+		f.branch.splice(0, f.branch.length, ...branch);
+		await f.emit("session_tree");
+		assert.equal(f.active(), true);
+	}
 	assert.match((await f.prompt("Review docs")).message.content, /Recommended project_memory_load/);
 	assert.equal((f.latestState() as any).version, 3);
 	assert.equal((f.latestState() as any).loaded, false);

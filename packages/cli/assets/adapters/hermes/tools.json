@@ -528,7 +528,7 @@
   },
   {
     "name": "context_heal",
-    "description": "Explicitly back up and migrate only a recognized recoverable context database.",
+    "description": "Back up and rebuild only a complete v4 context database with explicit confirmation. Older schemas are not upgraded.",
     "inputSchema": {
       "type": "object",
       "properties": {

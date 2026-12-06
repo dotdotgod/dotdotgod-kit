@@ -6,7 +6,6 @@
 
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { TextContent } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -67,7 +66,6 @@ import {
 import {
   normalizeImpactPath,
   shouldTrackImpactPath,
-  type PendingImpactItem,
 } from "./impact.js";
 import {
   bindPlanExecutionTarget,
@@ -1096,7 +1094,7 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
     modeLifecycle.activeTools = setOwnedActiveTools(modeLifecycle.activeTools);
     clearExecutionAuthority();
     planArtifact.restore({ touchedPlanPaths: [] });
-    contextShaping.restore({ shapePending: false, fullPromptInjected: false, advisoryContextStatus: "pending" });
+    contextShaping.restore();
     executionProgress.clear();
     executionEvidence.clear();
     policy.clear();
@@ -1119,7 +1117,6 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
       context?: ContextShapingSnapshot;
       execution?: ExecutionProgressSnapshot;
       executionEvidence?: unknown;
-      gates?: { pendingImpactItems?: PendingImpactItem[] };
     } | undefined;
     let notice: ExecutionNoticeKind | undefined;
     if (data?.version === 2 && data.mode
@@ -1168,31 +1165,22 @@ export default function planModeExtension(pi: ExtensionAPI, options: { classifyE
         const steps = proposal && extractTodoItems(proposal.markdown);
         const validChatTodos = !chat || (!!steps && validTodos && steps.length === todos.length
           && steps.every((step, i) => step.step === todos[i]?.step && todos[i]?.text === ""));
-        const validExecution = evidenceRestored && validTodos && !invalidActivePath && validChatTodos;
+        const attemptId = executionEvidence.attemptId;
+        const validExecution = evidenceRestored && attemptId && validTodos && !invalidActivePath && validChatTodos;
         const headlessChat = chat && (!ctx.hasUI || (ctx as ExtensionContext & { mode?: string }).mode === "print");
         if (!validExecution || headlessChat) {
-          const legacy = data.executionEvidence === undefined && !invalidActivePath && (validTodos || data.execution === undefined);
-          if (legacy) executionProgress.replayCompletedFromSessionEntries(entries);
           modeLifecycle.enablePlanning(getPlanModeTools());
           executionEvidence.beginRecovery(currentPlanPath, validExecution ? chat : undefined);
-          if (!legacy && !currentPlanPath) executionProgress.clear();
+          executionProgress.clear();
           planArtifact.pendingReviewPath = undefined;
           contextShaping.fullPromptInjected = false;
-          notice = legacy ? "legacy_executing_recovery" : "corrupted_evidence_recovery";
+          notice = "corrupted_evidence_recovery";
         } else {
-          executionProgress.replayCompletedFromSessionEntries(entries, executionEvidence.attemptId);
+          executionProgress.replayCompletedFromSessionEntries(entries, attemptId);
           if (source === "tree") notice = "branch_switch_executing";
         }
       } else if (!modeLifecycle.active) executionEvidence.clear();
       else if (scrubChatTodos && executionEvidence.attemptId === "recovery") executionProgress.clear();
-
-      // Startup migration is independent of execution evidence; /tree never imports it.
-      const legacyPending = data.gates?.pendingImpactItems;
-      if (source === "start" && Array.isArray(legacyPending) && legacyPending.length
-        && !entries.some(entry => entry.type === "custom" && entry.customType === "impact-mcp-migrated")) {
-        impactState(ctx).mark(legacyPending.flatMap(item => typeof item?.path === "string" ? [item.path] : []));
-        pi.appendEntry("impact-mcp-migrated", { version: 1 });
-      }
     } else modeLifecycle.disable();
 
     if (source === "start" && pi.getFlag("dd-plan") === true) {

@@ -2,7 +2,9 @@
 
 - `OBSIDIAN_PLUGIN.md`: vault-relative export, desktop plugin behavior, safety, lifecycle, and release contract.
 
-- `CONTEXT_RETENTION.md`: fixed 24-hour SQLite content/job/impact (`pending`, `plan_notices`, and `load_state`) lifetime, fast read-only path, migration, and cleanup contract.
+- [`CONTEXT_STORAGE.md`](CONTEXT_STORAGE.md): FTS ingestion, persisted schema, and store recovery.
+- [`CONTEXT_ADAPTER_RUNTIME.md`](CONTEXT_ADAPTER_RUNTIME.md): workflow tools, packaged runtime, and hook routing.
+- `CONTEXT_RETENTION.md`: fixed 24-hour SQLite content/job/impact (`pending`, `plan_notices`, and `load_state`) lifetime, fast read-only path, supported schemas, and cleanup contract.
 
 Use this area for behavior specs, API contracts, and product requirements.
 
@@ -19,7 +21,7 @@ Project-level config is optional and lives in `dotdotgod.config.json`. Use `dotd
 - `MEMORY_AREA_CONFIG.md`: `memory.areas`, including shared/local scope, fresh/stale freshness, priorities, and archive-body inclusion.
 - `TRACEABILITY_CONFIG.md`: `traceability.required` and `traceability.exclude` paths for validation enforcement.
 - `VALIDATION_CONFIG.md`: `validation.markdown` line/character budgets and size-check excludes.
-- `IMPACT_RANKING_CONFIG.md`: fixed weighted-PPR plus memory scoring, non-blocking `impactRanking` compatibility input, request-local vector candidates, score diagnostics, and compact text/YML output.
+- `IMPACT_RANKING_CONFIG.md`: fixed weighted-PPR plus memory scoring, strict `impactRanking.semantic` inputs, request-local vector candidates, score diagnostics, and compact text/YML output.
 - `REFERENCE_EXPANSION.md`: `referenceExpansion.fuzzy.lowSignal.add/remove` for fuzzy prompt matching.
 - `CONFIG_COMMAND.md`: config discovery, JSON output, initialization, invalid-config fallback, and user-facing repair behavior.
 - `CONTEXT_EXECUTION.md`: local execution, FTS5 retrieval, MCP `roots/list`, unbound `sessionBound` guidance, output safety, and non-blocking hook routing.
@@ -32,6 +34,9 @@ Project-level config is optional and lives in `dotdotgod.config.json`. Use `dotd
 
 ## Index
 
+- [`BREAKING_UPGRADE.md`](BREAKING_UPGRADE.md): upgrade checklist for removed config and APIs, Pi sessions, and safe SQLite recovery.
+- [`AGENT_INTEGRATIONS.md`](AGENT_INTEGRATIONS.md): native adapter entrypoints and host-specific behavior.
+- [`ADAPTER_PACKAGING.md`](ADAPTER_PACKAGING.md): distribution and installer boundaries.
 - [`ADAPTER_MIGRATION.md`](ADAPTER_MIGRATION.md): migration to the unified runtime and approval-gated 0.12.0 retirement runbook.
 
 - `ANTIGRAVITY_ADAPTER.md`: native Antigravity plugin layout, `dotdotgod_context` MCP, non-blocking advisory impact hooks, and Option C-2 `/plan` sync.
@@ -44,7 +49,12 @@ Project-level config is optional and lives in `dotdotgod.config.json`. Use `dotd
 - `PLAN_MODE.md`: compatibility route for Plan Mode behavior docs.
 - `plan-mode/README.md`: `/dd:plan`, safe planning restrictions, context shaping, concise plan review choice, and execution tracking.
 - `PLAN_MODE_TOOL_SETTINGS.md`: optional Plan Mode extra tool allowlist settings and prompt requirements.
-- `LOAD_PROJECT.md`: advisory project-memory loading, Pi tool lifecycle, and `/load` / `/dd:load` behavior.
+- [`LOAD_PROJECT_ROUTING.md`](LOAD_PROJECT_ROUTING.md): documentation map selection and focused retrieval.
+- [`DECISION_CLASSIFIERS.md`](DECISION_CLASSIFIERS.md): typed provider routing and answer validation.
+- [`DECISION_TRANSPORT.md`](DECISION_TRANSPORT.md): outbound decision requests and trust boundaries.
+- [`ANTIGRAVITY_HOOKS.md`](ANTIGRAVITY_HOOKS.md): advisory hooks, Load, and native plan observation.
+- [`HERMES_ADVISORY_IMPACT.md`](HERMES_ADVISORY_IMPACT.md): advisory persistence, review clearance, and delegation.
+- `LOAD_PROJECT.md`: advisory project-memory loading, Pi tool lifecycle, and `/dd:load` behavior.
 - `MEMORY_AREA_CONFIG.md`: optional config for shared/local and fresh/stale memory-area policy.
 - `TRACEABILITY_CONFIG.md`: optional config for traceability enforcement paths, generated-link drift checks, and repair flow.
 - `VALIDATION_CONFIG.md`: optional config for markdown validation size budgets and explicit size-check exclusions.

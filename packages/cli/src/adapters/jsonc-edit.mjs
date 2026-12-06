@@ -4,7 +4,6 @@ import { adapterError } from './errors.mjs';
 
 const MAX_BYTES = 1024 * 1024;
 export const PROJECT_PLUGIN_ENTRY = './.dotdotgod/adapters/opencode';
-const LEGACY_PLUGIN = '@dotdotgod/opencode';
 
 function parseError(path, source, offset) {
   const lines = source.slice(0, offset).split(/\r\n|\r|\n/u);
@@ -88,9 +87,7 @@ export function readJsoncConfig(fs, path) {
     throw parseError(path, '', 0);
   }
   const parsed = parse(source, path);
-  const plugins = parsed.value.plugins ?? [];
-  const legacy = plugins.some((item) => (Array.isArray(item) ? item[0] : item) === LEGACY_PLUGIN);
-  return { path, snapshot, source, ...parsed, plugins, legacy };
+  return { path, snapshot, source, ...parsed, plugins: parsed.value.plugins ?? [] };
 }
 
 function insert(source, tokens, start, end, text) {
@@ -119,11 +116,10 @@ function remove(source, tokens, start, end, index) {
 }
 
 export function planJsoncEdit(config, { scope, entry, operation }) {
-  const { path, snapshot, source, tokens, value, plugins, legacy, arrayStart } = config;
+  const { path, snapshot, source, tokens, value, plugins, arrayStart } = config;
   if (scope === 'project' ? entry !== PROJECT_PLUGIN_ENTRY : !isAbsolute(entry)) {
     throw adapterError('PATH_OUTSIDE_ROOT', { target: path });
   }
-  if (legacy) throw adapterError('LEGACY_COEXIST_CONFLICT', { target: path });
   const matches = plugins.flatMap((item, i) => item === entry ? [i] : []);
   if (matches.length > 1 || plugins.some((item) => Array.isArray(item) && item[0] === entry)) {
     throw adapterError('CONFIG_KEY_CONFLICT', { target: path });

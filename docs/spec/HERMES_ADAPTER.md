@@ -53,9 +53,7 @@ project-data ACLs.
 ## Load And References
 
 In initialized selected repositories, `before_llm` gives no automatic load
-guidance in default `manual` mode. Opt-in `advisory` gives a non-forcing hint
-and `always` offers a one-time baseline-load hint, without rewriting user
-text/images. Request-local `/dd:no-load` suppresses guidance. With `mode: "model"`, the shared CLI's
+guidance in default `manual` mode. Opt-in `advisory` gives a non-forcing hint without rewriting user text/images. Request-local `/dd:no-load` suppresses guidance. With `mode: "model"`, the shared CLI's
 `hook hermes decision` command runs triage outside the Python runtime lock with a 25-second
 subprocess timeout. See [Decision Config](DECISION_CONFIG.md).
 
@@ -95,63 +93,13 @@ replay uncertain calls. Cleanup is POSIX-tested; Windows is unverified. Python
 bridge diagnostics retain an 8,000-character stderr tail; this does not change
 shared command-capture limits or result data.
 
-## Impact And Delegation
 
-Hermes uses Path 1 non-blocking advisory impact backed by shared
-`.dotdotgod/context/impact.sqlite` v3 for Python `sqlite3` and Node `ImpactState`
-interop. Writes add the same `load_state` DDL and purge expired rows from all
-three tables under the fixed, non-sliding 24-hour TTL. Hermes does not use that
-table as its load state source of truth. `write=False` makes zero WAL/DDL writes
-and does not create the database. The reserved `default` session ID is rejected
-case-insensitively. See [schema](ADVISORY_IMPACT.md#schema-v3-and-delivery-cadence)
-and [retention](CONTEXT_RETENTION.md).
-
-- `post_tool_call` observes successful native `write_file`, `file_write`,
-  `file_edit`, and `patch` (both `path` and V4A multi-file `patch` headers)
-  edits inside the selected repository and marks them under a principal-derived
-  `impact_key` (`sha256(principal + "\0" + session_id + "\0" + root)`).
-- Excluded paths match the shared contract: paths outside canonical root,
-  `node_modules`, `.git`, `.dotdotgod`, `dist`, `build`, `coverage`, and
-  `<docRoot>/(plan|archive)` (resolved safely from `dotdotgod.config.json`
-  `documentation.root`, default `docs`); `<docRoot>/post` remains tracked.
-  Failed tool calls (`status != "ok"`, `error`, `is_error`, `isError`,
-  `ok === false`) add nothing.
-- `project_impact` passes the fixed `impact_key` as `contextSessionId` so the
-  shared Node MCP `withImpactReview` clears only successfully reviewed, unchanged
-  revisions. Failed reviews and re-edits remain pending.
-- `impact_status` is read-only (bounded `limit` 1..50) and returns the aligned
-  shared schema `{ ok, count, pending: [{ path }], truncated }`.
-- `before_llm` emits an ephemeral per-turn `impactReminder` advisory while
-  `count > 0` (degrading safely with masked stderr and no raw error message in
-  prompt context if status fails).
-- **Non-blocking policy**: all legacy blocking gates (`before_tool` deny,
-  `before_tool` exception-to-block, and `execute`/`execute_file`
-  `PermissionError`) are removed. `before_tool` only rewrites relative native
-  file arguments to the selected root and fails open on error. Pending impact
-  never blocks shell commands, `execute`, `execute_file`, interactive processes,
-  or edits.
-
-Hermes `delegate_task` remains host-owned. A subagent `before_llm` event may
-inherit an available parent's root with a separate client; missing parents and
-changed sender identities do not deny calls. Children may select their own
-routing root. Ordinary host tools without known project state pass through
-unchanged, including nested calls with `task_id` but no `session_id`; host
-policy remains authoritative. Keep host approvals and OS isolation; no host
-memory, compaction, planning UI, or `pi-subagents` implementation is replaced.
+See [Hermes advisory impact](HERMES_ADVISORY_IMPACT.md) for storage, clearance, and delegation behavior.
 
 ## Verification
 
-Python stdlib regressions exercise registration, unrestricted project routing,
-concurrent clients, same-root session filtering, explicit resume/reconnect,
-conservative load restore/opt-out, reference fallback, `post_tool_call` edit
-tracking, Python/Node `impact.sqlite` v3 interop, aligned `impact_status`,
-MCP `project_impact` clearance/failure/re-edits, non-blocking execution under
-pending impact, delegation identity, and interruption with real generated Node
-processes. Resource checks validate generated skills and absent Plan Mode. The
-opt-in pinned-host smoke loads a CLI-rendered plugin in an isolated real
-`PluginManager` profile and tests CLI/gateway hook delivery, concurrent roots,
-and advisory impact mark/remind/clear/re-edit without blocking or remote
-mutations.
+See [Hermes verification](../test/HERMES_ADAPTER.md) for Python regressions,
+packaged resources, and isolated pinned-host smoke coverage.
 
 ## Traceability
 
@@ -166,9 +114,7 @@ mutations.
   - [packages/cli/assets/adapters/hermes/__init__.py](../../packages/cli/assets/adapters/hermes/__init__.py)
   - [packages/cli/assets/adapters/hermes/plugin.yaml](../../packages/cli/assets/adapters/hermes/plugin.yaml)
   - [packages/cli/assets/adapters/hermes/runtime.py](../../packages/cli/assets/adapters/hermes/runtime.py)
-  - [packages/cli/assets/adapters/hermes/impact.py](../../packages/cli/assets/adapters/hermes/impact.py)
   - [packages/cli/assets/adapters/hermes/proxy.py](../../packages/cli/assets/adapters/hermes/proxy.py)
-  - [packages/cli/assets/adapters/hermes/policy.py](../../packages/cli/assets/adapters/hermes/policy.py)
   - [packages/cli/src/context/mcp-bridge.mjs](../../packages/cli/src/context/mcp-bridge.mjs)
   - [scripts/generate-adapters.mjs](../../scripts/generate-adapters.mjs)
   - [packages/cli/src/adapters/hosts/hermes.mjs](../../packages/cli/src/adapters/hosts/hermes.mjs)
@@ -186,14 +132,14 @@ mutations.
   - [docs/spec/TOOL_RESPONSES.md](TOOL_RESPONSES.md)
   - [docs/spec/DECISION_CONFIG.md](DECISION_CONFIG.md)
   - [docs/spec/CONTEXT_RETENTION.md](CONTEXT_RETENTION.md)
+  - [docs/spec/HERMES_ADVISORY_IMPACT.md](HERMES_ADVISORY_IMPACT.md)
 - Design decisions:
   - [docs/arch/CROSS_AGENT_ARCHITECTURE.md](../arch/CROSS_AGENT_ARCHITECTURE.md)
 - Contracts:
   - `HERMES-ROUTING-001` — CLI and gateway sessions use project-routed MCP connections without filesystem-area authorization or Plan Mode (sections: 2, implementedBy: 3, verifiedBy: 2)
-  - `HERMES-IMPACT-001` — Observed edits record non-blocking advisory pending impact in shared impact.sqlite with aligned status and MCP review clearance (sections: 1, implementedBy: 3, verifiedBy: 2)
 
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/assets/adapters/hermes/__init__.py","packages/cli/assets/adapters/hermes/plugin.yaml","packages/cli/assets/adapters/hermes/runtime.py","packages/cli/assets/adapters/hermes/impact.py","packages/cli/assets/adapters/hermes/proxy.py","packages/cli/assets/adapters/hermes/policy.py","packages/cli/src/context/mcp-bridge.mjs","scripts/generate-adapters.mjs","packages/cli/src/adapters/hosts/hermes.mjs","packages/cli/src/context/hermes-decision.mjs"],"verifiedBy":["packages/cli/test/adapters/hermes/test_runtime.py","packages/cli/test/adapters/hermes-resources.test.mjs","packages/cli/test/adapters/hermes/pinned_host_smoke.py","docs/test/HERMES_ADAPTER.md"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/ADVISORY_IMPACT.md","docs/spec/LOAD_PROJECT.md","docs/spec/CONTEXT_EXECUTION.md","docs/spec/TOOL_RESPONSES.md","docs/spec/DECISION_CONFIG.md","docs/spec/CONTEXT_RETENTION.md"],"designDecisions":["docs/arch/CROSS_AGENT_ARCHITECTURE.md"],"contracts":[{"id":"HERMES-ROUTING-001","title":"CLI and gateway sessions use project-routed MCP connections without filesystem-area authorization or Plan Mode","sections":["Installation And Routing","Context Results And Lifecycle"],"implementedBy":["packages/cli/assets/adapters/hermes/__init__.py","packages/cli/assets/adapters/hermes/runtime.py","packages/cli/assets/adapters/hermes/proxy.py"],"verifiedBy":["packages/cli/test/adapters/hermes/test_runtime.py","packages/cli/test/adapters/hermes/pinned_host_smoke.py"]},{"id":"HERMES-IMPACT-001","title":"Observed edits record non-blocking advisory pending impact in shared impact.sqlite with aligned status and MCP review clearance","sections":["Impact And Delegation"],"implementedBy":["packages/cli/assets/adapters/hermes/runtime.py","packages/cli/assets/adapters/hermes/impact.py","packages/cli/assets/adapters/hermes/policy.py"],"verifiedBy":["packages/cli/test/adapters/hermes/test_runtime.py","packages/cli/test/adapters/hermes/pinned_host_smoke.py"]}]}
+{"kind":"spec","implementedBy":["packages/cli/assets/adapters/hermes/__init__.py","packages/cli/assets/adapters/hermes/plugin.yaml","packages/cli/assets/adapters/hermes/runtime.py","packages/cli/assets/adapters/hermes/proxy.py","packages/cli/src/context/mcp-bridge.mjs","scripts/generate-adapters.mjs","packages/cli/src/adapters/hosts/hermes.mjs","packages/cli/src/context/hermes-decision.mjs"],"verifiedBy":["packages/cli/test/adapters/hermes/test_runtime.py","packages/cli/test/adapters/hermes-resources.test.mjs","packages/cli/test/adapters/hermes/pinned_host_smoke.py","docs/test/HERMES_ADAPTER.md"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/ADVISORY_IMPACT.md","docs/spec/LOAD_PROJECT.md","docs/spec/CONTEXT_EXECUTION.md","docs/spec/TOOL_RESPONSES.md","docs/spec/DECISION_CONFIG.md","docs/spec/CONTEXT_RETENTION.md","docs/spec/HERMES_ADVISORY_IMPACT.md"],"designDecisions":["docs/arch/CROSS_AGENT_ARCHITECTURE.md"],"contracts":[{"id":"HERMES-ROUTING-001","title":"CLI and gateway sessions use project-routed MCP connections without filesystem-area authorization or Plan Mode","sections":["Installation And Routing","Context Results And Lifecycle"],"implementedBy":["packages/cli/assets/adapters/hermes/__init__.py","packages/cli/assets/adapters/hermes/runtime.py","packages/cli/assets/adapters/hermes/proxy.py"],"verifiedBy":["packages/cli/test/adapters/hermes/test_runtime.py","packages/cli/test/adapters/hermes/pinned_host_smoke.py"]}]}
 ```

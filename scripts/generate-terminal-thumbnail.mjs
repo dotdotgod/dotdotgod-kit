@@ -62,7 +62,7 @@ const PRESETS = {
     title: '문서 목차에서|짧은 읽기 경로로',
     subtitle: '질문에 필요한 원문까지 탐색 범위를 줄인다',
     label: 'PROJECT MEMORY / LOAD',
-    command: '$ /load command routing',
+    command: '$ /dd:load command routing',
     lines: [
       [190, 0, '', 'project entry points', '#f7faf8', 700],
       [234, 1, '├─', 'AGENTS.md', '#56d986', 700],

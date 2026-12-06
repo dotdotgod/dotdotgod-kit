@@ -11,8 +11,9 @@ below.
 1. Stop the affected host sessions. Record installed plugins and skill paths;
    back up the relevant host settings and anything locally customized. Preserve
    `docs/`, `dotdotgod.config.json`, graph/outline caches, context databases,
-   global config/templates, and embedding runtime. The installer does not
-   require deleting or rebuilding them or migrating impact rows.
+   global config/templates, and embedding runtime. Adapter installation does
+   not migrate or reset project stores. For a later breaking runtime upgrade,
+   follow the [upgrade checklist](BREAKING_UPGRADE.md) before starting hosts.
 2. Use the new CLI from a durable location. After the release, install the
    approved CLI version persistently; before release, use the source checkout
    or a matching pair of CLI/Pi tarballs in a durable development install.
@@ -20,8 +21,9 @@ below.
    In the intended working directory run `dotdotgod adapter status`; use
    `--scope user` to inspect a user-scoped OpenCode installation separately.
 3. Remove legacy registration through the old host's native flow first. The
-   installer reports `legacy-coexist` / `LEGACY_COEXIST_CONFLICT` for detected
-   old layouts and does not automatically delete or take ownership of them.
+   installer does not discover or unregister standalone installs. It still
+   rejects unmanaged current targets or entries (`UNMANAGED_CONFLICT`) and
+   prunes obsolete files only when verified as owned by the managed marker.
    Inspect actual paths and retain backups; do not wipe entire host caches.
 4. Preview with `dotdotgod adapter install <host> --dry-run`. Inspect the
    binding and proposed changes, then rerun without `--dry-run`. Follow the

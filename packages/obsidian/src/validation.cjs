@@ -33,7 +33,7 @@ function normalizeOptions(value) {
   try { path = graphPath(options.graphPath); } catch { /* Use the first-run path. */ }
   return { graphPath: path,
     disabledRelations: Array.isArray(options.disabledRelations) ? options.disabledRelations.filter(v => typeof v === 'string') : [],
-    documentsOnly: typeof options.documentsOnly === 'boolean' ? options.documentsOnly : options.showFiles === false,
+    documentsOnly: options.documentsOnly === true,
     showLegend: typeof options.showLegend === 'boolean' ? options.showLegend : true,
     weightedLines: typeof options.weightedLines === 'boolean' ? options.weightedLines : true };
 }

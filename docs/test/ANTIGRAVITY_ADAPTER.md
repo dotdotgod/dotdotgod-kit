@@ -15,7 +15,7 @@ See the [behavior contract](../spec/ANTIGRAVITY_ADAPTER.md) and the
   available; the release gate requires the binary.
 - [`installer-lifecycle.test.mjs`](../../packages/cli/test/adapters/installer-lifecycle.test.mjs)
   verifies direct placement, dry-run, status, upgrades and owned uninstall.
-  Legacy and modified files require explicit conflict resolution.
+  Old standalone registrations require native removal; modified managed files require explicit conflict resolution.
 - [`runtime-smoke.test.mjs`](../../packages/cli/test/adapters/runtime-smoke.test.mjs)
   runs rendered hook and MCP entrypoints; there is no per-host bundled tarball.
 

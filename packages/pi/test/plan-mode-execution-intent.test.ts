@@ -298,7 +298,7 @@ test("built-in manual disables Plan Mode intent without a diagnostic or provider
 });
 
 test("explicit host route clamps deadline; manual and invalid profiles make no call", async () => {
-	for (const [mode, timeoutMs, expected] of [["always", 40_000, 15_000], ["advisory", 2000, 8000]] as const) {
+	for (const [mode, timeoutMs, expected] of [["advisory", 40_000, 15_000], ["advisory", 2000, 8000]] as const) {
 		const verdict = await classifyPlanExecutionIntent(ctx, request, {
 			resolveProfile: () => ({ profile: { mode, timeoutMs, provider: "ollama" } }),
 			completePrompt: async input => {

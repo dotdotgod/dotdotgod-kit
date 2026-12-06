@@ -95,7 +95,7 @@ export function formatDecisionInjection(outcome, { toolName = 'project_load', ma
 }
 
 function fallbackOutcome(mode, errorCode) {
-  const outcome = mode === 'manual' ? NO_INJECTION : mode === 'always' ? { kind: 'advice', action: 'full', refs: [] } : { kind: 'advisory' };
+  const outcome = mode === 'manual' ? NO_INJECTION : { kind: 'advisory' };
   return errorCode ? { ...outcome, errorCode } : outcome;
 }
 
@@ -137,7 +137,7 @@ async function classifyLoad({ profile, excerpt, paths, hostClassify, signal }) {
 export async function evaluateLoadDecision({ root = process.cwd(), rawPrompt = '', sessionId, state, home = homedir(), hostComplete, hostClassify, budgetMs = 22_000, signal } = {}) {
   if (!isInitializedProject(root)) return NO_INJECTION;
   if (/(?:^|\s)(?:\/?dd:no-load|\/no-load)(?=\s|$)/.test(rawPrompt)) return NO_INJECTION;
-  const explicitLoad = /^\s*\/(?:load|dd:load|dd-load)(?=\s|$)/.test(rawPrompt);
+  const explicitLoad = /^\s*\/(?:dd:load|dd-load)(?=\s|$)/.test(rawPrompt);
   if (!explicitLoad && /\[\[[^\[\]]+\]\]/.test(rawPrompt)) return NO_INJECTION;
 
   let profile;
@@ -154,7 +154,6 @@ export async function evaluateLoadDecision({ root = process.cwd(), rawPrompt = '
     if (profile.mode === 'manual' || profile.mode === 'advisory') return fallbackOutcome(profile.mode);
     if (!state) return fallbackOutcome(profile.fallback, 'state_error');
     if (current.notified) return NO_INJECTION;
-    if (profile.mode === 'always') return await state.claimAdvisedOnce() ? fallbackOutcome('always') : NO_INJECTION;
     if ((profile.provider === 'host' && !hostComplete) || (profile.provider === 'host-classifier' && !hostClassify)) {
       return await state.claimAdvisedOnce() ? fallbackOutcome(profile.fallback, 'provider_unsupported_on_host') : NO_INJECTION;
     }

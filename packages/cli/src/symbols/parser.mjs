@@ -1,5 +1,4 @@
-import { dirname } from 'node:path';
-import { parserEntry, loadParserApi, languageAsset } from './runtime.mjs';
+import { loadParserApi, languageAsset } from './runtime.mjs';
 import { createHash } from 'node:crypto';
 import { COMMENT_TYPES, DECLARATIONS } from './languages.mjs';
 
@@ -7,12 +6,11 @@ let runtime;
 const languages = new Map();
 async function parserFor(language) {
   if (!runtime) runtime = (async () => {
-    const entry = parserEntry();
     const api = loadParserApi();
     await api.Parser.init();
-    return { api, directory: dirname(entry) };
+    return api;
   })();
-  const { api, directory } = await runtime;
+  const api = await runtime;
   if (!languages.has(language)) languages.set(language, api.Language.load(languageAsset(language)));
   const loaded = await languages.get(language);
   const parser = new api.Parser();

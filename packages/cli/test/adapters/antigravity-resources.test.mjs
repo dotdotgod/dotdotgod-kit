@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { detectAntigravityLegacy, renderAntigravityFiles } from '../../src/adapters/hosts/antigravity.mjs';
+import { renderAntigravityFiles } from '../../src/adapters/hosts/antigravity.mjs';
 import { assertNoManagedConflict, createMarkerStore } from '../../src/adapters/marker-store.mjs';
 
 const coreVersion = '0.11.0';
@@ -102,32 +102,17 @@ test('AP-01: pinned installed-layout fixture passes agy strict validation (zero 
   t.diagnostic('agy strict JSON: exit 0, hook component present, findings [] (0 errors, 0 warnings)');
 });
 
-test('AP-01: unmanaged target and unrelated nested entries are not misclassified as legacy', (t) => {
+test('AP-01: unowned direct-placement bundle and development symlink are refused', (t) => {
   const store = fixture(t);
   const { installDir } = store;
-  mkdirSync(dirname(installDir), { recursive: true });
-  writeFileSync(installDir, 'unmanaged');
-  assert.equal(detectAntigravityLegacy(store), false);
+  mkdirSync(join(installDir, 'mcp'), { recursive: true });
+  const oldServer = join(installDir, 'mcp/server.mjs');
+  writeFileSync(oldServer, 'unmanaged bytes');
   assert.throws(() => assertNoManagedConflict(store), { code: 'UNMANAGED_CONFLICT' });
-  assert.equal(readFileSync(installDir, 'utf8'), 'unmanaged');
-  rmSync(installDir);
-  mkdirSync(installDir);
-  writeFileSync(join(installDir, 'mcp'), 'not a directory');
-  const outside = join(store.ctx.cwd, 'other scripts');
-  mkdirSync(outside);
-  writeFileSync(join(outside, 'hook-runtime.mjs'), 'do not follow');
-  symlinkSync(outside, join(installDir, 'scripts'));
-  assert.equal(detectAntigravityLegacy(store), false);
-  assert.equal(readlinkSync(join(installDir, 'scripts')), outside);
-});
-
-test('AP-01: legacy direct-placement bundle and development symlink are both detected', (t) => {
-  const store = fixture(t);
-  assert.equal(detectAntigravityLegacy(store), false);
-  mkdirSync(join(store.installDir, 'mcp'), { recursive: true });
-  writeFileSync(join(store.installDir, 'mcp/server.mjs'), 'legacy');
-  assert.equal(detectAntigravityLegacy(store), true);
-  rmSync(store.installDir, { recursive: true });
-  symlinkSync(join(store.ctx.cwd, 'dangling'), store.installDir);
-  assert.equal(detectAntigravityLegacy(store), true);
+  assert.equal(readFileSync(oldServer, 'utf8'), 'unmanaged bytes');
+  rmSync(installDir, { recursive: true });
+  const target = join(store.ctx.cwd, 'dangling');
+  symlinkSync(target, installDir);
+  assert.throws(() => assertNoManagedConflict(store), { code: 'SYMLINK_REJECTED' });
+  assert.equal(readlinkSync(installDir), target);
 });

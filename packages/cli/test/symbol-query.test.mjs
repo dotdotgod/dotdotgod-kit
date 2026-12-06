@@ -104,11 +104,13 @@ test('outline freshness: additions, line shifts, body-only edits, deletion, corr
     rmSync(file); assert.equal(outlineStatus(root).ok, false);
     const data = await buildOutlines(root); assert.equal(outlineStatus(root).ok, true);
     rmSync(indexPath(root));
-    writeFileSync(outlinePath(root), JSON.stringify(data));
-    assert.equal(outlineStatus(root).ok, true);
-    data.extractor = 'old'; writeFileSync(outlinePath(root), JSON.stringify(data));
+    const json = JSON.stringify(data);
+    writeFileSync(outlinePath(root), json);
+    assert.equal(outlineStatus(root).reason, 'missing');
     assert.equal(outlineStatus(root).ok, false);
-    writeFileSync(outlinePath(root), '{broken'); assert.equal(outlineStatus(root).ok, false);
+    await buildOutlines(root);
+    assert.equal(outlineStatus(root).ok, true);
+    assert.equal(readFileSync(outlinePath(root), 'utf8'), json);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

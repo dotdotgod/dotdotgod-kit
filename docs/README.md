@@ -18,6 +18,10 @@ This directory keeps project knowledge close to the code.
 - Each docs subdirectory `README.md` acts as the local table of contents; list important files, task directories, status, and a one-line purpose for each entry.
 - Start small with a single focused markdown file; when one domain grows into multiple docs, promote it to `docs/<area>/<domain>/README.md` plus related UPPER_SNAKE_CASE files in that directory.
 
+## Upgrading
+
+See the [breaking runtime upgrade checklist](spec/BREAKING_UPGRADE.md) before upgrading an existing installation.
+
 ## Map
 
 | Area | Use for | Start at |

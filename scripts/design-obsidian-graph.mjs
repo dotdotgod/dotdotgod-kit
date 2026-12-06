@@ -16,7 +16,7 @@ function text(value, x, y, size = 14, fill = "#D8DEE9") {
   const technical = /\.(md|ts)\b|implemented_by|verified_by|design_decision|related_doc|implementedBy:/.test(value);
   node("text", value, x, y, Math.min(1440 - x - 12, value.length * size * 0.65 + 10), size * 1.6, { fill, fontSize: size, fontFamily: technical ? "Menlo" : "Helvetica Neue" }, value);
 }
-function edge(name, x1, y1, x2, y2, color, weight, label, lx, ly) {
+function edge(x1, y1, x2, y2, color, weight) {
   const length = Math.hypot(x2 - x1, y2 - y1);
   const ux = (x2 - x1) / length;
   const uy = (y2 - y1) / length;
@@ -60,11 +60,10 @@ for (const [label, value, y] of [["From", "docs/spec/AUTH.md", 188], ["To", "src
 rect("Evidence divider", 1144, 404, 272, 1, "#373B48");
 text("Evidence", 1144, 428, 15);
 text("implementedBy: src/auth.ts", 1144, 462, 12);
-// Labels sit outside the edge segments; no opaque boxes interrupt continuity.
-edge("design", 470, 365, 805, 345, "#527F9C", 3, "design_decision", 593, 324);
-edge("implementation", 470, 365, 663, 545, "#C8B5FF", 5, "implemented_by", 397, 468);
-edge("verification", 470, 365, 881, 630, "#508E76", 5, "verified_by", 778, 528);
-edge("related", 805, 345, 663, 545, "#998353", 2, "related_doc", 760, 443);
+edge(470, 365, 805, 345, "#527F9C", 3);
+edge(470, 365, 663, 545, "#C8B5FF", 5);
+edge(470, 365, 881, 630, "#508E76", 5);
+edge(805, 345, 663, 545, "#998353", 2);
 dot("AUTH.md", 470, 365, "#B9A3FF", true);
 dot("AUTH_DESIGN.md", 805, 345, "#72B9E6");
 dot("auth.ts", 663, 545, "#D8DEE9");

@@ -23,9 +23,9 @@ Traceability relation weights come only from `traceability.keys[]`; maintained n
 
 ## Impact Ranking Compatibility
 
-The complete `impactRanking` namespace is non-blocking. Its presence, shape, retired fields, and unknown nested fields never produce validation errors or warnings. Retired tuning and boost fields are ignored, omitted from resolved/init output, and contribute no score.
+`impactRanking` is optional. When present, it must be an object whose only supported key is `semantic`. Retired tuning and boost fields and other unknown keys are validation errors.
 
-`impactRanking.semantic` may control the request-local vector overlay with a valid boolean `enabled`, cosine `threshold` from `0` to `1`, and integer `topKPerFile` from `0` to `20`. Invalid values silently fall back to defaults. Lexical-only `signals` and `includeArchiveBodies` fields are ignored. Model, dimensions, provider, profile strategy, and vector relation weight are fixed policy rather than public configuration. Semantic evidence does not restore a separate score bonus.
+`impactRanking.semantic` may control the request-local vector overlay with a valid boolean `enabled`, cosine `threshold` from `0` to `1`, and integer `topKPerFile` from `0` to `20`. Malformed values and unknown keys (including `signals` and `includeArchiveBodies`) are rejected. Omitted controls use defaults. Model, dimensions, provider, profile strategy, and vector relation weight are fixed policy rather than public configuration. Semantic evidence does not restore a separate score bonus.
 
 ## Ranking And Selection
 

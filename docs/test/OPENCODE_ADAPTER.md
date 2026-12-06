@@ -15,7 +15,7 @@ See [behavior](../spec/OPENCODE_ADAPTER.md) and
 - [`jsonc-edit.test.mjs`](../../packages/cli/test/adapters/jsonc-edit.test.mjs) and
   [`installer-lifecycle.test.mjs`](../../packages/cli/test/adapters/installer-lifecycle.test.mjs)
   cover project and user destinations, byte-preserving narrow config edits,
-  ownership, legacy conflicts, and uninstall.
+  ownership, unmanaged current-entry conflicts, and uninstall.
 - [`runtime-smoke.test.mjs`](../../packages/cli/test/adapters/runtime-smoke.test.mjs)
   launches MCP through the installed plugin. The
   [package contract test](../../packages/cli/test/adapters/packaging-contract.test.mjs)

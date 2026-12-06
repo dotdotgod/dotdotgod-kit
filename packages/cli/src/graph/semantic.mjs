@@ -56,7 +56,7 @@ function semanticProfileForFile(fileNode, graph) {
   return profile;
 }
 
-function semanticRelationForProfiles(source, target, scores) {
+function semanticRelationForProfiles(scores) {
   if (scores.package >= 0.5) return 'mentions_package';
   return 'semantic_similarity';
 }
@@ -85,7 +85,7 @@ export function addDeterministicSemanticEdges(graph, config = defaultMemoryConfi
       if (score < threshold) continue;
       const matchedTerms = intersectTokens(source.allTokens, target.allTokens).slice(0, 12);
       if (matchedTerms.length === 0) continue;
-      const relation = semanticRelationForProfiles(source, target, scores);
+      const relation = semanticRelationForProfiles(scores);
       const signals = weighted.filter(([, value]) => value > 0).map(([signal]) => signal);
       candidates.push({ target, relation, score, matchedTerms, signals });
     }

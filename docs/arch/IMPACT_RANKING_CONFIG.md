@@ -39,7 +39,7 @@ Low-actionability and semantic-only counters remain diagnostics. Bounded output 
 
 ## Configuration Boundary
 
-The complete `impactRanking` namespace is non-blocking compatibility input: retired, unknown, malformed, and unsupported values never fail project validation. Fixed ranking policy ignores retired tuning and boost fields. Valid `impactRanking.semantic` values control request-local vector candidates through `enabled`, cosine threshold, and top-K; invalid values fall back to defaults. Vector preparation reuses the documentation query cache asynchronously, then supplies an ephemeral overlay to the synchronous report/PPR core. Each traversal edge uses built-in vector relation weight multiplied by cosine similarity. The indexed graph and changed-file text/vectors remain unmodified; failures produce structural-only results. Lexical semantic edges and lexical-only configuration fields are ignored.
+Config admits only `impactRanking.semantic.{enabled,threshold,topKPerFile}`. Omitted values use defaults; retired, unknown, and malformed inputs fail validation. Vector preparation reuses the documentation query cache asynchronously, then supplies an ephemeral overlay to the synchronous report/PPR core. Each traversal edge uses built-in vector relation weight multiplied by cosine similarity. The indexed graph and changed-file text/vectors remain unmodified; failures produce structural-only results. There are no lexical semantic edges or lexical-only configuration controls.
 
 Read-only graph diagnostics expose method, caps, and internal reference. `config init` does not serialize internal ranking constants.
 

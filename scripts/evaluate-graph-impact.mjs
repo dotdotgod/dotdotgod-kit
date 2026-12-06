@@ -25,7 +25,7 @@ const SEEDS = [
     should: ['docs/arch/EXTENSION_ARCHITECTURE.md', 'docs/test/MANUAL_SMOKE.md'],
   },
   {
-    seed: 'packages/pi/extensions/load-project/utils.ts',
+    seed: 'packages/pi/extensions/load-project/prompt.ts',
     must: ['packages/pi/test/load-project-utils.test.ts', 'packages/pi/extensions/load-project/index.ts', 'docs/spec/LOAD_PROJECT.md'],
     should: ['docs/arch/EXTENSION_ARCHITECTURE.md', 'docs/test/CONTEXT_MEASUREMENT.md', 'packages/cli/assets/workflows/load.md'],
   },
@@ -42,7 +42,7 @@ const SEEDS = [
   {
     seed: 'docs/test/CONTEXT_MEASUREMENT.md',
     must: ['scripts/measure-context.mjs', 'docs/plan/context-metrics-follow-up/README.md'],
-    should: ['docs/archive/report/context-metrics/README.md', 'docs/spec/LOAD_PROJECT.md', 'packages/pi/extensions/load-project/utils.ts', 'docs/test/README.md'],
+    should: ['docs/archive/report/context-metrics/README.md', 'docs/spec/LOAD_PROJECT.md', 'packages/pi/extensions/load-project/prompt.ts', 'packages/pi/extensions/load-project/snapshot.ts', 'docs/test/README.md'],
   }, 
   {
     seed: 'package.json',

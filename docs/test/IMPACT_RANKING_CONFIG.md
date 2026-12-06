@@ -2,14 +2,14 @@
 
 ## Scope
 
-Verify fixed PPR-only connection scoring, memory policy, dynamic traceability relation weights, migration of retired ranking config, explainable output, and calibration invariants.
+Verify fixed PPR-only connection scoring, memory policy, dynamic traceability relation weights, rejection of retired ranking config, explainable output, and calibration invariants.
 
 ## Automated Coverage
 
 | Area | Expected coverage |
 | --- | --- |
 | Fixed policy | Connection cap `80`, memory cap `20`, damping/iterations/tolerance, and internal reference `0.4` are deterministic and read-only. |
-| Compatibility config | Any `impactRanking` value, shape, retired field, or unknown nested field is non-blocking; retired fields behave like absence and remain omitted from resolved/init output. |
+| Strict config | Reject malformed shapes, retired fields, unknown keys at either level, and invalid semantic values. Defaults and generated config contain only supported semantic controls. |
 | Vector semantic boundary | Valid enabled/threshold/top-K values apply; malformed values fall back to defaults, lexical-only fields are ignored, request-local edges add no semantic score bucket, and failures retain structural results. |
 | Dynamic weights | Configured traceability relations exclusively supply their PPR weights; zero weight disables traversal. |
 | Score breakdown | Seeds score `100`; non-seeds expose connection probability/reference/PPR, memory priority/adjustment, and optional direct evidence. |
@@ -45,7 +45,7 @@ node --test packages/cli/test/{impact-references,impact-ppr-prepared,impact-vect
 - Compare prepared PPR against the uncached ranking oracle for one, two and twenty seeds. Check raw scores and ordering, aggregate vs seed-local overlay weights, and the single-seed case with zero combined slots but five per-seed slots and correct omissions.
 - The D1 cold fixture must return structural results with semantic status `unavailable`, zero inference and no SQLite/lock creation. With a prepared corpus, assert one batched **query** embed and zero document embeds, exact per-file cosine maxima and deterministic ties. Assert that the reader closes before inference and changed-profile canaries never reach disk or diagnostics.
 - `impact-query-vector-cache.test.mjs`: overlapping, reordered and edited seeds must embed 5, 1, 0, 0 and 1 query inputs, no documents. Compare per-seed scores, order and warnings with bypass. Check privacy canaries, byte limits, active expiry, abort, eviction and unsafe aliases. Use an existing offline model for ONNX parity.
-- Backdated same-size doc edits must exclude stale vectors immediately. Replace SQLite at the same path with the same profile, source hashes and row IDs but different vectors: the new instance must invalidate reuse and change the expected winner. Test legacy replacement bypass, malformed batch recovery and abort. Compare scores to independent dot products.
+- Backdated same-size doc edits must exclude stale vectors immediately. Replace SQLite at the same path with the same profile, source hashes and row IDs but different vectors: the new instance must invalidate reuse and change the expected winner. Test ignored legacy artifacts, malformed batch recovery and abort. Compare scores to independent dot products.
 - For warm compact reports, compare to an uncached result and record hits, misses, bypasses and eviction. Include reordered seeds, same-path and unindexed seed edits, heading-only edits, denied and restored unindexed targets, coarse stats, target removal/restoration, policy/profile changes, more than 512 external targets, transient inference failure and more than 32 distinct entries. A bypass is not a hit. Same-seed eligible hits skip ranking and inference; different seeds can reuse M1 without reusing the report.
 
 See [CLI interface fixtures](CLI_INTERFACE.md#impact-and-index-fixtures) for output parity and advisory clearance.

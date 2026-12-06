@@ -2,14 +2,11 @@
 
 Pi extension that starts a project-memory loading turn for the current working directory.
 
-See `docs/spec/LOAD_PROJECT.md` for behavior and `docs/arch/EXTENSION_ARCHITECTURE.md` for extension boundaries.
+See the [Load spec](../../../../docs/spec/LOAD_PROJECT.md) and [extension architecture](../../../../docs/arch/EXTENSION_ARCHITECTURE.md).
 
 ## Commands
 
-- `/load` — compatibility full-load command with duplicate-command conflict handling.
-- `/dd:load` — stable namespaced full-load command.
-
-Both commands produce full reporting. Free-form arguments are query text and never change the mode. Compact rendering remains an internal detail of the separate global automatic project-memory loader; there is no public compact slash command. Automatic tool results retain complete content for the agent while the Pi TUI shows three lines by default and expands or collapses through the configured `app.tools.expand` keybinding (`Ctrl+O` by default). Explicit and automatic loads expose `Help: dotdotgod --help` as optional discovery guidance without reporting CLI installation status or requiring Help execution.
+`/dd:load [focus]` produces a full report. Free-form arguments are query text and never change the mode. The separate `project_memory_load` tool produces compact output; `/dd:load:compact` is not registered. Automatic tool results retain complete content for the agent while the Pi TUI shows three lines by default and expands or collapses through the configured `app.tools.expand` keybinding (`Ctrl+O` by default). Explicit and automatic loads expose `Help: dotdotgod --help` as optional discovery guidance without reporting CLI installation status or requiring Help execution.
 
 ## Documentation Map And Query
 
@@ -45,6 +42,5 @@ The agent follows local README indexes, reads spec/test/architecture bodies sele
 
 ## Notes
 
-- `/load` may conflict with another extension, so `/dd:load` is always registered as the stable alias.
-- `load.pinnedPaths` and `load.pinnedBodies` remain config compatibility fields but do not affect Load output.
-- Explicit full loads and internal automatic compact loads share discovery and query behavior; only report detail differs.
+- The former `/load` alias is not registered. Remove `load.pinnedPaths` and `load.pinnedBodies` from project config.
+- The slash command uses a shared-only map and prepared-only CLI query. The compact tool uses MCP `project_load`.

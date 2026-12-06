@@ -1,9 +1,9 @@
 import { posix } from 'node:path';
 import { cachedDocument, containedStat, documentationChunks, documentationPolicy, inspectFile, pathEligibility } from '../storage/change-detector.mjs';
-import { inspectIndexPath, openReadOnly } from '../storage/index-store.mjs';
+import { inspectIndexPath } from '../storage/index-store.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
 import { externalDocAreaSpecs, isSharedMemoryPath, resolveDocumentationDirectory } from '../memory/corpus.mjs';
-import { buildOutlines, outlineChunks, outlineRecord, readLegacyOutlines } from '../symbols/store.mjs';
+import { buildOutlines, outlineChunks, outlineRecord } from '../symbols/store.mjs';
 import { addOutlineGraph } from '../symbols/graph.mjs';
 
 export const resultKey = (chunk) => chunk.kind === 'symbol' ? chunk.id : chunk.path;
@@ -59,14 +59,11 @@ export async function projectCorpus(root, scope, readOnly, { preparedOnly = fals
   const eligible = pathEligibility(root, config, scope);
   const allowPath = (path, kind) => (!shared || isSharedMemoryPath(path, config)) && eligible(path, kind);
   const outlines = scope === 'docs' || readOnly || preparedOnly ? null : await buildOutlines(root, { persist: !stageOutlines });
-  const indexExists = inspectIndexPath(root).exists;
-  const legacy = scope === 'docs' || indexExists ? null : readLegacyOutlines(root);
-  const legacyFiles = legacy?.files.filter(({ path }) => allowPath(path, 'code') && containedStat(root, path));
-  return { config, outlines, indexExists, legacy: legacy && { ...legacy, files: legacyFiles }, allowPath,
+  return { config, outlines, allowPath,
     chunks(store, kinds = ['docs', 'code']) {
       return [
         ...(scope === 'code' || !kinds.includes('docs') ? [] : documentationChunks(root, config, store, !shared, signal)),
-        ...(kinds.includes('code') ? outlineChunks({ files: (outlines?.files ?? legacyFiles ?? []).filter(({ path }) => allowPath(path, 'code')) }) : []),
+        ...(kinds.includes('code') ? outlineChunks({ files: (outlines?.files ?? []).filter(({ path }) => allowPath(path, 'code')) }) : []),
       ];
     },
   };

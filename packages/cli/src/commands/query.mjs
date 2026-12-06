@@ -1,15 +1,15 @@
 import { resolve } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { DotdotgodServiceError } from './map.mjs';
-import { readPreparedVectorSnapshot, sqliteVectorSnapshot, vectorCacheSession } from '../query/cache-session.mjs';
+import { sqliteVectorSnapshot, vectorCacheSession } from '../query/cache-session.mjs';
 import { usage } from '../cli/usage.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
 import { refreshDocs, documentationChunks, docsPolicy } from '../storage/change-detector.mjs';
-import { chunkCorpus, openReadOnly, openWriter } from '../storage/index-store.mjs';
+import { chunkCorpus, inspectIndexPath, openReadOnly, openWriter } from '../storage/index-store.mjs';
 import { ftsCandidates } from '../storage/fts-search.mjs';
 import { resolveEmbedder, withEmbeddingOperation } from '../query/embedder.mjs';
 import { DEFAULT_EMBEDDING_PROFILE, embeddingProfileIdentity, resolveEmbeddingProfile } from '../query/embedding-config.mjs';
-import { isValidNormalizedVectorValues, profileFingerprint, writeVectorCache } from '../query/store.mjs';
+import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
 
 import { projectCorpus, keywordCandidates, fuseCandidates, attachRelationships, indexPathFilter } from '../query/hybrid.mjs';
 
@@ -103,14 +103,6 @@ export function rankVectorFiles(queryVector, index) {
   return results;
 }
 
-function lexicalBoost(query, chunk) {
-  const terms = new Set(query.toLowerCase().split(/[^\p{L}\p{N}_.:/-]+/u).filter((term) => term.length > 1));
-  if (!terms.size) return 0;
-  const haystack = `${chunk.path} ${chunk.heading}`.toLowerCase();
-  let matches = 0; for (const term of terms) if (haystack.includes(term)) matches += 1;
-  return Math.min(0.08, (matches / terms.size) * 0.08);
-}
-
 async function awaitEmbedding(signal, start) {
   if (!signal) return start();
   signal.throwIfAborted();
@@ -198,20 +190,9 @@ export async function buildVectorIndex(root, embedOrOptions = {}) {
     rows.forEach((row, index) => vectors.set(row, index * dimensions));
     const storedChunks = chunks.map(({ passage, ...chunk }) => chunk);
     const metadata = { provider: resolved.profile.provider, model: resolved.profile.model, dimensions, profileFingerprint: profileFingerprint(resolved.identity), excluded: exclude, embedded: missing.length, reused: chunks.length - missing.length, diagnostics: { ...diagnostics, corpora: counters } };
-    const manifest = dimensions && options.exportLegacy ? writeVectorCache(root, storedChunks, vectors, metadata) : { chunks: chunks.length, ...metadata };
+    const manifest = { chunks: chunks.length, ...metadata };
     return { chunks: storedChunks, vectors, manifest, embedding: resolved };
   });
-}
-
-export async function queryDocumentation(root, query, options = {}) {
-  const limit = options.limit ?? DEFAULT_LIMIT;
-  const index = await buildVectorIndex(root, { ...options, exportLegacy: true });
-  const [queryVector] = await index.embedding.embed([query], 'query');
-  const dimensions = index.manifest.dimensions;
-  assertVector(queryVector, dimensions, 'Query vector');
-  const results = rankVectorFiles(queryVector, index).map((chunk) => ({ ...chunk, score: Number((chunk.vectorScore + lexicalBoost(query, chunk)).toFixed(6)), vectorScore: Number(chunk.vectorScore.toFixed(6)) }))
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
-  return { ok: true, command: 'query', root, query, provider: index.embedding.profile.provider, model: index.embedding.profile.model, embeddingSource: index.embedding.source, dimensions, limit, index: index.manifest, results };
 }
 
 export async function queryProject(root, query, options = {}) {
@@ -283,7 +264,7 @@ async function queryWithEmbedding(root, query, options) {
         } else if (preparedOnly) {
           const identity = embeddingProfileIdentity(profile);
           const prepared = store ? sqliteVectorSnapshot(root, store, identity, corpora, allowed, limit, { lazyGraph: true })
-            : corpus.indexExists ? { ready: false, reason: 'unusable' } : readPreparedVectorSnapshot(root, identity, corpus.chunks(), corpora);
+            : { ready: false, reason: inspectIndexPath(root).exists ? 'unusable' : 'missing' };
           if (!prepared.ready) throw new Error(`Prepared snapshot not ready (${prepared.reason}).`);
           const { dimensions } = prepared.manifest;
           const cache = options.queryVectorCache;
@@ -293,18 +274,16 @@ async function queryWithEmbedding(root, query, options) {
           const embedPromise = cached ? null : (async () => {
             const embedding = await awaitEmbedding(signal, () => resolveEmbedder(root, embeddingOptions));
             index = { ...prepared, embedding };
-            if (prepared.rank || prepared.chunks.length) {
-              const [queryVector] = await awaitEmbedding(signal, () => embedding.embed([query], 'query'));
-              assertVector(queryVector, dimensions, 'Query vector');
-              return cache ? Float32Array.from(queryVector) : queryVector;
-            }
+            const [queryVector] = await awaitEmbedding(signal, () => embedding.embed([query], 'query'));
+            assertVector(queryVector, dimensions, 'Query vector');
+            return cache ? Float32Array.from(queryVector) : queryVector;
           })();
           if (embedPromise) {
             void embedPromise.catch(() => {});
             await yieldTurn();
           } else index = { ...prepared, embedding: { profile, source } };
           signal?.throwIfAborted();
-          prepared.prepareGraph?.();
+          prepared.prepareGraph();
           if (search !== 'vector') {
             readingKeyword = true;
             keyword = readKeyword();
@@ -313,7 +292,7 @@ async function queryWithEmbedding(root, query, options) {
           const queryVector = cached ?? await embedPromise;
           signal?.throwIfAborted();
           if (queryVector) {
-            vector = rank(queryVector);
+            vector = prepared.rank(queryVector);
             if (!cached && vector.length) cache?.set(cacheKey, queryVector, generation);
           }
         } else {
@@ -362,13 +341,12 @@ async function queryWithEmbedding(root, query, options) {
         keyword = keyword.filter(hit => chunkCorpus(hit) !== 'docs' || live(hit.path, 'docs'));
       }
     }
-    const results = attachRelationships(fuseCandidates(keyword, vector, limit), corpus.legacy, scope === 'docs' ? null : store, allowed).map(({ passage, ...result }) => result);
+    const results = attachRelationships(fuseCandidates(keyword, vector, limit), null, scope === 'docs' ? null : store, allowed).map(({ passage, ...result }) => result);
     let summary = null;
-    if (scope !== 'docs') {
-      const rows = store?.meta('outline_policy') ? store.sql("SELECT path,status FROM files WHERE kind='code' AND status IN ('failed','partial','unsupported') ORDER BY path").all()
-        : corpus.legacy?.files.filter((file) => file.status !== 'parsed');
-      if (rows) summary = { refresh: corpus.outlines?.refresh,
-        indexedFiles: store ? Number(store.meta('outline_count') ?? 0) : corpus.legacy.files.length,
+    if (scope !== 'docs' && store?.meta('outline_policy')) {
+      const rows = store.sql("SELECT path,status FROM files WHERE kind='code' AND status IN ('failed','partial','unsupported') ORDER BY path").all();
+      summary = { refresh: corpus.outlines?.refresh,
+        indexedFiles: Number(store.meta('outline_count') ?? 0),
         diagnostics: rows.filter(({ path }) => corpus.allowPath(path, 'code')).map(({ path, status }) => ({ path, status })) };
     }
     return { ...response,

@@ -47,7 +47,7 @@ function attach(view) {
     // weight wins; ties use relation ID for deterministic styling.
     const filtered = selectTraceability(this.graph, options);
     const allEndpoints = new Set(this.graph.edges.flatMap(e => [e.source, e.target]));
-    const relations = filtered.edges.map(e => [e.source, e.target, e.relation, e.weight, parseInt(e.color.slice(1), 16)]);
+    const relations = filtered.edges.map(e => [e.source, e.target, e.weight, parseInt(e.color.slice(1), 16)]);
     const r = view.renderer;
     const original = r.setData;
     const originalArrow = r.fShowArrow;
@@ -171,7 +171,7 @@ function attach(view) {
           hooks.delete(link);
         }
       }
-      for (const [source, target, relation, weight, color] of relations) {
+      for (const [source, target, weight, color] of relations) {
         const link = r.nodeLookup[source]?.forward[target];
         if (!link || hooks.has(link)) continue;
         const render = link.render;

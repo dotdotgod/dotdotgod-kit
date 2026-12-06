@@ -2,16 +2,19 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { execSync } from 'node:child_process';
+import { runSharedDocumentationMap } from '../packages/pi/extensions/load-project/map.ts';
+import { buildLoadPrompt } from '../packages/pi/extensions/load-project/prompt.ts';
+import { collectSnapshot } from '../packages/pi/extensions/load-project/snapshot.ts';
+import { buildPlanModeContextPrompt } from '../packages/pi/extensions/plan-mode/prompts.ts';
+import { readPlanRoutes } from '../packages/pi/extensions/plan-mode/runtime/paths.ts';
 
 const root = process.cwd();
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
-const asMarkdown = args.includes('--markdown') || !asJson;
 const outputIndex = args.indexOf('--output');
 const outputPath = outputIndex >= 0 ? args[outputIndex + 1] : undefined;
 const outputDirIndex = args.indexOf('--output-dir');
 const outputDir = outputDirIndex >= 0 ? args[outputDirIndex + 1] : undefined;
-const datedOutput = args.includes('--dated-output');
 const includeArchive = args.includes('--include-archive');
 const impactChangedIndex = args.indexOf('--impact-changed');
 const impactChangedPath = impactChangedIndex >= 0 ? args[impactChangedIndex + 1] : 'packages/cli/src/core.mjs';
@@ -41,22 +44,6 @@ function measureFiles(name, files, notes) {
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   return { name, files: existing.length, characters: chars, words, approxTokens: Math.ceil(chars / 4), notes };
 }
-function listMarkdownFiles(directory, limit = 20) { return walkMarkdown(directory, limit); }
-function extractBacktickExport(path, name) {
-  const text = read(path);
-  const pattern = 'export const ' + name + ' = `([\\s\\S]*?)`;';
-  const match = text.match(new RegExp(pattern));
-  return match ? match[1] : '';
-}
-function buildLoadPrompt() {
-  const present = markerFiles.filter((f) => existsSync(join(root, f)));
-  const missing = markerFiles.filter((f) => !existsSync(join(root, f)));
-  const directories = memoryDirectories.map((directory) => ({ path: directory, exists: existsSync(join(root, directory)), markdownFiles: listMarkdownFiles(directory) }));
-  const presentText = present.length ? present.map((f) => `- ${f}`).join('\n') : '- none';
-  const missingText = missing.length ? missing.map((f) => `- ${f}`).join('\n') : '- none';
-  const directorySummary = directories.map((d) => !d.exists ? `- ${d.path}: missing` : d.markdownFiles.length === 0 ? `- ${d.path}: no markdown files` : `- ${d.path}:\n${d.markdownFiles.map((f) => `  - ${f}`).join('\n')}`).join('\n');
-  return `Load the dotdotgod project memory.\nCurrent working directory: ${root}\n\nDetected memory files:\n${presentText}\n\nMissing baseline files:\n${missingText}\n\nDocumentation map:\n${directorySummary}\n\nInstructions:\n1. Preserve user changes and do not modify project files.\n2. Use the documentation map as the shared project table of contents.\n3. Read AGENTS.md, README.md, and docs/README.md only when not already clear.\n4. Read document bodies selectively through README routing or focused query results.\n5. Inspect plan and archive local memory only when directly relevant.\n6. Report narrative project context rather than cache or graph statistics.`;
-}
 function git(cmd) { try { return execSync(`git ${cmd}`, { cwd: root, encoding: 'utf8', stdio: ['ignore','pipe','ignore'] }).trim(); } catch { return undefined; } }
 function cliJson(args) {
   try { return JSON.parse(execSync(`${process.execPath} packages/cli/bin/dotdotgod.mjs ${args}`, { cwd: root, encoding: 'utf8', stdio: ['ignore','pipe','ignore'] })); }
@@ -71,9 +58,12 @@ const defaultDocs = memoryDirectories.flatMap((d) => walkMarkdown(d));
 const archiveAll = walkMarkdown('docs/archive');
 const archiveIndex = archiveAll.filter((f) => f === 'docs/archive/README.md');
 const archiveBody = archiveAll.filter((f) => f !== 'docs/archive/README.md');
-const loadPrompt = buildLoadPrompt();
-const planModeFullPrompt = extractBacktickExport('packages/pi/extensions/plan-mode/utils.ts', 'PLAN_MODE_FULL_CONTEXT_PROMPT');
-const planModeCompactPrompt = extractBacktickExport('packages/pi/extensions/plan-mode/utils.ts', 'PLAN_MODE_COMPACT_CONTEXT_PROMPT');
+const documentationMap = runSharedDocumentationMap(root, 5);
+const snapshot = collectSnapshot(root, { includeDirectories: !documentationMap.ok });
+const loadPrompt = buildLoadPrompt(root, '', snapshot, undefined, { mode: 'full', documentationMap });
+const { documentationRoot, planDirectory } = readPlanRoutes(root);
+const planModeFullPrompt = buildPlanModeContextPrompt(false, undefined, documentationRoot, planDirectory);
+const planModeCompactPrompt = buildPlanModeContextPrompt(true, undefined, documentationRoot, planDirectory);
 const graphImpactSample = impactChangedPath && existsSync(join(root, impactChangedPath)) ? cliJson(`graph impact . --changed ${JSON.stringify(impactChangedPath)} --json`) : null;
 const graphImpactText = graphImpactSample ? JSON.stringify(graphImpactSample) : '';
 const graphImpactCompactSample = impactChangedPath && existsSync(join(root, impactChangedPath)) ? cliText(`graph impact . --changed ${JSON.stringify(impactChangedPath)} --yml`) : '';

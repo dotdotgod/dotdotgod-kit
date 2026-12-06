@@ -7,7 +7,7 @@ Use these checks when changing Pi's mode-neutral automatic project-memory assess
 1. Install the local adapter with `pi install /path/to/dotdotgod/packages/pi`. Start a fresh ordinary-mode Pi session in an initialized disposable project with no project or global decision profile.
 2. Submit a substantive request. Expect no automatic load hint or provider call in default `manual` mode. Confirm `project_memory_load` is available despite startup context files; ask Pi to use it with a concise focus and confirm it succeeds and work continues.
 3. In a fresh session with explicit `decision.mode: "advisory"`, expect a non-forcing `project-memory-context` hint with `display: false` that does not render as user text.
-4. In another fresh session with explicit `decision.mode: "always"`, confirm the one-time forced-load instruction and a successful tool call before substantive work.
+4. In a disposable config, verify `decision.mode: "always"` and `decision.fallback: "always"` are rejected, not treated as forced-load policy.
 5. In each run the submitted user text and images stay unchanged, with no project-memory marker.
 6. Confirm the pending tool disappears after successful completion.
 7. Confirm the completed tool result shows at most three lines in the Pi TUI, includes the configured expansion hint, expands to the complete result with `Ctrl+O` by default, and collapses again with the same keybinding.
@@ -22,10 +22,10 @@ Use these checks when changing Pi's mode-neutral automatic project-memory assess
 
 ## Opt-Out And Failure Recovery
 
-1. With `advisory` or `always` configured, start a request with `/dd:no-load`, `dd:no-load`, or `/no-load` and confirm guidance is skipped for that request.
+1. With `advisory` configured, start a request with `/dd:no-load`, `dd:no-load`, or `/no-load` and confirm guidance is skipped for that request.
 2. Interrupt or fail a pending Load before completion and confirm the tool remains retryable.
 3. Confirm duplicate in-flight calls are rejected.
-4. Run `/load` and `/dd:load` separately and confirm both explicit full-load commands remain available regardless of automatic state.
+4. Run `/dd:load` and confirm the full report is available regardless of automatic state. Confirm this package registers neither `/load` nor `/dd:load:compact`.
 
 ## Focused Verification
 

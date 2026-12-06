@@ -45,7 +45,8 @@ test('settings normalize corrupt state and drop obsolete absolute paths', () => 
   const options = normalizeOptions({ graphFile: '/private/file.json', graphPath: '../bad.json', disabledRelations: null, showFiles: false, showLegend: 'no' });
   assert.equal(options.graphPath, '.dotdotgod/traceability.json');
   assert.deepEqual(options.disabledRelations, []);
-  assert.equal(options.documentsOnly, true);
+  assert.equal(options.documentsOnly, false);
+  assert.equal(normalizeOptions({ documentsOnly: true }).documentsOnly, true);
   assert.equal(options.showLegend, true);
   assert.equal('graphFile' in options, false);
   assert.deepEqual(normalizeOptions({ disabledRelations: ['a', null, 1] }).disabledRelations, ['a']);

@@ -1,6 +1,6 @@
 """Advisory impact path validation, SQLite v3 store, and display formatting."""
 from contextlib import closing
-import hashlib, json, os, posixpath, re, sqlite3, stat, time, uuid
+import hashlib, json, os, posixpath, re, sqlite3, stat, tempfile, time, uuid
 from pathlib import Path
 
 RETENTION_MS, MAX_CONFIG_BYTES = 86_400_000, 262_144
@@ -14,9 +14,9 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 EXCLUDED_DIRS = frozenset(".git .dotdotgod node_modules vendor .venv venv target dist build coverage .next .turbo .cache .pytest_cache __pycache__".split())
 SECRET = re.compile(r"(^|/)(?:\.env[^/]*|(?:\.npmrc|\.pypirc|id_rsa|id_dsa|id_ed25519|credentials?|secrets?)(?=\.|/|$))", re.I)
 PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$", re.MULTILINE)
-CREATE_PENDING = "CREATE TABLE IF NOT EXISTS pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))"
-CREATE_PLAN_NOTICES = "CREATE TABLE IF NOT EXISTS plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
-CREATE_LOAD_STATE = """CREATE TABLE IF NOT EXISTS load_state (
+CREATE_PENDING = "CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))"
+CREATE_PLAN_NOTICES = "CREATE TABLE plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
+CREATE_LOAD_STATE = """CREATE TABLE load_state (
   session TEXT PRIMARY KEY,
   assessed INTEGER NOT NULL DEFAULT 0 CHECK (assessed IN (0,1)),
   loaded INTEGER NOT NULL DEFAULT 0 CHECK (loaded IN (0,1)),
@@ -30,8 +30,29 @@ CREATE_LOAD_STATE = """CREATE TABLE IF NOT EXISTS load_state (
 )"""
 
 
-def _pending_columns(conn):
-    return {row[1] for row in conn.execute("PRAGMA table_info(pending)")}
+V3_COLUMNS = {
+    "pending": "session path revision fingerprint created_at expires_at notified",
+    "plan_notices": "session fingerprint notified created_at expires_at",
+    "load_state": "session assessed loaded notified skip_count last_prompt_hash inflight_token inflight_until created_at expires_at",
+}
+
+
+LOAD_ZERO_DEFAULTS = frozenset("assessed loaded notified skip_count inflight_until".split())
+
+
+def _require_v3(conn):
+    for table, columns in V3_COLUMNS.items():
+        rows = list(conn.execute(f"PRAGMA table_info({table})"))
+        actual = {row[1]: row[5] for row in rows}
+        expected = {name: 1 if name == "session" else 2 if table == "pending" and name == "path" else 0
+                    for name in columns.split()}
+        invalid_load = table == "load_state" and any(
+            (notnull != 1 or default != "0") if name in LOAD_ZERO_DEFAULTS
+            else name in ("created_at", "expires_at") and notnull != 1
+            for _, name, _, notnull, default, _ in rows)
+        if actual != expected or invalid_load:
+            raise sqlite3.OperationalError(f"Incompatible impact database schema; expected complete v3 table {table}.")
+
 
 def _valid_text(value):
     return isinstance(value, str) and value.strip() and not UNSAFE_PATH.search(value)
@@ -313,30 +334,46 @@ class ImpactStore:
         self.root, self.session_id = Path(root).resolve(), session_id
         self.path = self.root / ".dotdotgod" / "context" / "impact.sqlite"
 
-    def _ensure_schema(self, conn, now):
-        conn.execute(CREATE_PENDING)
-        conn.execute(CREATE_PLAN_NOTICES)
-        conn.execute(CREATE_LOAD_STATE)
-        cols = _pending_columns(conn)
-        if "created_at" not in cols: conn.execute("ALTER TABLE pending ADD COLUMN created_at INTEGER")
-        if "expires_at" not in cols:
-            conn.execute("ALTER TABLE pending ADD COLUMN expires_at INTEGER")
-            conn.execute("UPDATE pending SET created_at = COALESCE(created_at, ?), expires_at = ? WHERE expires_at IS NULL", (now, now + RETENTION_MS))
-        if "notified" not in cols: conn.execute("ALTER TABLE pending ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
-        for table in ("pending", "plan_notices", "load_state"):
-            conn.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (now,))
+    def _reject_orphan_sidecars(self):
+        if any(os.path.lexists(f"{self.path}{suffix}") for suffix in ("-wal", "-shm", "-journal")) and not self.path.exists():
+            raise sqlite3.OperationalError(f"Orphan SQLite sidecars at {self.path}; preserve/quarantine before creating an impact store.")
+
+    def _publish_fresh(self):
+        self._reject_orphan_sidecars()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".impact-", dir=self.path.parent) as directory:
+            temporary = Path(directory) / "impact.sqlite"
+            with closing(sqlite3.connect(temporary, isolation_level=None)) as conn:
+                conn.executescript(f"BEGIN IMMEDIATE; {CREATE_PENDING}; {CREATE_PLAN_NOTICES}; {CREATE_LOAD_STATE}; COMMIT;")
+                conn.execute("PRAGMA journal_mode=WAL")
+            # Match the JS publisher: never overwrite another creator's complete database.
+            self._reject_orphan_sidecars()
+            try:
+                os.link(temporary, self.path)
+            except FileExistsError:
+                pass
 
     def _open(self, write=False):
-        if not write:
-            if not self.path.exists():
+        if not self.path.exists():
+            if not write:
                 return None
-            # Immutable mode avoids creating sidecars for a checkpointed WAL database.
-            active = any(Path(f"{self.path}{suffix}").exists() for suffix in ("-wal", "-journal"))
-            mode = "?mode=ro" if active else "?mode=ro&immutable=1"
-            return sqlite3.connect(self.path.as_uri() + mode, uri=True, timeout=5.0, isolation_level=None)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
+            self._publish_fresh()
+        uri = self.path.as_uri()
+        # Immutable mode avoids creating sidecars for a checkpointed WAL database.
+        active = any(Path(f"{self.path}{suffix}").exists() for suffix in ("-wal", "-journal"))
+        mode = "?mode=ro" if active else "?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri + mode, uri=True, timeout=5.0, isolation_level=None)
         try:
+            _require_v3(conn)
+            if not write:
+                return conn
+        except Exception:
+            conn.close()
+            raise
+        conn.close()
+        conn = sqlite3.connect(uri + "?mode=rw", uri=True, timeout=5.0, isolation_level=None)
+        try:
+            _require_v3(conn)
             conn.execute("PRAGMA journal_mode=WAL")
             return conn
         except Exception:
@@ -353,7 +390,8 @@ class ImpactStore:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 now = int(time.time() * 1000)
-                self._ensure_schema(conn, now)
+                for table in V3_COLUMNS:
+                    conn.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (now,))
                 had = conn.execute("SELECT 1 FROM pending WHERE session=? AND expires_at > ? LIMIT 1", (self.session_id, now)).fetchone() is not None
                 for n, fp in entries:
                     conn.execute("INSERT OR REPLACE INTO pending (session,path,revision,fingerprint,created_at,expires_at,notified) VALUES (?, ?, ?, ?, ?, ?, 0)", (self.session_id, n, str(uuid.uuid4()), fp, now, now + RETENTION_MS))
@@ -369,11 +407,8 @@ class ImpactStore:
         rows = []
         if conn is not None:
             with closing(conn):
-                cols = _pending_columns(conn)
-                if cols:
-                    expiry = " AND expires_at > ?" if "expires_at" in cols else ""
-                    args = (self.session_id, int(time.time() * 1000)) if expiry else (self.session_id,)
-                    rows = conn.execute(f"SELECT path FROM pending WHERE session=?{expiry} ORDER BY path", args).fetchall()
+                rows = conn.execute("SELECT path FROM pending WHERE session=? AND expires_at > ? ORDER BY path",
+                                    (self.session_id, int(time.time() * 1000))).fetchall()
         routes = _impact_routes(self.root)
         names = [row[0] for row in rows if (target := _impact_target(self.root, row[0], routes)) and target[0] == row[0]]
         return {"ok": True, "count": len(names), "pending": [{"path": name} for name in names[:limit]], "truncated": len(names) > limit}

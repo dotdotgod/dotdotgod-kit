@@ -34,21 +34,17 @@ export class ProjectMemoryLifecycle {
 
 	restore(branch: readonly BranchEntry[]): void {
 		// The full branch includes ancestors omitted from the model context by compaction.
-		const data = branch.filter(entry => entry.type === "custom" && entry.customType === PROJECT_MEMORY_STATE_ENTRY).at(-1)?.data as
-			(Partial<Omit<ProjectMemoryState, "version">> & { version?: number }) | undefined;
-		const assessed = data?.assessed === true;
-		const pending = data?.pending === true;
-		const loaded = data?.version === 3 ? data.loaded === true
-			: (assessed && !pending) || branch.some(entry => entry.type === "custom" && entry.customType === "project-memory-load");
-		this.state = {
+		const data = branch.filter(entry => entry.type === "custom" && entry.customType === PROJECT_MEMORY_STATE_ENTRY).at(-1)?.data as Partial<ProjectMemoryState> | undefined;
+		const loaded = data?.loaded === true;
+		this.state = data?.version === 3 ? {
 			version: 3,
-			assessed: assessed || loaded,
+			assessed: data.assessed === true || loaded,
 			loaded,
-			notified: loaded || (data?.version === 3 && data.notified === true),
-			skipCount: data?.version === 3 ? data.skipCount ?? 0 : 0,
-			lastPromptHash: data?.version === 3 ? data.lastPromptHash ?? null : null,
-			pending: pending && !loaded,
-		};
+			notified: loaded || data.notified === true,
+			skipCount: data.skipCount ?? 0,
+			lastPromptHash: data.lastPromptHash ?? null,
+			pending: data.pending === true && !loaded,
+		} : { ...INITIAL_STATE };
 		this.assessment = undefined;
 	}
 

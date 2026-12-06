@@ -11,7 +11,6 @@ pi install /path/to/dotdotgod/packages/pi
 Load aliases:
 
 ```text
-/load
 /dd:load
 ```
 
@@ -36,7 +35,7 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 7. Run the [Plan Decision Wizard smoke tests](PLAN_DECISION_WIZARD.md): sequential choices/custom answers, Back/Next drafts, editable batch summary, native editor IME/paste, and cancellation.
 8. Confirm exactly one batch follow-up updates the plan before separate execution approval. New unresolved questions reopen the wizard; required deferred items remain blocking.
 9. Verify equivalent fallback, noninteractive safety, duplicate IDs, and stale-result rejection using the focused wizard smoke tests.
-12. While active plans exist, ask to start designing (`설계부터 진행하자`). Expect no review chooser. Interrupt a staged presentation before its final reply; expect no offer.
+12. While active plans exist, ask to start designing (for example, “start with the design”). Expect no review chooser. Interrupt a staged presentation before its final reply; expect no offer.
 15. For saved and chat targets, confirm TUI and RPC/native final review offers only Execute and Keep chatting (chat paging still has navigation). Choose Keep chatting or dismiss; confirm tools stay restricted, no follow-up is sent, and review does not reappear on its own. Reopen the review and select Execute once; expect exactly one execution handoff without another confirmation.
 16. Resize narrow/short terminals with long Korean content. Wizard wrapping, PgUp/PgDn and all keyboard actions must work; saved-plan review still scrolls and supports both final choices.
 17. Explain an investigation, ask a clarifying question, write a draft README or edit a support file without presenting it. Expect zero execution offers or handoffs, even with active plans on disk.
@@ -47,13 +46,13 @@ Check `pi --help`: dotdotgod adds `--dd-plan`, not `--plan`. `pi --dd-plan` star
 22. Submit request B immediately after request A; confirm advisory context uses B without a synthetic compaction-resume message or replay of A. Restore an old compaction snapshot and confirm planning is not blocked.
 23. With the CLI available, confirm first-turn context shaping adds bounded graph impact and reference expansion without running validate; without the CLI, Plan Mode continues.
 24. Confirm installed context tools and verified shell reads are allowed without prompting. Unknown commands and project CLI code are denied without grants. `init`, `config init`, chaining, redirects, pipes, substitutions and package-runner wrappers remain blocked.
-25. Default `manual` gives no automatic hint. With explicit `advisory`, confirm a hidden, non-forcing `project-memory-context` hint (`display: false`); with explicit `always`, confirm the one-time forced-load prompt. All preserve initial text/images. Ask Pi to use `project_memory_load`: focused context succeeds and planning resumes once; empty focus uses depth five. Plan Mode owns no load framing/classification.
+25. Default `manual` gives no automatic hint. With explicit `advisory`, confirm a hidden, non-forcing `project-memory-context` hint (`display: false`). All preserve initial text/images. Ask Pi to use `project_memory_load`: focused context succeeds and planning resumes once; empty focus uses depth five. Plan Mode owns no load framing/classification.
 26. Confirm later planning turns do not automatically repeat the one-shot planning advisory context refresh; global project-memory assessment remains independently owned.
 27. Confirm first-turn and later-turn hidden prompts use full and compact forms respectively while source/config mutation stays blocked.
 28. Confirm `pi --dd-plan --plan-extra-tools ctx_search,ctx_execute_file` adds only installed tools and renders the resolved tool list.
 29. Choose Execute with and without extracted todos; confirm normal tools, execution guidance, and one handoff. Force a checkpoint write failure; expect restricted tools and no handoff.
 30. With extracted todos, confirm execution context includes the active plan path.
-31. With classification enabled via explicit `advisory`, `always`, or `model`, reopen a dismissed offer and confirm exact named targets still work. With two plausible plans but no clear target, request review in TUI and headless mode. Expect one new README with a descriptive kebab-case slug, the reported path, and no chooser, review presentation, or implementation. Try an occupied slug (including an empty directory): expect a new slug or short suffix such as `-2` and unchanged existing plans. After a host write failure, verify the selected path stays locked and a retry cannot overwrite a destination that appeared meanwhile. Revise the saved plan and verify no duplicate. A missing named target reports the miss.
+31. With classification enabled via explicit `advisory` or `model`, reopen a dismissed offer and confirm exact named targets still work. With two plausible plans but no clear target, request review in TUI and headless mode. Expect one new README with a descriptive kebab-case slug, the reported path, and no chooser, review presentation, or implementation. Try an occupied slug (including an empty directory): expect a new slug or short suffix such as `-2` and unchanged existing plans. After a host write failure, verify the selected path stays locked and a retry cannot overwrite a destination that appeared meanwhile. Revise the saved plan and verify no duplicate. A missing named target reports the miss.
 32. In TUI and interactive RPC, test with no decision profile (default `manual`, no intent classifier call) and with a failing opt-in classifier. Present an active README and a plain-prose chat proposal without a command. Dismiss each, get an advisory reply, then ask in chat to see the choice again. Expect the same offer, not the later reply. Delete/change the README, drop the chat entry, or change branch/mode before reopening: expect no stale offer, substitute, or execution. Idle `/dd:plan <saved-README-path>` presents the exact active README without a model turn; missing or escaping paths do not substitute.
 33. Confirm advisory questions remain lightweight and implementation-looking requests become durable plans first.
 34. Start without baseline docs in ordinary mode and `pi --dd-plan`. Confirm global state persists, the initial input remains unchanged, the read-only load tool is available while initialized and unloaded even without a hidden instruction, and the original task resumes once after a successful load.

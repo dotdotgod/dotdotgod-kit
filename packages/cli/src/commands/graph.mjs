@@ -106,8 +106,7 @@ export async function runGraph(argv) {
   if (isServe && options.changed.length > 0) usage('graph serve now shows project traceability. Use graph impact for --changed analysis.', 'graph serve');
   if (isServe && !Number.isInteger(options.port)) usage('Invalid --port. Use an integer from 0 through 65535.', 'graph serve');
   if (isServe) {
-    options.changed = [...new Set(options.changed.map((path) => canonicalizeChangedPath(options.root, path)).filter(Boolean))];
-    const running = await startImpactGraphServer({ root: options.root, changed: options.changed, host: options.host, port: options.port });
+    const running = await startImpactGraphServer({ root: options.root, host: options.host, port: options.port });
     console.log(`graph serve: ${running.url}`);
     return;
   }

@@ -6,16 +6,13 @@ The Load workflow gives an agent narrative project context from maintained repos
 
 ## Commands
 
-Pi provides explicit full-load commands:
-
-- `/load`: compatibility full load
-- `/dd:load`: namespaced full load
+Pi provides `/dd:load [focus]` for explicit full Load. It does not register `/load` or `/dd:load:compact`.
 
 Explicit command delivery uses an internal structural marker that the global input handler strips before model processing. It marks the active branch loaded, preventing a second compact load for the same request.
 
-The built-in `manual` mode skips automatic load guidance, not explicit Load. Pi keeps `project_memory_load` active in initialized repositories while the branch is unloaded, in ordinary and Plan Mode. Opt-in `advisory` gives a hidden, non-forcing hint (`display: false`); `always` keeps Pi's one-time forced-load prompt. Request-local `/dd:no-load`, `dd:no-load`, or `/no-load` suppresses guidance, not the tool. User text and images are unchanged. For opt-in model triage and invalid-config behavior, see [Decision Config](DECISION_CONFIG.md).
+The built-in `manual` mode skips automatic load guidance, not explicit Load. Pi keeps `project_memory_load` active in initialized repositories while the branch is unloaded, in ordinary and Plan Mode. Opt-in `advisory` gives a hidden, non-forcing hint (`display: false`). Request-local `/dd:no-load`, `dd:no-load`, or `/no-load` suppresses guidance, not the tool. User text and images are unchanged. For opt-in model triage and invalid-config behavior, see [Decision Config](DECISION_CONFIG.md).
 
-The compact tool calls shared MCP `project_load`; concurrent loads are guarded. Tool or map failure leaves it active. A successful compact load, successful prefetch, or explicit full Load disables the tool for that branch. The `project-memory-auto-state` v3 entry is branch-local: restore and compaction keep reachable completion, not an abandoned sibling's. Legacy v2 restore also recognizes a reachable load entry. Plan Mode does not own load triage.
+The compact tool calls shared MCP `project_load`; concurrent loads are guarded. Tool or map failure leaves it active. A successful compact load, successful prefetch, or explicit full Load disables the tool for that branch. The `project-memory-auto-state` v3 entry is branch-local: restore and compaction keep reachable completion, not an abandoned sibling's. Older entries do not restore completion; load again if needed. Plan Mode does not own load triage.
 
 Claude Code and Codex provide generated Load commands or skills from `packages/cli/assets/workflows/load.md`. The workflow prefers the shared MCP `project_load` tool so a successful load can be tracked. It falls back to `dotdotgod map`, `dotdotgod query`, and README/local tree routing when the tool or CLI is unavailable.
 
@@ -45,35 +42,8 @@ Load detects the repository root, dirty worktree state, and baseline memory file
 
 Agents preserve existing user changes and avoid rereading baseline content already clear in the active branch. Pi uses reachable branch state to track completed loads; startup `contextFiles` are not load completion.
 
-## Documentation Map
 
-The shared CLI `map` command discovers Markdown below the configured documentation root and renders repository-relative paths as a prefix-compressed tree for every adapter. Pi invokes `map --json` through its source/package/global CLI resolver and retains a bounded local fallback for CLI-unavailable operation. Directory depth counts `docs/` as depth 1, `docs/spec/` as depth 2, and `docs/spec/plan-mode/` as depth 3 under the default root.
-
-Shared MCP `project_load` returns `ok: false`, `mapUnavailable.code: "MAP_UNAVAILABLE"`, an empty `documentationTree`, and `query: null` when map execution fails. It does not substitute an unconfigured `docs` tree or claim a successful empty map. Agents continue with settings-aware host file inspection and README routing. The service rejects invalid configuration and symlinked documentation roots before map discovery. If the configured root is absent, ordinary Load returns an empty map; focused Load also returns an empty query with a repository-selection hint, without traversing descendants or reading caches.
-
-`load.documentationSummary.exclude` filters complete subtrees from this shared map. Its default values are:
-
-- `docs/plan`
-- `docs/archive`
-
-Without arguments, Load requests `dotdotgod map <root> --depth 5 --json` and expands the tree through directory depth 5. At that boundary it lists every directly contained Markdown file and every immediate child directory, regardless of item count. Each child directory gets its own exact recursive directory and Markdown-file count for content hidden below the boundary; Load does not combine multiple children into one anonymous summary or recursively print their contents. It does not silently truncate by directory or item count.
-
-Load lists paths but reads bodies selectively through maintained README indexes and current-task evidence.
-
-## Focused Query
-
-Free-form Load arguments are query text, not mode switches. When arguments are present, Load:
-
-1. runs `dotdotgod query <root> --limit 30 --prepared-only --json -- "<arguments>"` when available
-2. presents up to 30 typed documentation-file or code-symbol results, preserving symbol ranges and retrieval warnings
-3. runs `dotdotgod map <root> --depth 3 --json` and renders its documentation tree with the same named boundary-child summaries
-4. falls back to README routing and targeted reads when query is unavailable
-
-Query searches full shared documentation and code outlines/comments, excluding plan/archive bodies and code implementation passages. Results include path, heading, score and text; symbols add source hash and declaration/body ranges. Verify freshness before targeted implementation reads. See [cli/QUERY.md](cli/QUERY.md).
-
-Focused Load reads existing outlines and compatible committed vector snapshots without building or waiting for writers. A configured but unready snapshot yields keyword results and a warning; it does not start an embedder. With a ready snapshot, only the focus text is embedded. If an optional local runtime is missing at that point, shared `project_load` preserves keyword results and returns a confirmation-gated `vectorUnavailable` recovery offer. `queryUnavailable` remains for a failed query as a whole. Decision prefetch stays offline and keyword-only.
-
-On a failed Pi query, Load surfaces the CLI's `ok: false` string `error` from stdout JSON instead of hiding it behind an exit status. Process errors take precedence; malformed, oversized (over 64 KiB), or unsupported stdout falls back to stderr, then exit status. Each candidate diagnostic is capped at 1,000 characters plus a truncation marker; arbitrary stdout and structured error objects are not dumped. CLI candidate attempts and map-only fallback remain unchanged. `packages/pi/test/load-project-query.test.ts` covers these diagnostics and successful query consumption.
+See [Load routing](LOAD_PROJECT_ROUTING.md) for map selection and focused query.
 
 ## Local Memory
 
@@ -106,7 +76,7 @@ Neither output form reports graph size, cache metrics, communities, or index sta
 
 ## Automatic Triage
 
-Opt-in [decision classifiers](DECISION_CONFIG.md#typed-classifiers) receive a redacted prompt excerpt and up to 16 shared map paths, never file bodies. Paths rank by normalized lexical token overlap with the excerpt, breaking ties in map order. One call asks for `skip`, `focused`, or `full` and, when paths exist, an exact candidate key or `none`.
+Opt-in [decision classifiers](DECISION_CLASSIFIERS.md#typed-classifiers) receive a redacted prompt excerpt and up to 16 shared map paths, never file bodies. Paths rank by normalized lexical token overlap with the excerpt, breaking ties in map order. One call asks for `skip`, `focused`, or `full` and, when paths exist, an exact candidate key or `none`.
 
 An action probability below 0.50 or lead below 0.10 over the runner-up claims the configured fallback once, with no provider error, recorded skip, or forced prefetch. If the primary ref isn't `none`, keep up to three offered paths with probability at least 0.20, ordered by descending probability then candidate order. Focused triage derives focus only from those paths: deduplicate lowercase path tokens, drop `docs`, `readme`, `md`, and `index`, and cap at 12 tokens and 120 characters. Empty focus becomes `full`. Explicit load and reference gates, the skip limit, and read-only prefetch behavior are unchanged.
 
@@ -115,6 +85,8 @@ An action probability below 0.50 or lead below 0.10 over the runner-up claims th
 Load and `map` do not modify source, docs, project config, or derived indexes. An explicit query without `--prepared-only` or `--no-write` can refresh derived indexes. Querying a ready snapshot with a configured local provider may download the model into the user model cache on first use. Secret-like paths and excluded local-memory bodies must not be embedded. The Help hint is guidance only, so unavailable CLI or shell execution does not block Load.
 
 ## Traceability
+
+
 
 <!-- dotdotgod:traceability-links:start version=1 source=json-dotdotgod -->
 <!-- generated: do not edit manually -->
@@ -127,10 +99,6 @@ Load and `map` do not modify source, docs, project config, or derived indexes. A
   - [packages/pi/extensions/project-memory/lifecycle.ts](../../packages/pi/extensions/project-memory/lifecycle.ts)
   - [packages/pi/extensions/load-project/index.ts](../../packages/pi/extensions/load-project/index.ts)
   - [packages/pi/extensions/load-project/prompt.ts](../../packages/pi/extensions/load-project/prompt.ts)
-  - [packages/pi/extensions/load-project/snapshot.ts](../../packages/pi/extensions/load-project/snapshot.ts)
-  - [packages/cli/src/commands/map.mjs](../../packages/cli/src/commands/map.mjs)
-  - [packages/cli/src/memory/documentation-map.mjs](../../packages/cli/src/memory/documentation-map.mjs)
-  - [packages/cli/src/commands/query.mjs](../../packages/cli/src/commands/query.mjs)
   - [packages/cli/assets/workflows/load.md](../../packages/cli/assets/workflows/load.md)
   - [packages/cli/src/context/decision.mjs](../../packages/cli/src/context/decision.mjs)
   - [packages/cli/src/context/project.mjs](../../packages/cli/src/context/project.mjs)
@@ -146,11 +114,12 @@ Load and `map` do not modify source, docs, project config, or derived indexes. A
   - [docs/spec/cli/MAP.md](cli/MAP.md)
   - [docs/spec/cli/QUERY.md](cli/QUERY.md)
   - [docs/spec/DECISION_CONFIG.md](DECISION_CONFIG.md)
+  - [docs/spec/LOAD_PROJECT_ROUTING.md](LOAD_PROJECT_ROUTING.md)
 - Design decisions:
   - [docs/arch/EXTENSION_ARCHITECTURE.md](../arch/EXTENSION_ARCHITECTURE.md)
 
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/pi/extensions/project-memory/index.ts","packages/pi/extensions/project-memory/context.ts","packages/pi/extensions/project-memory/lifecycle.ts","packages/pi/extensions/load-project/index.ts","packages/pi/extensions/load-project/prompt.ts","packages/pi/extensions/load-project/snapshot.ts","packages/cli/src/commands/map.mjs","packages/cli/src/memory/documentation-map.mjs","packages/cli/src/commands/query.mjs","packages/cli/assets/workflows/load.md","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs"],"verifiedBy":["packages/pi/test/project-memory-extension.test.ts","packages/pi/test/load-project-utils.test.ts","packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/decision-readonly.test.mjs"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/cli/MAP.md","docs/spec/cli/QUERY.md","docs/spec/DECISION_CONFIG.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"]}
+{"kind":"spec","implementedBy":["packages/pi/extensions/project-memory/index.ts","packages/pi/extensions/project-memory/context.ts","packages/pi/extensions/project-memory/lifecycle.ts","packages/pi/extensions/load-project/index.ts","packages/pi/extensions/load-project/prompt.ts","packages/cli/assets/workflows/load.md","packages/cli/src/context/decision.mjs","packages/cli/src/context/project.mjs"],"verifiedBy":["packages/pi/test/project-memory-extension.test.ts","packages/pi/test/load-project-utils.test.ts","packages/cli/test/core.test.mjs","packages/cli/test/e2e.test.mjs","packages/cli/test/context/decision.test.mjs","packages/cli/test/decision-readonly.test.mjs"],"relatedDocs":["docs/spec/CROSS_AGENT_SUPPORT.md","docs/spec/cli/MAP.md","docs/spec/cli/QUERY.md","docs/spec/DECISION_CONFIG.md","docs/spec/LOAD_PROJECT_ROUTING.md"],"designDecisions":["docs/arch/EXTENSION_ARCHITECTURE.md"]}
 ```

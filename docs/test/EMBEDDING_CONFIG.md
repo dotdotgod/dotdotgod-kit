@@ -15,8 +15,8 @@
 - token-limit batch halving (16 → 8 → 4 → 2), preserved order, no duplicate prefixes, terminal single-input failure, and no retry for authentication or unrelated HTTP 400 errors
 - native Ollama responses
 - dynamic dimensions and normalized vectors
-- schema-1 cache invalidation and schema-2 persistence
-- secret-free cache manifests and fingerprints
+- SQLite reuse and legacy vector artifact rejection as a source of prepared vectors
+- secret-free SQLite profile fingerprints
 - persistent runtime missing/installed status without network access, including packages that do not export their `package.json` subpath and rejection of incomplete package installs
 - explicit confirmation and fixed no-shell npm install arguments
 
@@ -24,10 +24,9 @@ Existing CLI tests verify incremental chunk reuse, query ranking, malformed vect
 
 ## Scope-Safe Persistence
 
-Document/code snapshots and batch checkpoints share one atomically replaced
-`vectors/snapshots.json` state file. Only refreshed corpora are pruned, including
-empty corpora; candidates always use current chunk metadata. Compatible legacy
-artifacts migrate without new passage calls. A project lock serializes builds
+SQLite stores batch checkpoints separately from published document/code
+membership. Only refreshed corpora are pruned, including empty corpora. Legacy
+v1 snapshots and v2 exports must remain untouched and must not supply vectors. A project lock serializes builds
 with a 30-second wait and confirmed-dead-owner recovery; malformed locks fail
 closed and require inspection. Diagnostics include invalidation reason, lock wait,
 and per-corpus embedded/reused/recovered counts. Offline regression coverage is

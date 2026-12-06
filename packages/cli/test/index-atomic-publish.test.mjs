@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { buildIndex, readFreshIndex, readIndex } from '../src/index/cache.mjs';
-import { compactGraph, shardFile, writeJson } from '../src/graph/store.mjs';
 
 const cacheModule = new URL('../src/index/cache.mjs', import.meta.url).href;
 const manifestPath = (root) => join(root, '.dotdotgod/manifest.json');
@@ -185,22 +183,16 @@ test('refuses a cache ancestor symlink before reads or writes', (t) => {
   assert.deepEqual(fs.readFileSync(foreign), before);
 });
 
-test('legacy compact shards are readable and upgrade without deleting legacy paths', (t) => {
+test('first SQLite publication ignores and preserves legacy graph files', (t) => {
   const root = fixture(t);
   writeDoc(root, 'legacy');
-  const index = buildIndex(root, null);
-  const graph = { nodes: index.graph.nodes.length, edges: index.graph.edges.length, shards: {} };
-  for (const [kind, shards] of Object.entries(compactGraph(index.graph))) {
-    graph.shards[kind] = {};
-    for (const [name, rows] of Object.entries(shards)) {
-      const path = shardFile(root, kind, name);
-      writeJson(path, rows);
-      graph.shards[kind][name] = relative(root, path);
-    }
-  }
-  writeJson(manifestPath(root), { version: 15, files: index.files, graph });
-  assert.deepEqual(compactGraph(readIndex(root).graph), compactGraph(index.graph));
+  const shard = join(root, '.dotdotgod/graph/nodes/docs.json');
+  fs.mkdirSync(dirname(shard), { recursive: true });
+  fs.writeFileSync(shard, '[ ["legacy", "file"] ]');
+  fs.writeFileSync(manifestPath(root), JSON.stringify({ version: 15, graph: { shards: { nodes: { docs: '.dotdotgod/graph/nodes/docs.json' } } } }));
+  const before = [shard, manifestPath(root)].map((path) => fs.readFileSync(path));
+  assert.equal(readIndex(root), null);
   assert.equal(readFreshIndex(root).metadata.fullRebuild, true);
   assertPublication(root, 'legacy');
-  assert.ok(fs.existsSync(shardFile(root, 'nodes', 'docs')));
+  assert.deepEqual([shard, manifestPath(root)].map((path) => fs.readFileSync(path)), before);
 });

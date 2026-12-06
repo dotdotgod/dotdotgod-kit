@@ -285,12 +285,13 @@ test('default manual stays silent; opt-in advisory repeats until successful exec
   assert.deepEqual(await context('follow-up'), []);
 });
 
-test('always suggests a full load once without claiming the project was loaded', async t => {
+test('retired always fails open to non-forcing advisory without claiming load state', async t => {
   const { config, state, context } = await loadFixture(t);
   config({ mode: 'always' });
-  assert.match((await context('start work'))[0], /Recommended project_load with no focus/);
-  assert.deepEqual(await context('follow-up'), []);
-  assert.equal(state().getLoadState().loaded, false);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  assert.deepEqual(await context('start work'), ['Use project_load when repository context would help; skip it for self-contained work.']);
+  assert.deepEqual(stderr.mock.calls.map(call => call.arguments[0]), ['dotdotgod decision: config_invalid\n']);
+  assert.equal(existsSync(state().path), false);
 });
 
 for (const delivery of ['advice', 'prefetch']) test(`model triage strips reminders and non-text parts, then skips and delivers ${delivery}`, async t => {

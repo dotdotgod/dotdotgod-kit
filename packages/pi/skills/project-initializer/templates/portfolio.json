@@ -242,8 +242,6 @@
     }
   },
   "load": {
-    "pinnedPaths": [],
-    "pinnedBodies": [],
     "documentationSummary": {
       "exclude": [
         "docs/plan",

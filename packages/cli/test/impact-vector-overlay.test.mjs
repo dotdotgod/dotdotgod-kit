@@ -205,40 +205,25 @@ test('instance identity defeats same-profile/count/content/row-ID SQLite replace
   assert.notEqual(anonymous.corpus, replacement.corpus);
 });
 
-test('legacy live chunk matches bypass both cache tiers; existing SQLite precludes legacy fallback', async (t) => {
+test('legacy vectors are ignored without inference or modification', async (t) => {
   const root = fixture(t);
   const fresh = index(root);
   const directory = join(root, '.dotdotgod/vectors');
   mkdirSync(directory);
-  const save = (winner) => writeFileSync(join(directory, 'snapshots.json'), JSON.stringify({ schema: 1, profile: fp, dimensions: 2,
-    docs: ['A', 'B'].map((name) => {
-      const path = `docs/${name}.md`;
-      return { chunk: chunkMarkdown(path, readFileSync(join(root, path), 'utf8'))[0], vector: name === winner ? unit : orthogonal };
-    }) }));
-  let saved;
-  for (const winner of ['A', 'B']) {
-    save(winner);
-    const snapshot = prepare(root, fresh, { profile, cachedCorpus: saved });
-    assert.equal(snapshot.cacheable, false);
-    assert.equal(snapshot.vectorToken, undefined);
-    assert.notEqual(snapshot.corpus, saved);
-    assert.equal((await build(root, fresh, { profile, embed: query, preparedCorpus: snapshot })).edges[0].target, `file:docs/${winner}.md`);
-    saved = snapshot.corpus;
-  }
-  writeFileSync(join(root, 'docs/B.md'), '# B\n\nnew text\n');
-  const batches = [];
-  const result = await build(root, index(root), { profile, embed: async (texts) => {
-    batches.push(texts);
-    return query(texts);
-  } });
-  assert.deepEqual(batches.map((texts) => texts.map((text) => text.split('\n')[0])), [['Q|Path: src/a.mjs']]);
-  assert.equal(result.status, 'available');
-  assert.equal(result.edges.length, 0);
-  const { corpusChunks, embedded, reused } = JSON.parse(JSON.stringify(result.diagnostics));
-  // Only A's single chunk still matches the snapshot after B changed.
-  assert.deepEqual({ corpusChunks, embedded, reused }, { corpusChunks: 1, embedded: 0, reused: 1 });
-  writeFileSync(indexPath(root), '');
+  const path = 'docs/A.md';
+  const snapshot = join(directory, 'snapshots.json');
+  const bytes = JSON.stringify({ schema: 1, profile: fp, dimensions: 2,
+    docs: [{ chunk: chunkMarkdown(path, readFileSync(join(root, path), 'utf8'))[0], vector: unit }] });
+  writeFileSync(snapshot, bytes);
   assert.equal(prepare(root, fresh, { profile }).status, 'unavailable');
+  const embed = t.mock.fn(query);
+  const result = await build(root, fresh, { profile, embed });
+  assert.equal(result.status, 'unavailable');
+  assert.deepEqual(result.edges, []);
+  assert.equal(embed.mock.callCount(), 0);
+  await buildVectorIndex(root, { profile, embed: query });
+  assert.equal(prepare(root, fresh, { profile }).status, 'ready');
+  assert.equal(readFileSync(snapshot, 'utf8'), bytes);
 });
 
 test('only committed docs of the selected profile are usable; no matches means no inference', async (t) => {

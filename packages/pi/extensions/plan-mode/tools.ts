@@ -98,11 +98,6 @@ export function classifyPlanCommand(command: string): { kind: "safe" | "deny"; r
 	return READ_PROGRAMS.has(program) ? { kind: "safe", tokens } : deny("Only verified read-only commands are available.");
 }
 
-export function isSafeCommand(command: string): boolean {
-	// Keep the legacy helper's dotdotgod detection separate from general reads.
-	return !isDotdotgodCliCommand(command) && classifyPlanCommand(command).kind === "safe";
-}
-
 export function getDotdotgodCliArgs(command: string): string[] | undefined {
 	if (/[;&|<>`$\n\r]/.test(command)) return undefined;
 

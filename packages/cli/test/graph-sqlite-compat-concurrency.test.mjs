@@ -7,7 +7,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { compactGraph, shardFile } from '../src/graph/store.mjs';
 import { graphDbPath, publishStructuralGraph, readStructuralGraph } from '../src/graph/sqlite-store.mjs';
 
 import { getStatus, readFreshIndex, readIndex, verifyIndex, writeIndex } from '../src/index/cache.mjs';
@@ -29,19 +28,19 @@ function legacy(root, layout = 'inline') {
   let manifest = { version: 15, schemaVersion: 15, graph };
   if (layout !== 'inline') {
     const shards = {};
-    for (const [kind, values] of Object.entries(compactGraph(graph))) {
+    const directory = join(root, '.dotdotgod/graph', ...(generation ? ['generations', generation] : []));
+    for (const [kind, names] of Object.entries({ nodes: ['docs', 'packages', 'source'], edges: ['docs-links', 'packages', 'other'] })) {
       shards[kind] = {};
-      for (const [name, rows] of Object.entries(values)) {
-        const path = shardFile(root, kind, name, generation);
+      for (const name of names) {
+        const path = join(directory, kind, `${name}.json`);
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, JSON.stringify(rows));
+        writeFileSync(path, JSON.stringify(name === 'docs' ? [['file:docs/LEGACY.md', 'file', { path: 'docs/LEGACY.md' }]] : []));
         shards[kind][name] = path.slice(root.length + 1);
       }
     }
     manifest = { ...manifest, generation, graph: { nodes: 1, edges: 0, shards } };
   }
   writeFileSync(join(root, '.dotdotgod/manifest.json'), JSON.stringify(manifest));
-  return graph;
 }
 function snapshot(root) {
   const cache = join(root, '.dotdotgod');
@@ -79,10 +78,10 @@ function childWriter(t, root, id, { pause = false, nonblocking = false } = {}) {
   return { child, staged, finished };
 }
 
-for (const layout of ['inline', 'fixed', 'generation']) test(`read-only v15 ${layout} then v16 precedence without touching legacy, retrieval or advisory`, (t) => {
+for (const layout of ['inline', 'fixed', 'generation']) test(`ignores v15 ${layout}, then publishes v16 without touching legacy, retrieval or advisory`, (t) => {
   const root = fixture(t);
   assert.equal(readStructuralGraph(root).state, 'missing');
-  const graph = legacy(root, layout);
+  legacy(root, layout);
   mkdirSync(join(root, '.dotdotgod/context'));
   mkdirSync(join(root, 'docs'));
   writeFileSync(join(root, 'docs/README.md'), '# Current docs\n');
@@ -91,30 +90,22 @@ for (const layout of ['inline', 'fixed', 'generation']) test(`read-only v15 ${la
   writeFileSync(join(root, '.dotdotgod/context/impact.sqlite'), 'advisory canary');
   const before = snapshot(root);
   const cached = readStructuralGraph(root);
-  assert.equal(cached.state, 'legacy');
-  assert.equal(cached.index.version, 15);
-  assert.deepEqual(cached.index.graph, graph);
-  assert.deepEqual(readIndex(root).graph, graph);
-  const expanded = run(root, 'expand', '--no-write', '--scope', 'shared', '--', '[[LEGACY]]');
-  assert.equal(expanded.status, 0, expanded.stderr);
-  const refs = JSON.parse(expanded.stdout);
-  assert.equal(refs.status.status, 'cached');
-  assert.equal(refs.refs[0].top.path, 'docs/LEGACY.md');
-
+  assert.equal(cached.state, 'missing');
+  assert.equal(readIndex(root), null);
   const status = run(root, 'status');
   const validation = run(root, 'validate', '--check-index');
   for (const result of [status, validation]) assert.equal(result.status, 1, result.stderr);
   const verified = JSON.parse(validation.stdout);
-  assert.ok(verified.errors.some(({ code, file }) => code === 'INDEX_SCHEMA_MISMATCH' && file === '.dotdotgod/manifest.json'));
+  assert.ok(verified.errors.some(({ code, file }) => code === 'INDEX_MISSING' && file === '.dotdotgod/graph.sqlite'));
   assert.deepEqual(verified.indexStatus, JSON.parse(status.stdout));
   assert.deepEqual(verified.indexStatus, getStatus(root));
   assert.deepEqual([verified.indexStatus.structuralEngine, verified.indexStatus.cachePath, verified.indexStatus.schemaVersion,
     verified.indexStatus.expectedSchemaVersion, verified.indexStatus.schemaOk, verified.indexStatus.reason],
-  ['json-legacy', '.dotdotgod/manifest.json', 15, 16, false, 'schema-mismatch']);
+  [null, '.dotdotgod/graph.sqlite', null, 16, false, 'missing']);
   assert.deepEqual(snapshot(root), before);
   // Explicit writes ignore detached input and don't open a retrieval/advisory writer.
   const written = writeIndex(root, cached.index);
-  assert.equal(written.incremental.refreshReason, 'schema-mismatch');
+  assert.equal(written.incremental.refreshReason, 'missing');
   assert.equal(written.indexSizeBytes, lstatSync(graphDbPath(root)).size);
   const published = snapshot(root);
   assert.deepEqual(published.filter(([name]) => name !== 'graph.sqlite'), before);
@@ -136,11 +127,11 @@ test('first writer killed before rename leaves legacy intact and contenders seri
   const before = snapshot(root);
   const dead = childWriter(t, root, 'dead', { pause: true });
   await dead.staged();
-  assert.equal(readStructuralGraph(root).state, 'legacy');
+  assert.equal(readStructuralGraph(root).state, 'missing');
   assert.equal((await childWriter(t, root, 'worker', { nonblocking: true }).finished).output, 'deferred');
   dead.child.kill('SIGKILL');
   assert.equal((await dead.finished).signal, 'SIGKILL');
-  assert.equal(readStructuralGraph(root).state, 'legacy');
+  assert.equal(readStructuralGraph(root).state, 'missing');
   assert.deepEqual(snapshot(root).filter(([name]) => name === 'manifest.json'), before);
   const first = childWriter(t, root, 'first', { pause: true });
   await first.staged();
@@ -198,29 +189,26 @@ test('input/lease loss and an optimistic base from another instance never publis
   assert.equal(readStructuralGraph(root).base.instance, second.instance);
 });
 
-for (const mode of ['WAL', 'DELETE']) test(`recognized older ${mode} schema is upgraded transactionally on the same inode`, (t) => {
+for (const [mode, version] of [['WAL', 0], ['DELETE', 0], ['WAL', 2], ['DELETE', 1]]) test(`rejects established ${mode} schema ${version} untouched`, (t) => {
   const root = fixture(t);
   legacy(root);
   const path = graphDbPath(root);
+  if (version === 1) publishStructuralGraph(root, () => fixtureInput());
   const db = new DatabaseSync(path);
-  db.exec(`PRAGMA journal_mode=${mode}; CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);
-    INSERT INTO meta VALUES ('app_id','dotdotgod-graph'),('schema_version','0'),('cache_version','14'),('instance','existing');
+  if (version === 1) db.exec('PRAGMA journal_mode=DELETE');
+  else db.exec(`PRAGMA journal_mode=${mode}; CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO meta VALUES ('app_id','dotdotgod-graph'),('schema_version','${version}'),('cache_version','16'),('instance','existing');
     CREATE TABLE structural_files(old_field TEXT);`);
   db.close();
   const before = snapshot(root);
   const obsolete = readStructuralGraph(root);
-  assert.equal(obsolete.state, 'schema-mismatch');
+  assert.equal(obsolete.state, version === 1 ? 'unavailable' : 'schema-mismatch');
   assert.deepEqual(snapshot(root), before);
-  const ino = lstatSync(path).ino;
-  assert.equal(publishStructuralGraph(root, () => fixtureInput('B', () => false), { base: obsolete.base }), null);
-  assert.equal(readStructuralGraph(root).state, 'schema-mismatch');
-  const next = publishStructuralGraph(root, () => fixtureInput('B'), { base: obsolete.base });
-  assert.equal(next.instance, 'existing');
-  assert.equal(lstatSync(path).ino, ino);
-  const upgraded = new DatabaseSync(path, { readOnly: true });
-  try { assert.equal(upgraded.prepare('PRAGMA journal_mode').get().journal_mode, 'wal'); }
-  finally { upgraded.close(); }
-  assert.equal(readStructuralGraph(root).state, 'sqlite');
+  for (const attempt of [() => publishStructuralGraph(root, () => assert.fail('incompatible cache reached caller'), { base: obsolete.base }),
+    () => readFreshIndex(root), () => writeIndex(root)]) {
+    assert.throws(attempt, { code: 'GRAPH_DB_INCOMPATIBLE' });
+    assert.deepEqual(snapshot(root), before);
+  }
 });
 
 for (const [kind, code] of [['unknown', 'UNRECOGNIZED'], ['corrupt', 'CORRUPT'], ['partial', 'CORRUPT']]) test(`${kind} database never replaced or hidden by legacy`, (t) => {
@@ -247,6 +235,10 @@ for (const [kind, code] of [['unknown', 'UNRECOGNIZED'], ['corrupt', 'CORRUPT'],
   assert.throws(() => readFreshIndex(root), { code: `GRAPH_DB_${code}` });
   assert.throws(() => writeIndex(root), { code: `GRAPH_DB_${code}` });
   assert.throws(() => publishStructuralGraph(root, () => assert.fail('invalid cache reached caller')), { code: `GRAPH_DB_${code}` });
+  if (kind === 'partial') {
+    // Even a stale writer must reject a malformed current graph during read-only preflight.
+    assert.throws(() => publishStructuralGraph(root, () => fixtureInput(), { base: null }), { code: 'GRAPH_DB_CORRUPT' });
+  }
   if (code === 'CORRUPT') assert.ok(status.error.message.includes(path) && status.error.message.includes('preserve/quarantine'));
   assert.deepEqual(snapshot(root), before);
 });
@@ -266,6 +258,24 @@ for (const leaf of ['.dotdotgod', 'graph.sqlite', 'graph.sqlite-wal', 'graph.sql
   assert.throws(() => publishStructuralGraph(root, () => assert.fail('unsafe path reached caller')));
   if (leaf === '.dotdotgod') assert.deepEqual(readdirSync(target), []);
   else assert.equal(readFileSync(target, 'utf8'), 'keep');
+});
+
+for (const suffix of ['-wal', '-shm', '-journal']) test(`orphan graph ${suffix} is preserved without creating a database`, (t) => {
+  const root = fixture(t);
+  const sidecar = graphDbPath(root) + suffix;
+  writeFileSync(sidecar, 'preserve');
+  const before = snapshot(root);
+  assert.throws(() => publishStructuralGraph(root, () => assert.fail('orphan reached caller')), { code: 'GRAPH_DB_SIDECARS' });
+  assert.deepEqual(snapshot(root), before);
+  rmSync(sidecar);
+
+  // The input callback can race with a sidecar appearing after the init lock is taken.
+  assert.throws(() => publishStructuralGraph(root, () => {
+    writeFileSync(sidecar, 'late orphan');
+    return fixtureInput();
+  }), { code: 'GRAPH_DB_SIDECARS' });
+  assert.equal(readFileSync(sidecar, 'utf8'), 'late orphan');
+  assert.deepEqual(readdirSync(dirname(sidecar)), ['graph.sqlite' + suffix]);
 });
 
 test('incomplete WAL and rollback journal are unavailable and never repaired', (t) => {

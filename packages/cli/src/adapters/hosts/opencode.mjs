@@ -30,13 +30,10 @@ export function inspectOpenCodeConfig(store, { scope, marker }) {
   const { fs, config } = selected;
   const entry = scope === 'project' ? PROJECT_PLUGIN_ENTRY : store.installDir;
   const edit = { path: config.path, kind: 'plugins', entry };
-  const legacy = configs.find(({ config }) => config.legacy)?.config.path;
   return {
-    legacy: Boolean(legacy),
     present: config.plugins.includes(entry),
     edit,
     plan(operation) {
-      if (legacy) throw adapterError('LEGACY_COEXIST_CONFLICT', { target: legacy });
       const other = operation === 'install' && configs.find((candidate) => candidate !== selected
         && candidate.config.plugins.some((item) => (Array.isArray(item) ? item[0] : item) === entry));
       if (other) throw adapterError('UNMANAGED_CONFLICT', { target: other.config.path });

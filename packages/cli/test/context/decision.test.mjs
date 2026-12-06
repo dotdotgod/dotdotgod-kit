@@ -71,19 +71,19 @@ test('classifier memory advice ranks exact refs with stable ties and derives foc
 });
 
 test('classifier memory abstention notifies once without recording skip or forcing prefetch', async t => {
-  const { evaluate, state } = fixture(t, { ...classifierProfile, delivery: 'prefetch', fallback: 'always' });
+  const { evaluate, state } = fixture(t, { ...classifierProfile, delivery: 'prefetch', fallback: 'advisory' });
   for (const [sessionId, weights] of [['test-session', { skip: 0.49 }], ['tied', { focused: 0.6, full: 0.6 }], ['below-margin', { focused: 0.563, full: 0.463001 }]]) {
     const choice = 'skip' in weights ? 'skip' : 'focused';
     const hostClassify = ({ questions }) => ({
       action: pick(questions.action, choice, weights), primary_ref: pick(questions.primary_ref, 'p0'),
     });
-    assert.deepEqual(await evaluate({ hostClassify, sessionId }), { kind: 'advice', action: 'full', refs: [] });
+    assert.deepEqual(await evaluate({ hostClassify, sessionId }), { kind: 'advisory' });
     assert.deepEqual(await evaluate({ hostClassify, sessionId, rawPrompt: 'different' }), { kind: 'none' });
   }
   assert.equal(state.getLoadState().skipCount, 0);
   assert.equal(state.getLoadState().loaded, false);
   assert.equal(state.getLoadState().notified, true);
-  assert.deepEqual(await evaluate({ sessionId: 'unsupported' }), { kind: 'advice', action: 'full', refs: [], errorCode: 'provider_unsupported_on_host' });
+  assert.deepEqual(await evaluate({ sessionId: 'unsupported' }), { kind: 'advisory', errorCode: 'provider_unsupported_on_host' });
   assert.deepEqual(await evaluate({ sessionId: 'unsupported' }), { kind: 'none' });
 });
 
@@ -155,7 +155,7 @@ test('decision short-circuits default manual, uninitialized/global, inline opt-o
     assert.deepEqual(await evaluate({ rawPrompt, hostComplete }), { kind: 'none' });
   }
   assert.equal(existsSync(state.path), false);
-  for (const [i, rawPrompt] of ['/load', '/dd:load auth', '/dd-load'].entries()) {
+  for (const [i, rawPrompt] of ['/dd:load auth', '/dd-load'].entries()) {
     const sessionId = `explicit-${i}`;
     assert.deepEqual(await evaluate({ rawPrompt, sessionId, hostComplete }), { kind: 'none' });
     assert.equal(new ImpactState(root, sessionId).getLoadState().loaded, true);
@@ -164,6 +164,8 @@ test('decision short-circuits default manual, uninitialized/global, inline opt-o
   config({ mode: 'manual' });
   assert.equal((await evaluate({ hostComplete })).kind, 'none');
   assert.equal(calls, 0);
+  assert.deepEqual(await evaluate({ rawPrompt: '/load auth', hostComplete }), { kind: 'none' });
+  assert.equal(state.getLoadState().loaded, false);
 });
 
 test('C-06: fixed error codes, invalid/symlink/oversized config fail open without global fallback', async (t) => {
@@ -184,14 +186,14 @@ test('C-06: fixed error codes, invalid/symlink/oversized config fail open withou
   symlinkSync(join(root, '.dotdotgod/config.json'), projectConfig);
   assert.deepEqual(await evaluate({ hostComplete }), { kind: 'advisory', errorCode: 'config_invalid' });
   rmSync(projectConfig);
-  config({ ...host, fallback: 'always' });
-  assert.equal((await evaluate()).errorCode, 'provider_unsupported_on_host');
+  config({ ...host, fallback: 'advisory' });
+  assert.deepEqual(await evaluate(), { kind: 'advisory', errorCode: 'provider_unsupported_on_host' });
   assert.deepEqual(await evaluate(), { kind: 'none' });
   assert.equal(state.getLoadState().notified, true);
   const auth = await evaluate({ sessionId: 'auth', hostComplete: () => { throw Object.assign(new Error('raw token'), { errorCode: 'host_auth_unavailable' }); } });
-  assert.deepEqual(auth, { kind: 'advice', action: 'full', refs: [], errorCode: 'host_auth_unavailable' });
+  assert.deepEqual(auth, { kind: 'advisory', errorCode: 'host_auth_unavailable' });
   const broken = await evaluate({ state: { getLoadState: () => { throw Error('raw sqlite error'); } } });
-  assert.deepEqual(broken, { kind: 'advice', action: 'full', refs: [], errorCode: 'state_error' });
+  assert.deepEqual(broken, { kind: 'advisory', errorCode: 'state_error' });
 });
 
 test('missing apiKeyEnv fails open with only the canonical diagnostic', async t => {

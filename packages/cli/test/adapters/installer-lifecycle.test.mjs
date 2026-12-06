@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ const bin = fileURLToPath(new URL('../../bin/dotdotgod.mjs', import.meta.url));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const fingerprint = (root) => readdirSync(root, { recursive: true, withFileTypes: true }).map((entry) => {
   const path = join(entry.parentPath, entry.name);
-  return [path, entry.isFile() ? hash(readFileSync(path)) : 'directory'];
+  return [path, entry.isFile() ? hash(readFileSync(path)) : entry.isSymbolicLink() ? readlinkSync(path) : 'directory'];
 }).sort();
 const entry = './.dotdotgod/adapters/opencode';
 
@@ -47,7 +47,8 @@ for (const [host, flags] of [...hosts.map((host) => [host, []]), ['opencode', ['
     for (const path of seeded) put(path, 'SENTINEL_SECRET_DO_NOT_LEAK');
     const keep = seeded.map((path) => hash(readFileSync(path)));
     const config = flags.length ? join(xdg, 'opencode/opencode.jsonc') : join(root, 'opencode.json');
-    if (host === 'opencode') put(config, '{\r\n  // keep me\r\n  "plugins": ["other"],\r\n  "token": "SENTINEL_SECRET_DO_NOT_LEAK"\r\n}\r\n');
+    const originalConfig = '{\r\n  // keep me\r\n  "plugins": ["other", "@dotdotgod/opencode"],\r\n  "token": "SENTINEL_SECRET_DO_NOT_LEAK"\r\n}\r\n';
+    if (host === 'opencode') put(config, originalConfig);
     const before = fingerprint(base);
     assert.equal(run(['status', host, ...flags]).hosts[0].status, 'not-installed');
     const dry = run(['install', host, ...flags, '--dry-run', '--with-skills']);
@@ -86,13 +87,23 @@ for (const [host, flags] of [...hosts.map((host) => [host, []]), ['opencode', ['
     }
 
     const obsolete = Buffer.from('owned by old version');
-    put(join(installed.installDir, 'old/obsolete.txt'), obsolete);
+    const oldPath = { codex: 'plugins/dotdotgod/mcp/server.mjs', antigravity: 'mcp/server.mjs', hermes: 'mcp/bridge.mjs' }[host] ?? 'old/obsolete.txt';
+    const obsoletePath = put(join(installed.installDir, oldPath), obsolete);
+    const unowned = host === 'antigravity' && put(join(dirname(obsoletePath), 'local.txt'), 'not owned');
     marker.cliVersion = '0.1.0';
-    marker.managedFiles['old/obsolete.txt'] = { sha256: hash(obsolete), size: obsolete.length };
+    marker.managedFiles[oldPath] = { sha256: hash(obsolete), size: obsolete.length };
     put(markerPath, JSON.stringify(marker));
     assert.equal(run(['status', host, ...flags]).hosts[0].status, 'version-drift');
-    run(['install', host, ...flags]);
-    assert.ok(!existsSync(join(installed.installDir, 'old')));
+    const upgrade = run(['install', host, ...flags]);
+    assert.deepEqual(upgrade.changes.filter(({ action }) => action === 'remove'), [{ action: 'remove', path: obsoletePath }]);
+    assert.ok(!existsSync(obsoletePath));
+    assert.deepEqual(JSON.parse(readFileSync(markerPath)).managedFiles, Object.fromEntries(
+      Object.entries(marker.managedFiles).filter(([path]) => path !== oldPath),
+    ));
+    if (unowned) {
+      assert.equal(readFileSync(unowned, 'utf8'), 'not owned');
+      rmSync(dirname(unowned), { recursive: true });
+    } else assert.ok(!existsSync(dirname(obsoletePath)));
     assert.equal(run(['status', host, ...flags]).hosts[0].status, 'installed');
     const installedTree = fingerprint(base);
     run(['uninstall', host, ...flags, '--dry-run']);
@@ -106,7 +117,7 @@ for (const [host, flags] of [...hosts.map((host) => [host, []]), ['opencode', ['
     assert.equal(run(['uninstall', host, ...flags]).changes.length, 0);
     assert.equal(run(['status', host, ...flags]).hosts[0].status, 'not-installed');
     assert.deepEqual(seeded.map((path) => hash(readFileSync(path))), keep);
-    if (host === 'opencode') assert.equal(readFileSync(config, 'utf8'), '{\r\n  // keep me\r\n  "plugins": ["other"],\r\n  "token": "SENTINEL_SECRET_DO_NOT_LEAK"\r\n}\r\n');
+    if (host === 'opencode') assert.equal(readFileSync(config, 'utf8'), originalConfig);
   });
 }
 
@@ -145,8 +156,8 @@ test('U-7: partial cleanup, drift refusal and preflight leave all destinations u
   assert.deepEqual(readdirSync(home), []);
 });
 
-test('U-7: never adopt or delete unowned OpenCode entries; block legacy layouts', (t) => {
-  const { run, root, home, base } = fixture(t);
+test('U-7: never adopt or delete unowned OpenCode entries', (t) => {
+  const { run, root, base } = fixture(t);
   const cfg = join(root, 'opencode.jsonc');
   for (const [path, bytes] of [[cfg, JSON.stringify({ plugins: [entry] })],
     [join(root, 'opencode.json'), JSON.stringify({ plugins: [entry] })]]) {
@@ -167,14 +178,43 @@ test('U-7: never adopt or delete unowned OpenCode entries; block legacy layouts'
   assert.equal(run(['install', 'opencode'], 1).error.code, 'UNMANAGED_CONFLICT');
   run(['uninstall', 'opencode']);
   assert.deepEqual(readFileSync(cfg), configBytes);
-  put(cfg, '{"plugins":["@dotdotgod/opencode"]}');
-  put(join(home, '.hermes/plugins/dotdotgod/mcp/bridge.mjs'), 'legacy');
-  const before = fingerprint(base);
-  for (const host of ['opencode', 'hermes']) {
-    assert.equal(run(['status', host]).hosts[0].status, 'legacy-coexist');
-    for (const verb of ['install', 'uninstall']) assert.equal(run([verb, host], 1).error.code, 'LEGACY_COEXIST_CONFLICT');
-  }
-  assert.deepEqual(fingerprint(base), before);
+});
+
+test('U-7: upgrade refuses a modified or symlinked obsolete file and an unowned destination symlink', (t) => {
+  const { run, home, base } = fixture(t);
+  const { installDir } = run(['install', 'antigravity']);
+  const markerPath = join(home, '.dotdotgod/adapters/state/antigravity.json');
+  const marker = JSON.parse(readFileSync(markerPath));
+  const rel = 'mcp/server.mjs';
+  const original = 'old bytes';
+  const obsolete = put(join(installDir, rel), 'new bytes');
+  marker.cliVersion = '0.1.0';
+  marker.managedFiles[rel] = { sha256: hash(original), size: Buffer.byteLength(original) };
+  put(markerPath, JSON.stringify(marker));
+  const modified = fingerprint(base);
+  assert.equal(run(['install', 'antigravity'], 1).error.code, 'MODIFIED_CONFLICT');
+  assert.deepEqual(fingerprint(base), modified);
+
+  const target = put(join(base, 'outside.txt'), original);
+  unlinkSync(obsolete);
+  symlinkSync(target, obsolete);
+  const linked = fingerprint(base);
+  assert.equal(run(['install', 'antigravity'], 1).error.code, 'SYMLINK_REJECTED');
+  assert.deepEqual(fingerprint(base), linked);
+  assert.equal(readlinkSync(obsolete), target);
+
+  unlinkSync(obsolete);
+  put(obsolete, original);
+  const destination = join(installDir, 'plugin.json');
+  delete marker.managedFiles['plugin.json'];
+  put(markerPath, JSON.stringify(marker));
+  unlinkSync(destination);
+  symlinkSync(target, destination);
+  const unowned = fingerprint(base);
+  assert.equal(run(['install', 'antigravity'], 1).error.code, 'SYMLINK_REJECTED');
+  assert.deepEqual(fingerprint(base), unowned);
+  assert.equal(readlinkSync(destination), target);
+  assert.equal(readFileSync(target, 'utf8'), original);
 });
 
 test('U-7: a concurrent config edit after staging is not adopted on recovery', (t) => {

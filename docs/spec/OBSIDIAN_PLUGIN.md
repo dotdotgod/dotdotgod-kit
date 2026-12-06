@@ -49,6 +49,11 @@ Its community release flow is separate from npm publication.
   renderer APIs and Elastic-2.0 licensing. Community submission/approval MUST NOT
   be claimed before external confirmation.
 
+## Saved Display Settings
+
+`documentsOnly: true` restricts the graph to Markdown endpoints. Otherwise it
+is off. The old `showFiles` setting is ignored, not inverted.
+
 ## Traceability
 
 

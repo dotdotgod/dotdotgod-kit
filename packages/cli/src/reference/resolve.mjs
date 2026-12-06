@@ -112,7 +112,7 @@ export function runResolve(argv) {
 function readExpansionIndex(root) {
   const index = readIndex(root);
   const schemaVersion = index?.schemaVersion ?? index?.version ?? null;
-  const current = Boolean(index?.graph) && (index.storageEngine === 'json-legacy' || schemaVersion === CACHE_VERSION);
+  const current = Boolean(index?.graph) && schemaVersion === CACHE_VERSION;
   const status = current ? 'cached' : index ? 'stale' : 'missing';
   return { index: current ? index : null, status: { ok: current, status }, metadata: { cacheRefreshed: false, schemaVersion } };
 }

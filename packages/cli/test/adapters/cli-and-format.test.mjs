@@ -92,14 +92,14 @@ test('U-1: terminal-safe output, DETAIL-only truncation, shell paths and allowli
   assert.equal(formatShellPath("/home/example/a'b $c", '/home/example'), `"$HOME"'/a'\\''b $c'`);
   assert.equal(formatShellPath('/home/examples/$c', '/home/example'), "'/home/examples/$c'");
   const path = `/home/example/${'long/'.repeat(20)}repo`;
-  const statuses = ['installed', 'not-installed', 'broken-runtime', 'version-drift', 'partial', 'modified', 'legacy-coexist'];
+  const statuses = ['installed', 'not-installed', 'broken-runtime', 'version-drift', 'partial', 'modified'];
   const hosts = statuses.map((status, index) => ({ host: `test${index}`, scope: 'user', status,
     detail: `${path}\x1b[31m\x1b]0;HIDDEN\x07\x1bPHIDDEN\x1b\\\x9fHIDDEN\x9c\x01`,
     recovery: index === 0 ? [{ argv: ['dotdotgod', 'adapter', 'install', 'opencode', '--root', path] }] : [] }));
   const output = formatStatus({ coreVersion: '0.11.0', nodeVersion: '22.23.2', hosts, opencodeInspected: null }, '/home/example', false);
   for (const status of statuses) assert.ok(output.includes(status));
   const rows = output.split('\n').filter((line) => /^test\d/u.test(line));
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, statuses.length);
   assert.ok(rows.every((line) => line.length === 77 && line.endsWith('...')));
   assert.ok(output.includes(`Recovery commands:\n  [test0]\n    dotdotgod adapter install opencode --root ${formatShellPath(path, '/home/example')}`));
   const error = adapterError('CONFIG_PARSE_ERROR', { target: path });

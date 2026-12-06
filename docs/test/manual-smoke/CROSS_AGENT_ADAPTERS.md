@@ -52,7 +52,7 @@ Run the isolated pinned-host smoke (`packages/cli/test/adapters/hermes/pinned_ho
 
 ## Pi Context Tools And Load Guidance
 
-Confirm Pi starts the host-managed `dotdotgod_context` stdio MCP child (19 unprefixed tools, no forwarding aliases), Code Mode envelopes work, pending impact stays advisory while Plan Mode restrictions remain, and shutdown reaps the child. Confirm `/load`, `/dd:load`, and automatic load expose `Help: dotdotgod --help`, omit `CLI status:`, and never register `/dd:load:compact`.
+Confirm Pi starts the host-managed `dotdotgod_context` stdio MCP child (19 unprefixed tools, no forwarding aliases), Code Mode envelopes work, pending impact stays advisory while Plan Mode restrictions remain, and shutdown reaps the child. Confirm `/dd:load` and `project_memory_load` expose `Help: dotdotgod --help` and omit `CLI status:`. This package registers neither `/load` nor `/dd:load:compact`.
 
 ## Cross-Agent Planning And Clarification Parity
 

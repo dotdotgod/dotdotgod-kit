@@ -284,7 +284,7 @@ test('the mixed target cutoff and anchor LRU are independent of index generation
   assert.equal(state.anchors.has(join(root, 'vendor/0.md')), false);
 });
 
-test('validated SQLite slab reuse, profile and instance misses, transient retry, and legacy bypass', async (t) => {
+test('validated SQLite slab reuse, profile and instance misses, transient retry, and ignored legacy snapshots', async (t) => {
   const root = fixture(t);
   mkdirSync(join(root, 'docs'));
   for (const name of ['A', 'B']) writeFileSync(join(root, `docs/${name}.md`), `# ${name}\n\ntext ${name}\n`);
@@ -342,15 +342,12 @@ test('validated SQLite slab reuse, profile and instance misses, transient retry,
   const snapshotPath = join(directory, 'snapshots.json');
   for (const name of ['A', 'B']) {
     const path = `docs/${name}.md`;
-    writeFileSync(snapshotPath, JSON.stringify({ schema: 1, dimensions: 2, profile: profileFingerprint(embeddingProfileIdentity(profile)),
-      docs: [{ chunk: chunkMarkdown(path, readFileSync(join(root, path), 'utf8'))[0], vector: [1, 0] }] }));
-    const first = await review(root, cache);
-    const second = await review(root, cache);
-    assert.equal(winner(first), path);
-    assert.equal(winner(second), path);
-    assert.notStrictEqual(first.impact, second.impact, 'legacy reports bypass M2');
+    const bytes = JSON.stringify({ schema: 1, dimensions: 2, profile: profileFingerprint(embeddingProfileIdentity(profile)),
+      docs: [{ chunk: chunkMarkdown(path, readFileSync(join(root, path), 'utf8'))[0], vector: [1, 0] }] });
+    writeFileSync(snapshotPath, bytes);
+    assert.equal(winner(await review(root, cache)), undefined);
     assert.equal(state.corpus, undefined);
+    assert.equal(readFileSync(snapshotPath, 'utf8'), bytes);
   }
-  assert.equal(winner(await review(root, cache)), 'docs/B.md');
-  assert.equal(fetch.mock.callCount(), 5, 'ready legacy corpora reuse only query vectors');
+  assert.equal(fetch.mock.callCount(), 5, 'ignored legacy corpora never trigger inference');
 });

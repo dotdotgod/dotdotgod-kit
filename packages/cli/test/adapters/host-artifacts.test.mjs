@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { detectClaudeCodeLegacy, renderClaudeCodeFiles } from '../../src/adapters/hosts/claude-code.mjs';
-import { detectCodexLegacy, renderCodexFiles } from '../../src/adapters/hosts/codex.mjs';
-import { assertNoManagedConflict, createMarkerStore, inspectManagedStatus } from '../../src/adapters/marker-store.mjs';
+import { renderClaudeCodeFiles } from '../../src/adapters/hosts/claude-code.mjs';
+import { renderCodexFiles } from '../../src/adapters/hosts/codex.mjs';
+import { getAdapterStatus } from '../../src/adapters/index.mjs';
 
 const pathBinding = { mode: 'path', command: 'dotdotgod' };
 const pinned = { mode: 'pinned', nodePath: "/path with space/node's bin", cliEntry: '/stable/cli/bin/dotdotgod.mjs' };
@@ -60,69 +60,21 @@ test('U-7: Claude and Codex render thin local marketplaces, workflows and direct
   assert.match(readFileSync(new URL('CODEX_NOTICE', assets), 'utf8'), /OpenAI/);
 });
 
-test('U-7: Claude legacy cache and Codex development symlink block without following or mutating them', (t) => {
+test('U-7: Claude and Codex status ignore old plugin locations outside the managed target', (t) => {
   const homeDir = mkdtempSync(join(realpathSync(tmpdir()), 'ddg-hosts-'));
   t.after(() => rmSync(homeDir, { recursive: true, force: true }));
-  const cwd = homeDir;
   const CODEX_HOME = join(homeDir, 'codex override');
-  const context = { ...ctx, cwd, homeDir, env: { CODEX_HOME } };
-  const claude = createMarkerStore(context, { host: 'claude-code', scope: 'user' });
-  const codex = createMarkerStore(context, { host: 'codex', scope: 'user' });
-  for (const [store, detect] of [[claude, detectClaudeCodeLegacy], [codex, detectCodexLegacy]]) {
-    assert.equal(detect(store), false);
-  }
+  const context = { ...ctx, cwd: homeDir, homeDir, env: { CODEX_HOME } };
   const claudeServer = join(homeDir, '.claude/plugins/cache/dotdotgod/dotdotgod/old/mcp/server.mjs');
   mkdirSync(dirname(claudeServer), { recursive: true });
   writeFileSync(claudeServer, 'legacy');
-  mkdirSync(dirname(codex.installDir), { recursive: true });
-  writeFileSync(join(CODEX_HOME, 'config.toml'), 'untouched');
-  symlinkSync(join(homeDir, 'dangling'), join(CODEX_HOME, 'plugins/dotdotgod'));
-  for (const [store, detect] of [[claude, detectClaudeCodeLegacy], [codex, detectCodexLegacy]]) {
-    const legacy = detect(store);
-    assert.equal(legacy, true);
-    assert.equal(inspectManagedStatus(store, { legacy }).status, 'legacy-coexist');
-    assert.throws(() => assertNoManagedConflict(store, { legacy }), { code: 'LEGACY_COEXIST_CONFLICT' });
+  const codexPlugin = join(CODEX_HOME, 'plugins/dotdotgod');
+  const dangling = join(homeDir, 'dangling');
+  mkdirSync(dirname(codexPlugin), { recursive: true });
+  symlinkSync(dangling, codexPlugin);
+  for (const host of ['claude-code', 'codex']) {
+    assert.equal(getAdapterStatus(context, { host }).hosts[0].status, 'not-installed');
   }
   assert.equal(readFileSync(claudeServer, 'utf8'), 'legacy');
-  assert.equal(readFileSync(join(CODEX_HOME, 'config.toml'), 'utf8'), 'untouched');
-});
-
-test('U-7: unrelated Claude and Codex cache paths do not shadow ownership conflicts', (t) => {
-  const homeDir = mkdtempSync(join(realpathSync(tmpdir()), 'ddg-hosts-'));
-  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
-  const CODEX_HOME = join(homeDir, 'codex');
-  const context = { ...ctx, cwd: homeDir, homeDir, env: { CODEX_HOME } };
-  const claude = createMarkerStore(context, { host: 'claude-code', scope: 'user' });
-  const codex = createMarkerStore(context, { host: 'codex', scope: 'user' });
-  const absent = join(homeDir, 'never-traverse');
-  symlinkSync(absent, join(homeDir, '.claude'));
-  assert.equal(detectClaudeCodeLegacy(claude), false);
-  assert.equal(readlinkSync(join(homeDir, '.claude')), absent);
-  rmSync(join(homeDir, '.claude'));
-  const claudeCache = join(homeDir, '.claude/plugins/cache/market/dotdotgod/old');
-  mkdirSync(claudeCache, { recursive: true });
-  writeFileSync(join(claudeCache, 'mcp'), 'not a directory');
-  assert.equal(detectClaudeCodeLegacy(claude), false);
-
-  mkdirSync(dirname(codex.installDir), { recursive: true });
-  const plugins = dirname(codex.installDir);
-  writeFileSync(join(plugins, 'dotdotgod'), 'not a plugin');
-  writeFileSync(codex.installDir, 'unmanaged');
-  symlinkSync(absent, join(plugins, 'cache'));
-  assert.equal(detectCodexLegacy(codex), false);
-  assert.throws(() => assertNoManagedConflict(codex), { code: 'UNMANAGED_CONFLICT' });
-  assert.equal(readFileSync(codex.installDir, 'utf8'), 'unmanaged');
-  assert.equal(readlinkSync(join(plugins, 'cache')), absent);
-  rmSync(codex.installDir);
-  symlinkSync(absent, codex.installDir);
-  assert.equal(detectCodexLegacy(codex), false);
-  assert.throws(() => assertNoManagedConflict(codex), { code: 'SYMLINK_REJECTED' });
-  assert.ok(lstatSync(codex.installDir).isSymbolicLink());
-
-  rmSync(codex.installDir);
-  rmSync(join(plugins, 'cache'));
-  const cachedVersion = join(plugins, 'cache/dotdotgod/dotdotgod/old');
-  mkdirSync(join(cachedVersion, 'mcp'), { recursive: true });
-  writeFileSync(join(cachedVersion, 'mcp/server.mjs'), 'known layout');
-  assert.equal(detectCodexLegacy(codex), true);
+  assert.equal(readlinkSync(codexPlugin), dangling);
 });

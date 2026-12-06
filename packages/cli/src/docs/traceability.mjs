@@ -11,9 +11,6 @@ function traceabilityKeys(config = defaultMemoryConfig()) {
   return config.traceability?.keys ?? DEFAULT_TRACEABILITY_KEYS;
 }
 
-function traceabilityDefinitionMap(config = defaultMemoryConfig()) {
-  return new Map(traceabilityKeys(config).map((definition) => [definition.key, definition]));
-}
 export const TRACEABILITY_LINKS_START = '<!-- dotdotgod:traceability-links:start version=1 source=json-dotdotgod -->';
 export const TRACEABILITY_LINKS_END = '<!-- dotdotgod:traceability-links:end -->';
 

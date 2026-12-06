@@ -40,7 +40,6 @@ import {
 	parsePlanModeExtraTools,
 	planModeFollowUpDeliveryOptions,
 	isDotdotgodCliCommand,
-	isSafeCommand,
 	markCompletedSteps,
 	resolvePlanModeTools,
 	selectPlanImpactPaths,
@@ -105,12 +104,23 @@ describe("plan-mode domain controllers", () => {
 
 		lifecycle.restore({ mode: "off", activeTools: ["read"] });
 		assert.deepEqual(lifecycle.snapshot(), { mode: "off", activeTools: [] });
-		lifecycle.restore({ mode: "invalid", executing: true, planningEnabled: true, activeTools: ["read"] });
-		assert.deepEqual(lifecycle.snapshot(), { mode: "executing", activeTools: [] });
-		lifecycle.restore({ planningEnabled: true, activeTools: ["read", "read", 42] });
-		assert.deepEqual(lifecycle.snapshot(), { mode: "planning", activeTools: ["read"] });
-		lifecycle.restore({ mode: "off", executing: true, activeTools: ["read"] });
+		const oldAliases = { executing: true, planningEnabled: true, activeTools: ["read"] };
+		lifecycle.restore(oldAliases);
 		assert.deepEqual(lifecycle.snapshot(), { mode: "off", activeTools: [] });
+		lifecycle.restore({ ...oldAliases, mode: "invalid" });
+		assert.deepEqual(lifecycle.snapshot(), { mode: "off", activeTools: [] });
+		lifecycle.restore({ mode: "planning", activeTools: ["read", "read", 42] });
+		assert.deepEqual(lifecycle.snapshot(), { mode: "planning", activeTools: ["read"] });
+	});
+
+	it("restores canonical context only and clears absent state", () => {
+		const context = new ContextShapingController();
+		context.setAdvisorySummary("previous branch");
+		const legacy = { shapePending: true, cliContextStatus: "loaded", cliSummary: "legacy" };
+		context.restore(legacy);
+		assert.deepEqual(context.snapshot(), { shapePending: true, fullPromptInjected: false, advisoryContextStatus: "pending" });
+		context.restore();
+		assert.deepEqual(context.snapshot(), { shapePending: false, fullPromptInjected: false, advisoryContextStatus: "pending" });
 	});
 
 	it("persists zero-todo execution before its follow-up and completes after the execution turn", async () => {
@@ -191,9 +201,9 @@ describe("plan-mode domain controllers", () => {
 
 		execution.replayCompletedFromSessionEntries([
 			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "[DONE:1]" }] } },
-			{ type: "custom", customType: "plan-mode-execute" },
+			{ type: "custom", customType: "plan-mode-execute", data: { attemptId: "active" } },
 			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "[DONE:2]" }] } },
-		]);
+		], "active");
 
 		assert.deepEqual(
 			execution.todos.map((todo) => todo.completed),
@@ -211,13 +221,13 @@ describe("plan-mode command safety", () => {
 
 	it("allows read-only commands", () => {
 		for (const command of ["ls", "pwd", "cat README.md", "rg foo README.md", "grep foo README.md", "find docs -name README.md", "git status --short", "sed -n '1,10p' README.md"]) {
-			assert.equal(isSafeCommand(command), true, command);
+			assert.equal(classifyPlanCommand(command).kind, "safe", command);
 		}
 	});
 
 	it("blocks mutating or dangerous commands", () => {
 		for (const command of ["rm -rf docs", "mv a b", "npm install", "git commit -m test", "echo hi > file", "sudo ls"]) {
-			assert.equal(isSafeCommand(command), false, command);
+			assert.equal(classifyPlanCommand(command).kind, "deny", command);
 		}
 	});
 
@@ -230,10 +240,12 @@ describe("plan-mode command safety", () => {
 	});
 
 	it("requires execution for housekeeping at every location", () => {
-        for (const command of ["rm -rf docs/plan/task", "mv docs/plan/task docs/archive/task", "rm /tmp/task.md", "mkdir -p /tmp/plan"]) assert.equal(isSafeCommand(command), false, command);
-    });
+		for (const command of ["rm -rf docs/plan/task", "mv docs/plan/task docs/archive/task", "rm /tmp/task.md", "mkdir -p /tmp/plan"]) {
+			assert.equal(classifyPlanCommand(command).kind, "deny", command);
+		}
+	});
 
-	it("detects dotdotgod CLI commands without trusting them as reads", () => {
+	it("detects dotdotgod CLI commands", () => {
 		for (const command of [
 			"dotdotgod validate .",
 			"node packages/cli/bin/dotdotgod.mjs validate .",
@@ -241,7 +253,6 @@ describe("plan-mode command safety", () => {
 			"node /opt/example/dotdotgod-kit/packages/cli/bin/dotdotgod.mjs validate .",
 		]) {
 			assert.equal(isDotdotgodCliCommand(command), true, command);
-			assert.equal(isSafeCommand(command), false, command);
 		}
 	});
 

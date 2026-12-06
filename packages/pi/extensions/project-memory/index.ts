@@ -3,8 +3,8 @@ import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { recordContextMetric } from "../context-metrics/utils.ts";
-import { buildLoadPrompt, collectSnapshot } from "../load-project/utils.ts";
-import type { QueryRunResult } from "../load-project/prompt.ts";
+import { buildLoadPrompt, type QueryRunResult } from "../load-project/prompt.ts";
+import { collectSnapshot } from "../load-project/snapshot.ts";
 import { composeActiveTools } from "../shared/active-tools.ts";
 import { callProjectTool } from "../shared/mcp.ts";
 import {
@@ -143,9 +143,7 @@ export default function projectMemoryExtension(pi: ExtensionAPI): void {
 		});
 		if (outcome.errorCode) recordError(outcome.errorCode);
 		syncTool(ctx);
-		const content = lifecycle.getLoadState().pending && outcome.kind === "advice"
-			? "For this turn only, call project_memory_load exactly once before substantive work. Use a concise semantic focus or an empty string for baseline memory."
-			: formatDecisionInjection(outcome, { toolName: PROJECT_MEMORY_LOAD_TOOL, maxBytes: 8192 });
+		const content = formatDecisionInjection(outcome, { toolName: PROJECT_MEMORY_LOAD_TOOL, maxBytes: 8192 });
 		if (content) return { message: { customType: PROJECT_MEMORY_CONTEXT_TYPE, content, display: false } };
 	});
 }

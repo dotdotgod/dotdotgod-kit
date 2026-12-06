@@ -76,13 +76,6 @@ export function formatCompactImpactSummary(changedPath: string, payload: unknown
 	return `- Impact: changed=${changedPath}; docs=${groupCount("docs")}; tests=${groupCount("tests")}; files=${groupCount("files")}; commands=${groupCount("commands")}; events=${groupCount("events")}${top}`;
 }
 
-export interface PendingImpactItem {
-	path: string;
-	fingerprint?: string;
-	reason: "edit" | "write" | "git-diff";
-	touchedAt: string;
-}
-
 export function normalizeImpactPath(cwd: string, path: string): string | undefined {
 	const raw = path.replace(/^@/, "").replace(/\\/g, "/").trim();
 	if (!raw || raw.includes("\0") || /[;&|<>`$\n\r]/.test(raw)) return undefined;

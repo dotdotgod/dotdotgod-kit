@@ -85,7 +85,7 @@ Impact ranking uses this metadata as the bounded memory-policy component capped 
 
 ## Legacy Load Pinned Fields
 
-`load.pinnedPaths` and `load.pinnedBodies` remain accepted as non-blocking compatibility input after removal of the snapshot command. Their values are ignored and normalize to empty arrays, so stale or malformed legacy values cannot affect Load or block unrelated validation. New projects should use the maintained documentation map, README routing, and focused query instead of pinned Load bodies.
+Validation rejects `load.pinnedPaths` and `load.pinnedBodies` regardless of their values. Use the documentation map, README routing, and focused query instead of pinned Load bodies.
 
 ## Validation Policy
 

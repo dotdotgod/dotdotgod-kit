@@ -22,7 +22,7 @@ function fixture(t, name = 'opencode.jsonc') {
 
 for (const name of ['opencode.jsonc', 'opencode.json']) test(`${name}: insert and remove only one top-level plugin, idempotently`, (t) => {
   const f = fixture(t, name);
-  const original = '{"other":{"plugins":["@dotdotgod/opencode"]}, "plugins":["keep",["tuple",{"x":1}]]}\n';
+  const original = '{"other":{"plugins":["nested"]}, "plugins":["@dotdotgod/opencode",["@dotdotgod/opencode",{"x":1}]]}\n';
   f.write(original);
   const expected = JSON.parse(original);
   expected.plugins.push(entry);
@@ -69,9 +69,6 @@ test('unsafe configuration fails without writes or disclosing configuration text
   for (const [input, code] of [
     ['{"plugins": [], "plu\\u0067ins": []}', 'CONFIG_KEY_CONFLICT'],
     ['{"plugins": {}}', 'CONFIG_KEY_CONFLICT'],
-    [`{"plugins":[${quoted},${quoted}]}`, 'CONFIG_KEY_CONFLICT'],
-    ['{"plugins":["@dotdotgod/opencode"]}', 'LEGACY_COEXIST_CONFLICT'],
-    ['{"plugins":[["@dotdotgod/opencode",{}]]}', 'LEGACY_COEXIST_CONFLICT'],
     [`{\n "password": "${secret}", ?\n}`, 'CONFIG_PARSE_ERROR'],
     ['{"plugins": [,]}', 'CONFIG_PARSE_ERROR'],
     ['{"value": }', 'CONFIG_PARSE_ERROR'],
@@ -101,6 +98,18 @@ test('unsafe configuration fails without writes or disclosing configuration text
   assert.equal(readFileSync(join(f.root, 'outside'), 'utf8'), '{}');
 });
 
+for (const name of ['opencode.json', 'opencode.jsonc']) test(`${name}: refuse duplicate or tuple current entries`, (t) => {
+  const f = fixture(t, name);
+  for (const plugins of [[entry, entry], [[entry, {}]]]) {
+    const original = JSON.stringify({ plugins });
+    f.write(original);
+    for (const operation of ['install', 'uninstall']) {
+      assert.throws(() => f.plan(operation), { code: 'CONFIG_KEY_CONFLICT' });
+    }
+    assert.equal(f.read(), original);
+  }
+});
+
 test('semantic round-trip catches a corrupted candidate before any write', (t) => {
   const f = fixture(t);
   f.write('{"secret":"PRESERVE", "plugins":[]}');
@@ -121,7 +130,7 @@ test('stale config snapshot fails without replacing new bytes', (t) => {
   assert.deepEqual(readdirSync(f.root), ['opencode.jsonc']);
 });
 
-test('host uses T3 scope paths, prefers JSONC, and detects legacy in the other project config', (t) => {
+test('host uses T3 scope paths, prefers JSONC, and refuses a current entry in the other project config', (t) => {
   const { root } = fixture(t);
   const env = { XDG_CONFIG_HOME: join(root, 'xdg') };
   const ctx = { cwd: root, homeDir: join(root, 'home'), env };
@@ -134,10 +143,17 @@ test('host uses T3 scope paths, prefers JSONC, and detects legacy in the other p
   writeFileSync(jsonc, '{}');
   assert.equal(inspectOpenCodeConfig(project, { scope: 'project' }).edit.path, jsonc);
   assert.equal(inspectOpenCodeConfig(project, { scope: 'project', marker: { sharedConfigEdits: [original.edit] } }).edit.path, json);
-  writeFileSync(json, '{"plugins":["@dotdotgod/opencode"]}');
-  const legacy = inspectOpenCodeConfig(project, { scope: 'project' });
-  assert.equal(legacy.legacy, true);
-  assert.throws(() => legacy.plan('install'), { code: 'LEGACY_COEXIST_CONFLICT' });
+  for (const plugins of [[entry], [entry, entry], [[entry, {}]]]) {
+    const before = JSON.stringify({ plugins });
+    writeFileSync(json, before);
+    const inspected = inspectOpenCodeConfig(project, { scope: 'project' });
+    assert.throws(() => inspected.plan('install'), (error) => {
+      assert.equal(error.code, 'UNMANAGED_CONFLICT');
+      assert.equal(error.details.target, json);
+      return true;
+    });
+    assert.equal(readFileSync(json, 'utf8'), before);
+  }
   assert.equal(readFileSync(jsonc, 'utf8'), '{}');
 
   const user = createMarkerStore(ctx, { host: 'opencode', scope: 'user' });

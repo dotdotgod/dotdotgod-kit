@@ -5,13 +5,6 @@ export interface ModeLifecycleSnapshot {
 	activeTools: string[];
 }
 
-export interface LegacyModeLifecycleSnapshot {
-	mode?: unknown;
-	activeTools?: unknown;
-	executing?: unknown;
-	planningEnabled?: unknown;
-}
-
 const VALID_MODES = new Set<PlanModeRuntimeMode>(["off", "planning", "reviewing", "executing"]);
 
 export class ModeLifecycleController {
@@ -94,15 +87,10 @@ export class ModeLifecycleController {
 		};
 	}
 
-	restore(snapshot: LegacyModeLifecycleSnapshot | undefined): void {
-		const explicitMode = typeof snapshot?.mode === "string" && VALID_MODES.has(snapshot.mode as PlanModeRuntimeMode)
+	restore(snapshot?: { mode?: unknown; activeTools?: unknown }): void {
+		const mode = typeof snapshot?.mode === "string" && VALID_MODES.has(snapshot.mode as PlanModeRuntimeMode)
 			? snapshot.mode as PlanModeRuntimeMode
-			: undefined;
-		const mode = explicitMode ?? (snapshot?.executing === true
-			? "executing"
-			: snapshot?.planningEnabled === true
-				? "planning"
-				: "off");
+			: "off";
 		const tools = Array.isArray(snapshot?.activeTools)
 			? [...new Set(snapshot.activeTools.filter((tool): tool is string => typeof tool === "string" && tool.length > 0))]
 			: [];
