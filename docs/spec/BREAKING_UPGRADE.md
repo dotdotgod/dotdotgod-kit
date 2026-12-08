@@ -52,10 +52,20 @@
 | `index.sqlite` | Current v1 layout with `doc_*` file columns, not the pre-flex v1 layout. Back up and quarantine an incompatible derived index, then rebuild. |
 | `graph.sqlite` | Current v16 structural cache, schema 1 in WAL mode. Back up and quarantine an incompatible graph, then rebuild. |
 | `context/context.sqlite` | Complete v4, including the fresh `[4]` or historical `[1,2,3,4]` ledger. Preserve captured data and jobs; migrate pre-v4 before the upgrade as above. Healing is explicit, backup-first, and only for complete v4. |
-| `context/impact.sqlite` | Complete v3 (`pending`, `plan_notices`, `load_state`) for both JavaScript and Hermes. Quarantining it resets advisory and load state for new sessions; review affected paths again. |
+| `context/impact.sqlite` | Complete v3 (`pending`, `plan_notices`, `load_state`) for both JavaScript and Hermes. Known legacy layouts upgrade on first access (see below). Quarantining it resets advisory and load state for new sessions; review affected paths again. |
 
-The runtime rejects incompatible existing stores without upgrading, replacing,
-or deleting them. Legacy `outlines.json`, v15 graph JSON manifests/shards, and
+On the first access to a project's advisory store, Node and Hermes recognize
+the shipped pending-only layouts (with or without TTL) and the two-table layout
+with plan notices. Under a SQLite writer lock, the first opener saves a standalone
+backup including committed WAL data at
+`.dotdotgod/context/.impact-before-v3-*/impact.sqlite`, then upgrades in one
+transaction. Existing revisions, notice flags, and deadlines are retained; only
+rows from the layout without timestamps get a new 24-hour lifetime. A backup or
+schema conversion failure leaves the old schema in place. Keep the backup until
+you verify the upgrade, then remove it if no longer needed. Current v3 stores
+need no migration, including those without a version stamp.
+
+Other incompatible stores are rejected without replacing or deleting them. Legacy `outlines.json`, v15 graph JSON manifests/shards, and
 v1 vector snapshots/v2 vector exports are ignored and left untouched. They do
 not need to be removed to build the current caches.
 

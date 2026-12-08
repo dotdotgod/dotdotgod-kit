@@ -41,6 +41,8 @@ LOAD_ZERO_DEFAULTS = frozenset("assessed loaded notified skip_count inflight_unt
 
 
 def _require_v3(conn):
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in (0, 3):
+        raise sqlite3.OperationalError("Incompatible impact database schema version; expected complete v3.")
     for table, columns in V3_COLUMNS.items():
         rows = list(conn.execute(f"PRAGMA table_info({table})"))
         actual = {row[1]: row[5] for row in rows}
@@ -52,6 +54,43 @@ def _require_v3(conn):
             for _, name, _, notnull, default, _ in rows)
         if actual != expected or invalid_load:
             raise sqlite3.OperationalError(f"Incompatible impact database schema; expected complete v3 table {table}.")
+
+
+def _legacy_layout(conn):
+    if conn.execute("PRAGMA user_version").fetchone()[0] != 0 or conn.execute("PRAGMA application_id").fetchone()[0] != 0:
+        return None
+    def normalize(sql):
+        return re.sub(r"\s+", " ", re.sub(r"\s*([(),])\s*", r"\1", sql.lower()))
+    ttl = ", created_at INTEGER, expires_at INTEGER"
+    notice = ", notified INTEGER NOT NULL DEFAULT 0"
+    layouts = [(CREATE_PENDING.replace(ttl + notice, ""),), (CREATE_PENDING.replace(notice, ""),),
+               (CREATE_PENDING, CREATE_PLAN_NOTICES)]
+    actual = [normalize(sql) for sql, in conn.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")]
+    return next((i for i, layout in enumerate(layouts) if actual == list(map(normalize, layout))), None)
+
+
+def _migrate(path):
+    uri = path.as_uri()
+    with closing(sqlite3.connect(uri + "?mode=rw", uri=True, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        layout = _legacy_layout(db)
+        if layout is not None:
+            directory = Path(tempfile.mkdtemp(prefix=".impact-before-v3-", dir=path.parent))
+            with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as reader:
+                reader.execute("VACUUM INTO ?", (str(directory / "impact.sqlite"),))
+            if layout == 0:
+                db.execute("ALTER TABLE pending ADD COLUMN created_at INTEGER")
+                db.execute("ALTER TABLE pending ADD COLUMN expires_at INTEGER")
+                now = int(time.time() * 1000)
+                db.execute("UPDATE pending SET created_at=?, expires_at=?", (now, now + RETENTION_MS))
+            if layout < 2:
+                db.execute("ALTER TABLE pending ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+                db.execute(CREATE_PLAN_NOTICES)
+            db.execute(CREATE_LOAD_STATE)
+            db.execute("PRAGMA user_version=3")
+        _require_v3(db)
+        db.execute("COMMIT")
+        db.execute("PRAGMA journal_mode=WAL")
 
 
 def _valid_text(value):
@@ -344,7 +383,7 @@ class ImpactStore:
         with tempfile.TemporaryDirectory(prefix=".impact-", dir=self.path.parent) as directory:
             temporary = Path(directory) / "impact.sqlite"
             with closing(sqlite3.connect(temporary, isolation_level=None)) as conn:
-                conn.executescript(f"BEGIN IMMEDIATE; {CREATE_PENDING}; {CREATE_PLAN_NOTICES}; {CREATE_LOAD_STATE}; COMMIT;")
+                conn.executescript(f"BEGIN IMMEDIATE; {CREATE_PENDING}; {CREATE_PLAN_NOTICES}; {CREATE_LOAD_STATE}; PRAGMA user_version=3; COMMIT;")
                 conn.execute("PRAGMA journal_mode=WAL")
             # Match the JS publisher: never overwrite another creator's complete database.
             self._reject_orphan_sidecars()
@@ -359,18 +398,32 @@ class ImpactStore:
                 return None
             self._publish_fresh()
         uri = self.path.as_uri()
-        # Immutable mode avoids creating sidecars for a checkpointed WAL database.
-        active = any(Path(f"{self.path}{suffix}").exists() for suffix in ("-wal", "-journal"))
-        mode = "?mode=ro" if active else "?mode=ro&immutable=1"
-        conn = sqlite3.connect(uri + mode, uri=True, timeout=5.0, isolation_level=None)
+        def reader():
+            active = any(Path(f"{self.path}{suffix}").exists() for suffix in ("-wal", "-journal"))
+            mode = "?mode=ro" if active else "?mode=ro&immutable=1"
+            return sqlite3.connect(uri + mode, uri=True, timeout=5.0, isolation_level=None)
+
+        conn = reader()
         try:
-            _require_v3(conn)
-            if not write:
-                return conn
+            conn.execute("BEGIN")
+            try:
+                _require_v3(conn)
+            except sqlite3.OperationalError:
+                if _legacy_layout(conn) is None:
+                    raise
+            else:
+                conn.execute("COMMIT")
+                if not write:
+                    return conn
+            migrate = conn.in_transaction
         except Exception:
             conn.close()
             raise
         conn.close()
+        if migrate:
+            _migrate(self.path)
+            if not write:
+                return reader()
         conn = sqlite3.connect(uri + "?mode=rw", uri=True, timeout=5.0, isolation_level=None)
         try:
             _require_v3(conn)

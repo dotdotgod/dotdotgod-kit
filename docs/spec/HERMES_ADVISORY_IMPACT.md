@@ -6,7 +6,7 @@ Hermes uses Path 1 non-blocking advisory impact backed by shared
 `.dotdotgod/context/impact.sqlite` v3 for Python `sqlite3` and Node `ImpactState`
 interop. Writes add the same `load_state` DDL and purge expired rows from all
 three tables under the fixed, non-sliding 24-hour TTL. Hermes does not use that
-table as its load state source of truth. `write=False` makes zero WAL/DDL writes
+table as its load state source of truth. After first-access migration of known legacy layouts, `write=False` makes zero WAL/DDL writes
 and does not create the database. The reserved `default` session ID is rejected
 case-insensitively. See [schema](ADVISORY_IMPACT.md#schema-v3-and-delivery-cadence)
 and [retention](CONTEXT_RETENTION.md).

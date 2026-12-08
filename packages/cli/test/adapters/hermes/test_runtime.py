@@ -577,6 +577,22 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(store.path.read_bytes(), before)
                 self.assertEqual(list(store.path.parent.iterdir()), [store.path])
 
+    def test_first_status_migrates_legacy_pending_for_node(self):
+        store = ImpactStore(self.a, "fixture")
+        store.path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(store.path, isolation_level=None)) as db:
+            db.execute("CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, PRIMARY KEY(session,path))")
+            db.execute("INSERT INTO pending VALUES ('fixture','src/api.ts','rev','fingerprint')")
+        self.assertEqual(store.status()["count"], 1)
+        module = (CLI / "src/context/impact-state.mjs").as_uri()
+        result = subprocess.check_output(["node", "--input-type=module", "-e",
+            f"import {{ImpactState}} from {json.dumps(module)}; console.log(new ImpactState(process.argv[1], 'fixture').status().count)",
+            str(self.a)], text=True)
+        self.assertEqual(result.strip(), "1")
+        backup, = store.path.parent.glob(".impact-before-v3-*/impact.sqlite")
+        with closing(sqlite3.connect(backup)) as db:
+            self.assertEqual(db.execute("SELECT * FROM pending").fetchone(), ("fixture", "src/api.ts", "rev", "fingerprint"))
+
     def test_sqlite_v3_node_python_node_interop(self):
         store = ImpactStore(self.a, "v3-interop")
         module = (CLI / "src/context/impact-state.mjs").as_uri()

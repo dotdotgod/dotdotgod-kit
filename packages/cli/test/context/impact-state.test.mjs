@@ -56,7 +56,9 @@ for (const suffix of ['-wal', '-shm', '-journal']) test(`orphan impact ${suffix}
 });
 
 for (const [name, change] of [
-  ['pre-v3', 'DROP TABLE load_state'],
+  ['stamped v3 without load state', 'DROP TABLE load_state'],
+  ['future version', 'PRAGMA user_version=4'],
+  ['unrecognized legacy extension', 'DROP TABLE load_state; PRAGMA user_version=0; CREATE INDEX custom ON pending(path)'],
   ['v3 without plan notices', 'DROP TABLE plan_notices'],
   ['v3 without pending TTL', 'ALTER TABLE pending DROP COLUMN expires_at'],
   ['v3 without a skip_count default', (db) => {
@@ -91,6 +93,38 @@ for (const [name, change] of [
     try { assert.equal(reopened.search({ query: 'current' }).length, 1); } finally { reopened.close(); }
   });
 }
+
+for (const layout of ['pending', 'pending with TTL', 'plan notices']) test(`first access migrates ${layout} exactly once`, async t => {
+  const state = loadFixture(t);
+  mkdirSync(dirname(state.path), { recursive: true });
+  const db = new DatabaseSync(state.path);
+  t.after(() => db.close());
+  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, PRIMARY KEY(session,path)); INSERT INTO pending VALUES ('load','a.ts','revision','print')");
+  const now = Date.now();
+  if (layout !== 'pending') {
+    db.exec('ALTER TABLE pending ADD COLUMN created_at INTEGER; ALTER TABLE pending ADD COLUMN expires_at INTEGER');
+    db.prepare('UPDATE pending SET created_at=?, expires_at=?').run(now, now + 123456);
+  }
+  if (layout === 'plan notices') db.exec(`ALTER TABLE pending ADD COLUMN notified INTEGER NOT NULL DEFAULT 0;
+    UPDATE pending SET notified=1;
+    CREATE TABLE plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+    INSERT INTO plan_notices VALUES ('load','plan',1,1,2)`);
+  const original = { ...db.prepare('SELECT * FROM pending').get() };
+  const module = new URL('../../src/context/impact-state.mjs', import.meta.url).href;
+  const code = `import { ImpactState } from ${JSON.stringify(module)}; console.log(new ImpactState(process.argv[1], 'load').status().count)`;
+  const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code, state.root]);
+  for (const child of await Promise.all([run(), run()])) assert.equal(child.stdout.trim(), '1');
+  assert.deepEqual(state.getLoadState(), unloaded);
+  const migrated = db.prepare('SELECT * FROM pending').get();
+  for (const [key, value] of Object.entries(original)) assert.equal(migrated[key], value);
+  if (layout === 'pending') assert.equal(migrated.expires_at - migrated.created_at, 86400000);
+  if (layout === 'plan notices') assert.equal(db.prepare('SELECT notified FROM plan_notices').get().notified, 1);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  const backups = readdirSync(dirname(state.path)).filter(name => name.startsWith('.impact-before-v3-'));
+  assert.equal(backups.length, 1);
+  const backup = new DatabaseSync(join(dirname(state.path), backups[0], 'impact.sqlite'), { readOnly: true });
+  try { assert.deepEqual({ ...backup.prepare('SELECT * FROM pending').get() }, original); } finally { backup.close(); }
+});
 
 test('lease expiry replaces token without recording a hash, stale CAS fails, and fifth distinct skip is terminal', (t) => {
   const state = loadFixture(t);

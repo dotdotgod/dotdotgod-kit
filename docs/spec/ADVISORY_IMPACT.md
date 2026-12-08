@@ -25,8 +25,9 @@ fallback or hash substitution.
 ## Schema v3 And Delivery Cadence
 
 Node and Hermes require a complete WAL v3 `impact.sqlite` with `load_state`,
-`pending`, and `plan_notices`. Incompatible existing stores are rejected untouched,
-not migrated or replaced. All three tables use the fixed 24-hour non-sliding
+`pending`, and `plan_notices`. The first access (including status) upgrades known unversioned
+legacy layouts after taking a SQLite backup. Unknown layouts are never repaired
+by guessing. See [upgrade and recovery](BREAKING_UPGRADE.md#recover-an-incompatible-store). All three tables use the fixed 24-hour non-sliding
 [retention policy](CONTEXT_RETENTION.md).
 
 - `pending(session, path, revision, fingerprint, created_at, expires_at, notified)`:

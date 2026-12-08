@@ -34,7 +34,7 @@ processing is cooperative and does not promise hard real-time interruption.
 Impact stores (`impact.sqlite` v3) separate read-only and write paths. The
 reserved `default` session ID is rejected case-insensitively before DB access.
 
-- Fast read-only path (`write=false`, `write=False` in Hermes): zero WAL or DDL
+- Fast read-only path for current stores (`write=false`, `write=False` in Hermes): zero WAL or DDL
   writes, no migration or physical cleanup, and no creation for a missing DB.
   Reads filter on `expires_at > now`; no row for the session means unloaded.
 - Write path (`write=true`): inside `BEGIN IMMEDIATE`, physically deletes
@@ -47,15 +47,15 @@ edits were reviewed. Existing successful-review revision/content guards remain.
 ## Supported Stores
 
 Context requires a complete v4 database; Node and Hermes advisory state require a
-complete v3 database. Existing incompatible schemas are rejected untouched, not
-migrated or replaced. See [upgrade and recovery](BREAKING_UPGRADE.md#recover-an-incompatible-store)
+complete v3 database after first-access migration of known legacy advisory layouts.
+Other incompatible schemas are rejected untouched. See [upgrade and recovery](BREAKING_UPGRADE.md#recover-an-incompatible-store)
 before moving a database. Healing requires explicit confirmation and a complete
 v4 context store.
 
 ## Verification
 
 Controlled-clock tests cover boundary expiry, scope parity, no sliding lifetime,
-restart, untouched rejection of older schemas, read-only filtering, job completion/non-resurrection,
+restart, rejection of unknown schemas, read-only filtering, job completion/non-resurrection,
 `pending` / `plan_notices` revisions, and fixed `load_state` expiry. Existing atomic
 expiry, WAL, doctor, and packed-runtime tests remain required.
 

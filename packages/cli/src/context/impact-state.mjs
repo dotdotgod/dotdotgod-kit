@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { BUSY_MS, V3_COLUMNS, enableWal, openImpactReader, publishFresh, requireV3 } from './impact-database.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { RETENTION_MS, validateSessionId } from '../primitives.mjs';
@@ -17,85 +18,9 @@ import {
 
 export { impactFingerprint, impactPath, impactReminder, resolveDocumentationRoot, sanitizeDisplayPath };
 
-const CREATE_PENDING = 'CREATE TABLE pending (session TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT, created_at INTEGER, expires_at INTEGER, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, path))';
-const CREATE_PLAN_NOTICES = 'CREATE TABLE plan_notices (session TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)';
-
-const CREATE_LOAD_STATE = `CREATE TABLE load_state (
-  session TEXT PRIMARY KEY,
-  assessed INTEGER NOT NULL DEFAULT 0 CHECK (assessed IN (0,1)),
-  loaded INTEGER NOT NULL DEFAULT 0 CHECK (loaded IN (0,1)),
-  notified INTEGER NOT NULL DEFAULT 0 CHECK (notified IN (0,1)),
-  skip_count INTEGER NOT NULL DEFAULT 0 CHECK (skip_count >= 0),
-  last_prompt_hash TEXT,
-  inflight_token TEXT,
-  inflight_until INTEGER NOT NULL DEFAULT 0 CHECK (inflight_until >= 0),
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL CHECK (expires_at > created_at)
-)`;
 const UNLOADED = Object.freeze({ assessed: false, loaded: false, notified: false, skipCount: 0, lastPromptHash: null });
 const FINISH_LOAD = 'last_prompt_hash = ?, inflight_token = NULL, inflight_until = 0';
 const OWN_LOAD = 'session = ? AND inflight_token = ? AND loaded = 0';
-const BUSY_MS = 5000;
-const lockWait = new Int32Array(new SharedArrayBuffer(4));
-
-function enableWal(db) {
-  const deadline = performance.now() + BUSY_MS;
-  for (;;) {
-    try { db.exec('PRAGMA journal_mode=WAL'); return; }
-    catch (error) {
-      // SQLite may bypass busy_timeout when two writers both try to upgrade DELETE to WAL.
-      if (error.errcode !== 5 || performance.now() >= deadline) throw error;
-      Atomics.wait(lockWait, 0, 0, 5);
-    }
-  }
-}
-
-const V3_COLUMNS = {
-  pending: 'session path revision fingerprint created_at expires_at notified',
-  plan_notices: 'session fingerprint notified created_at expires_at',
-  load_state: 'session assessed loaded notified skip_count last_prompt_hash inflight_token inflight_until created_at expires_at',
-};
-
-const LOAD_ZERO_DEFAULTS = ['assessed', 'loaded', 'notified', 'skip_count', 'inflight_until'];
-
-function requireV3(db) {
-  for (const [table, columns] of Object.entries(V3_COLUMNS)) {
-    const rows = db.prepare(`PRAGMA table_info(${table})`).all();
-    const expected = columns.split(' ');
-    if (rows.length !== expected.length || rows.some(({ name, pk, notnull, dflt_value }) =>
-      !expected.includes(name) || pk !== (name === 'session' ? 1 : table === 'pending' && name === 'path' ? 2 : 0)
-      || (table === 'load_state' && (LOAD_ZERO_DEFAULTS.includes(name) ? notnull !== 1 || dflt_value !== '0'
-        : ['created_at', 'expires_at'].includes(name) && notnull !== 1)))) {
-      throw new Error(`Incompatible impact database schema; expected complete v3 table ${table}.`);
-    }
-  }
-}
-
-function rejectOrphanSidecars(path) {
-  if (['-wal', '-shm', '-journal'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false })) && !existsSync(path)) {
-    throw new Error(`Orphan SQLite sidecars at ${path}; preserve/quarantine before creating an impact store.`);
-  }
-}
-
-function publishFresh(path) {
-  rejectOrphanSidecars(path);
-  const parent = dirname(path);
-  mkdirSync(parent, { recursive: true });
-  const dir = mkdtempSync(join(parent, '.impact-'));
-  const temporary = join(dir, 'impact.sqlite');
-  try {
-    const db = new DatabaseSync(temporary);
-    try {
-      db.exec(`BEGIN IMMEDIATE; ${CREATE_PENDING}; ${CREATE_PLAN_NOTICES}; ${CREATE_LOAD_STATE}; COMMIT;`);
-      enableWal(db);
-    } finally { db.close(); }
-    // Publish only the complete schema; racing JS/Python creators must not overwrite the winner.
-    rejectOrphanSidecars(path);
-    try { linkSync(temporary, path); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}
-
 // A separate small database keeps advisory state available without opening the content store.
 // Each operation is synchronous and closes its handle; SQLite serializes plugin/server writers.
 export class ImpactState {
@@ -105,15 +30,7 @@ export class ImpactState {
     this.path = join(this.root, '.dotdotgod/context/impact.sqlite');
   }
 
-  database() {
-    if (!existsSync(this.path)) return undefined;
-    // A checkpointed WAL database needs immutable mode to open without creating sidecars.
-    const active = existsSync(`${this.path}-wal`) || existsSync(`${this.path}-journal`);
-    const path = active ? this.path : `${pathToFileURL(this.path).href}?immutable=1`;
-    const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_MS });
-    try { requireV3(db); return db; }
-    catch (error) { db.close(); throw error; }
-  }
+  database() { return openImpactReader(this.path); }
 
   tx(fn) {
     if (!existsSync(this.path)) publishFresh(this.path);
