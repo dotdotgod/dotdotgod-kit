@@ -4,7 +4,7 @@ import { startImpactGraphServer } from '../src/core.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { CACHE_VERSION, builtInTemplateData } from '../src/core.mjs';
 import { defaultDotdotgodConfigData } from '../src/memory/config.mjs';
@@ -58,10 +58,6 @@ function rankOf(payload, id) {
   return payload.related.findIndex((item) => item.id === id);
 }
 
-function hasSemanticReason(item) {
-  return (item?.reasons ?? []).some((reason) => reason.includes('semantic') || reason.includes('mentions_'));
-}
-
 function writeConfig(root, value) {
   writeFileSync(join(root, 'dotdotgod.config.json'), `${JSON.stringify(value, null, 2)}\n`);
 }
@@ -70,10 +66,6 @@ function impactWithConfig(value) {
   const root = createFixture();
   writeConfig(root, value);
   return json(run(['graph', 'impact', root, '--changed', 'packages/app/index.mjs', '--json']));
-}
-
-function archiveBodyMemoryAreas() {
-  return [{ id: 'archive-body', label: 'Archive Body', paths: ['docs/archive/**'], excludePaths: ['docs/archive/README.md'], scope: 'local', freshness: 'stale', role: 'historical-memory-body', priority: 20, includeBodiesByDefault: true }];
 }
 
 describe('dotdotgod CLI e2e', () => {

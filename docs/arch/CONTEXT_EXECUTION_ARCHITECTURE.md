@@ -42,6 +42,8 @@ Pi 1.0.0 owns MCP discovery, connections, cancellation, and cleanup. Calls retur
 
 ## Storage And Retention
 
+Context storage owns ingested content and schema recovery. The incremental index store owns dirty paths and worker leases. The graph store publishes structural snapshots. Keep recovery and transaction boundaries specific to each store.
+
 Storage enforces [24-hour retention](../spec/CONTEXT_RETENTION.md) across content, jobs, and impact rows using `node:sqlite` (`DatabaseSync`, Node `>=22.5.0`) below `.dotdotgod/context/`. Source metadata stays separate from FTS5 chunks with WAL, bounded busy timeout, transactional rollback, and operation-owned provenance (`unknown` for missing provenance in otherwise supported records).
 
 ## Chunking, Ranking, Ingestion, And Safe Fetch

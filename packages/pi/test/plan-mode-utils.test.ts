@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -10,7 +10,7 @@ import { ModeLifecycleController } from "../extensions/plan-mode/controllers/mod
 import { PlanArtifactController } from "../extensions/plan-mode/controllers/plan-artifact.ts";
 import { buildPlanReviewFallbackPrompt, extractPlanEvidence, formatPlanReviewCounts } from "../extensions/plan-mode/plans.ts";
 import { planWriteTarget } from "../extensions/plan-mode/policy/markdown.ts";
-import { configureDocumentationPaths, isActivePlanMarkdownPath } from "../extensions/plan-mode/runtime/paths.ts";
+import { configureDocumentationPaths } from "../extensions/plan-mode/runtime/paths.ts";
 import { classifyPlanCommand } from "../extensions/plan-mode/tools.ts";
 import {
 	PLAN_REVIEW_MIN_BODY_LINES,
@@ -33,8 +33,6 @@ import {
 	getPlanReviewBodyViewportLines,
 	getPlanReviewScrollState,
 	getPlanReviewVisibleBodyLines,
-	hasExplicitBracketReferences,
-	hasLikelyFuzzyReferences,
 	normalizeImpactPath,
 	normalizePlanCommandRequest,
 	parsePlanModeExtraTools,
@@ -46,8 +44,6 @@ import {
 	summarizeDiscussionQueue,
 	shouldTrackImpactPath,
 	shouldShapePlanningContextOnAgentStart,
-	isPlanModeRuntimeRequest,
-	selectLatestPlanningRequest,
 	type TodoItem,
 } from "../extensions/plan-mode/utils.ts";
 
@@ -601,14 +597,7 @@ describe("plan-mode CLI context helpers", () => {
 		);
 	});
 
-	it("detects explicit bracket refs and formats reference expansion summaries", () => {
-		assert.equal(hasExplicitBracketReferences("Update [[PLAN_MODE]]"), true);
-		assert.equal(hasExplicitBracketReferences("Update PLAN_MODE"), false);
-		assert.equal(hasLikelyFuzzyReferences("Update PLAN_MODE"), true);
-		assert.equal(hasLikelyFuzzyReferences("Update docs/spec/PLAN_MODE.md"), true);
-		assert.equal(hasLikelyFuzzyReferences("Update `hooks docs`"), true);
-		assert.equal(hasLikelyFuzzyReferences("hello world"), false);
-
+	it("formats reference expansion summaries", () => {
 		const summary = formatReferenceExpansionSummary({
 			refs: [
 				{
@@ -729,48 +718,6 @@ describe("plan-mode context reminders", () => {
 		}
 		assert.equal(snapshot.advisoryContextStatus, "pending");
 		assert.equal(snapshot.fullPromptInjected, true);
-	});
-
-	it("uses the current hook prompt instead of a stale preceding transcript request", () => {
-		const selection = selectLatestPlanningRequest({
-			currentRequest: "직전 사용자 요청 A",
-			latestUserText: "현재 제출한 요청 B",
-		});
-
-		assert.deepEqual(selection, {
-			request: "현재 제출한 요청 B",
-			pendingInlineRequest: undefined,
-			changed: true,
-		});
-	});
-
-	it("keeps inline /dd:plan requests authoritative until their synthetic user message arrives", () => {
-		const waiting = selectLatestPlanningRequest({
-			currentRequest: "플랜",
-			pendingInlineRequest: "플랜",
-			latestUserText: "이전 대화 메시지",
-		});
-		assert.deepEqual(waiting, { request: "플랜", pendingInlineRequest: "플랜", changed: false });
-
-		const delivered = selectLatestPlanningRequest({
-			currentRequest: "플랜",
-			pendingInlineRequest: "플랜",
-			latestUserText: "플랜",
-		});
-		assert.deepEqual(delivered, { request: "플랜", pendingInlineRequest: undefined, changed: true });
-	});
-
-	it("ignores Plan Mode runtime follow-up messages when selecting the latest request", () => {
-		assert.equal(isPlanModeRuntimeRequest("[PLAN MODE ACTIVE]\nStay in planning"), true);
-		assert.equal(isPlanModeRuntimeRequest("Load the dotdotgod project memory."), false);
-		assert.equal(isPlanModeRuntimeRequest("Continue the following Plan Mode request after planning-focused compaction."), true);
-		assert.deepEqual(
-			selectLatestPlanningRequest({
-				currentRequest: "현재 요청",
-				latestUserText: "Continue the latest Plan Mode request after planning-focused compaction.",
-			}),
-			{ request: "현재 요청", pendingInlineRequest: undefined, changed: false },
-		);
 	});
 
 });

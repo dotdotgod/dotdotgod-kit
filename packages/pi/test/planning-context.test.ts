@@ -55,7 +55,7 @@ console.log(JSON.stringify({ok:true, refs:[{query:'API', candidates:[{path:'docs
     shaping.resetForPlanning();
     controller.refreshPlanningAdvisoryContext(ctx);
     assert.equal(persisted, 2);
-    const source = readFileSync(new URL("../extensions/plan-mode/index.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../extensions/plan-mode/handlers/turn.ts", import.meta.url), "utf8");
     assert.doesNotMatch(source, /requestPlanningCompaction|getPlanCompactionReason|\.compact\(/);
     assert.match(source, /contextOrchestration\.refreshPlanningAdvisoryContext\(ctx\)/);
   } finally {

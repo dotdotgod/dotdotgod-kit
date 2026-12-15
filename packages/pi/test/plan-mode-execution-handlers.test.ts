@@ -239,6 +239,30 @@ scenario("negative verdicts preserve pending review and extension inputs preserv
 	assert.equal(h.read("select").length, 0);
 });
 
+scenario("planning requests preserve marker and continuation prose without assuming input provenance", async h => {
+	await h.command();
+	for (const [prompt, source] of [
+		['Explain "[PLAN MODE ACTIVE]" in this transcript.', "interactive"],
+		["Continue the latest Plan Mode request after planning-focused compaction.", "rpc"],
+		["Continue the following Plan Mode request after planning-focused compaction.", undefined],
+	] as const) {
+		if (source) await h.emit("input", input(prompt, source));
+		await h.start({ prompt });
+		assert.equal(h.phase().artifact.lastPlanningRequest, prompt);
+	}
+	const prior = h.phase().artifact.lastPlanningRequest;
+	await h.start({ messageType: "custom", prompt: "Not a user request" } as never);
+	assert.equal(h.phase().artifact.lastPlanningRequest, prior);
+});
+
+scenario("an unattributed turn is not discarded while an inline request is pending", async h => {
+	await h.command("Draft a plan first");
+	const prompt = "Explain [PLAN MODE ACTIVE] instead";
+	await h.start({ prompt });
+	assert.equal(h.phase().artifact.lastPlanningRequest, prompt);
+	assert.equal(h.phase().artifact.pendingInlinePlanningRequest, undefined);
+});
+
 for (const hasUI of [true, false]) scenario(`ambiguous review saves one bound plan (UI=${hasUI})`, async h => {
 	h.ctx.hasUI = hasUI;
 	h.ctx.mode = hasUI ? "rpc" : "print";
@@ -970,32 +994,37 @@ scenario("H6 context binds executing prompts to attempts and continuations to ru
 	const msg = (customType: string, details?: unknown) => ({ role: "custom", customType, details });
 	const planCtx = msg("plan-mode-context");
 	const notice = msg("plan-mode-execution-status");
-	const oldPlanCtx = { role: "user", content: [{ type: "text", text: "[PLAN MODE ACTIVE]" }] };
 	const untagged = msg("plan-execution-context");
-	const unrelated = [msg("plan-decisions-pending"), msg("impact-check-context"), { role: "user", content: "User" }, assistant("Answer"), { role: "toolResult" }];
+	const unrelated = [
+		msg("plan-decisions-pending"), msg("impact-check-context"), msg("other-extension"),
+		{ role: "user", content: [{ type: "text", text: 'What does "[PLAN MODE ACTIVE]" mean?' }] },
+		{ role: "user", content: "Continue the latest Plan Mode request after planning-focused compaction. Explain this sentence." },
+		{ role: "unattributed", customType: "plan-mode-context", content: "[PLAN MODE ACTIVE]" },
+		assistant("Answer"), { role: "toolResult" },
+	];
 	const filter = async (inputs: unknown[]) => (await h.emit("context", { messages: inputs })).messages;
-	const always = [planCtx, oldPlanCtx, notice, untagged, ...unrelated];
+	const always = [planCtx, notice, untagged, ...unrelated];
 	assert.deepEqual(await filter(always), unrelated);
 	await h.bind(plan);
-	assert.deepEqual(await filter(always), [planCtx, oldPlanCtx, ...unrelated]);
+	assert.deepEqual(await filter(always), [planCtx, ...unrelated]);
 	let reviewing: unknown;
 	h.hooks.select = async (_title, choices) => { reviewing = await filter(always); return choices[0]; };
 	await h.command(plan);
-	assert.deepEqual(reviewing, [planCtx, oldPlanCtx, ...unrelated]);
+	assert.deepEqual(reviewing, [planCtx, ...unrelated]);
 	await tick(0);
-	const attemptOne = await h.start();
+	const attemptOne = { ...(await h.start()), role: "custom" };
 	await h.turn();
-	const runOne = (await h.before()).entries[0];
+	const runOne = { ...(await h.before()).entries[0], role: "custom" };
 	await h.settled({ aborted: true });
 	await h.start();
 	await h.turn();
-	const runTwo = (await h.before()).entries[0];
+	const runTwo = { ...(await h.before()).entries[0], role: "custom" };
 	assert.equal(runOne.details.attemptId, runTwo.details.attemptId);
 	assert.notEqual(runOne.details.runId, runTwo.details.runId);
 	const wronglyTyped = { ...runTwo, details: { ...runTwo.details, runId: String(runTwo.details.runId) } };
 	assert.deepEqual(await filter([...always, attemptOne, runOne, runTwo, wronglyTyped]), [...unrelated, attemptOne, runTwo]);
 	await h.approve(other);
-	const attemptTwo = await h.start();
+	const attemptTwo = { ...(await h.start()), role: "custom" };
 	assert.notEqual(attemptTwo.details.attemptId, attemptOne.details.attemptId);
 	assert.deepEqual(await filter([...always, attemptOne, attemptTwo, runOne, runTwo]), [...unrelated, attemptTwo]);
 	await h.shortcut();
@@ -1591,6 +1620,7 @@ for (const kind of ["ordinary", "explicit", "inline", "print"] as const) {
 		h.ctx.mode = kind === "print" ? "print" : "json";
 		await h.command(inline);
 		h.write(markdown + queue);
+		if (inline) await h.emit("input", input(inline, "extension"));
 		await h.beginPresentation(inline || "Update the saved plan");
 		await h.tool({ toolName: "write", toolCallId: "save-scope", input: { path: plan }, isError: false });
 		if (kind === "explicit") await h.signalPresentation("saved", plan);

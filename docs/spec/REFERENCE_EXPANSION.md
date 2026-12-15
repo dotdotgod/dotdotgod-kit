@@ -116,7 +116,7 @@ Human output MUST stay compact and include candidate paths, scores, and ambiguit
 
 Agent load and planning workflows MAY prefer `dotdotgod expand` before broad `grep` or `find` scans when the user prompt contains explicit `[[...]]` project-memory references, and MAY use `expand --fuzzy` for high-signal natural-language references as a convenience recall layer. This preference MUST remain scoped to reference resolution; fuzzy matches MUST NOT replace explicit references or traceability evidence, and `grep` and `find` remain valid fallback and raw source text-search tools.
 
-Pi Plan Mode MAY run `expand --with-impact` during context shaping for explicit `[[...]]` refs and MAY run `expand --fuzzy --with-impact` for high-signal natural prompts. Claude Code and Codex hook examples MAY remind users or agents to run `expand`, but hooks MUST remain optional/advisory guardrails and MUST NOT block `grep` or `find`.
+Pi Plan Mode MAY run `expand --with-impact` during context shaping for explicit `[[...]]` refs and MAY run `expand --fuzzy --with-impact` when nonblank text remains outside explicit references. Pi does not gate retrieval on capitalization, language, or quotes. The CLI selects candidates. Claude Code and Codex hook examples MAY remind users or agents to run `expand`, but hooks MUST remain optional/advisory guardrails and MUST NOT block `grep` or `find`.
 
 Decision-model `refs` are optional, non-authoritative hints: at most three distinct exact paths from the bounded shared decision map, with unsafe or unlisted entries dropped. Prefetch may use them as seeds for read-only shared expansion. They never replace user `[[...]]` references or traceability evidence. See [Decision Config](DECISION_CONFIG.md).
 

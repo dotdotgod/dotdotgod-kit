@@ -4,13 +4,14 @@ import { isAbsolute, relative, sep } from "node:path";
 import { isChatProposalIdentity, resolveChatProposal, sameExecutionTarget, type ChatProposalIdentity } from "../chat-proposal.ts";
 import { summarizeDiscussionQueue } from "../plans.ts";
 import {
-	EMPTY_CONTRACT_HASH, MAX_EXECUTION_CONTINUATIONS, classifyEditTrackingPath, extractObservedCommandOutcomes, extractPlanVerificationContract,
-	matchVerificationCommand, normalizeRelativeCwd,
+	EMPTY_CONTRACT_HASH, MAX_EXECUTION_CONTINUATIONS, extractObservedCommandOutcomes, extractPlanVerificationContract,
+	matchVerificationCommand,
 	type AllowlistedRunnerId, type CompiledVerificationCheck, type ExecutionPauseState, type ExecutionReplanTrigger,
 	type ExecutionSettleGateInput, type ExecutionSignal, type PendingCompletion, type PendingNonUiStatusNotice,
 	type PersistedExecutionEvidenceSnapshot, type PersistedLastCheckState, type SafeCheckRef, type SafeExecutionUxSummary,
 	type VerificationCheckOutcome,
 } from "../execution-evidence.ts";
+import { classifyEditTrackingPath, normalizeRelativeCwd } from "../runtime/evidence-paths.ts";
 import { canonicalPath } from "../policy/markdown.ts";
 import { ARCHIVE_DIRECTORY, PLAN_DIRECTORY } from "../runtime/paths.ts";
 import type { TodoItem } from "../todos.ts";
@@ -227,7 +228,7 @@ export class ExecutionEvidenceController {
 					} catch { return false; }
 				}
 			}
-			const contract = extractPlanVerificationContract(markdown, cwd);
+			const contract = extractPlanVerificationContract(markdown, cwd, path => normalizeRelativeCwd(cwd, path));
 			if (!contract.ok || contract.contractHash !== evidence.contractHash || contract.checks.length !== evidence.requiredCheckCount) return false;
 			this.compiledChecks = contract.checks;
 			evidence.passedRequiredRevisions = {};
@@ -334,7 +335,7 @@ export class ExecutionEvidenceController {
 	recordObservedCommands(cwd: string, event: Parameters<typeof extractObservedCommandOutcomes>[1], start: InFlightToolRecord): boolean {
 		const evidence = this.evidence;
 		if (!evidence || evidence.attemptId !== start.attemptId) return false;
-		const rows = extractObservedCommandOutcomes(cwd, event).map(row => matchVerificationCommand(this.compiledChecks, row, cwd));
+		const rows = extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), event).map(row => matchVerificationCommand(this.compiledChecks, row, cwd));
 		const observations = rows.flatMap<{
 			row: ReturnType<typeof matchVerificationCommand>; key: string; ref: SafeCheckRef; genericUnitsKey?: string;
 		}>(row => {

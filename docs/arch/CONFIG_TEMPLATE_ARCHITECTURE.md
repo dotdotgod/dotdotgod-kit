@@ -2,6 +2,8 @@
 
 ## Boundary
 
+`memory/config.mjs` assembles project settings, preserves the public exports and runs checks in diagnostic order. Domain policy modules own their defaults and validation; they do not discover or read project files.
+
 Runtime project-config discovery remains in `memory/config.mjs`: project file or built-in zero-config policy. Initialization template discovery is isolated in `config/templates.mjs` so global template state cannot alter normal runtime behavior.
 
 ## Registry

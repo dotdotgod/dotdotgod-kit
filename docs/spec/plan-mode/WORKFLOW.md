@@ -2,6 +2,8 @@
 
 ## Planning Context Shaping
 
+Use input source and custom message metadata for provenance. Preserve user and unattributed messages even when they quote mode markers or continuation prompts. Filter stale extension context by type and execution identity.
+
 Initial impact and references are advisory. [Use focused memory and review impact](README.md#planning-context).
 
 ## Plan Sizing

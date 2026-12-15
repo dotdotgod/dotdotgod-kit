@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-	classifyEditTrackingPath, classifyGenericVerification, EMPTY_CONTRACT_HASH, extractExecutionSignals,
-	extractObservedCommandOutcomes, extractPlanVerificationContract, matchVerificationCommand, normalizeRelativeCwd,
+	classifyGenericVerification, EMPTY_CONTRACT_HASH, extractExecutionSignals,
+	extractObservedCommandOutcomes, extractPlanVerificationContract, matchVerificationCommand,
 } from "../extensions/plan-mode/execution-evidence.ts";
+import { classifyEditTrackingPath, normalizeRelativeCwd } from "../extensions/plan-mode/runtime/evidence-paths.ts";
 import { describePendingPlanDecisions, promptForDecisionWizard } from "../extensions/plan-mode/controllers/decision-wizard.ts";
 import { PlanArtifactController, validatePlanPath } from "../extensions/plan-mode/controllers/plan-artifact.ts";
 import type * as ReviewGates from "../extensions/plan-mode/controllers/review-gates.ts";
@@ -181,7 +182,7 @@ const pairs = (rows: ReturnType<typeof extractObservedCommandOutcomes>) => rows.
 
 test("C1-C3 bash normalizes supported exits, contradictions and exact terminal status lines", () => {
 	const input = { command: "pnpm test" };
-	const observe = (structured: unknown, error: boolean, output?: string) => pairs(extractObservedCommandOutcomes(process.cwd(), receipt("bash", input, structured, error, output)))[0];
+	const observe = (structured: unknown, error: boolean, output?: string) => pairs(extractObservedCommandOutcomes(path => normalizeRelativeCwd(process.cwd(), path), receipt("bash", input, structured, error, output)))[0];
 	for (const payload of [undefined, { output: "ok" }, { exit_code: 0 }]) assert.deepEqual(observe(payload, false), ["passed", false]);
 	assert.deepEqual(observe({ exit_code: 1 }, true), ["failed", true]);
 	for (const value of [2, "0", 1.5, null, NaN]) assert.deepEqual(observe({ exit_code: value }, false), ["unconfirmed", false]);
@@ -189,7 +190,7 @@ test("C1-C3 bash normalizes supported exits, contradictions and exact terminal s
 	for (const [text, outcome, strike] of [["out\nCommand aborted", "aborted", false], ["out\nCommand timed out after 30.5 seconds. Killed.", "timed_out", true], ["Command aborted\nreal failure line", "failed", true], ["some error", "failed", true]]) assert.deepEqual(observe(undefined, true, String(text)), [outcome, strike]);
 });
 test("C4-C7 MCP validates the outer batch separately from each receipt and ignores other tools", () => {
-	const observe = (input: object, structured?: unknown, error = false) => extractObservedCommandOutcomes(process.cwd(), receipt(mcp, input, structured, error, JSON.stringify(envelope([pass]))));
+	const observe = (input: object, structured?: unknown, error = false) => extractObservedCommandOutcomes(path => normalizeRelativeCwd(process.cwd(), path), receipt(mcp, input, structured, error, JSON.stringify(envelope([pass]))));
 	const commands = (length: number) => Array.from({ length }, () => ({ command: "pnpm test", outputMode: "discard" }));
 	const bad = { ...pass, ok: false, code: null };
 	const rows = observe({ commands: commands(5) }, envelope([pass, { ...bad, code: 1 }, { ...bad, timedOut: true }, { ...bad, aborted: true }, { ...bad, captureLimitExceeded: true }]));
@@ -199,14 +200,14 @@ test("C4-C7 MCP validates the outer batch separately from each receipt and ignor
 	assert.deepEqual(pairs(observe({ commands: commands(1) }, envelope([pass]), true)), [["unconfirmed", false]]);
 	for (const count of [0, 101]) assert.deepEqual(observe({ commands: commands(count) }, envelope(commands(count))), []);
 	for (const malformed of [{ ...pass, code: 1 }, { ...pass, timedOut: true }, { ...pass, aborted: true }, { ...pass, captureLimitExceeded: true }, { ...pass, ok: false }, null, { ok: false, error: "spawn ENOENT" }]) assert.deepEqual(pairs(observe({ commands: commands(2) }, envelope([pass, malformed]))), [["passed", false], ["unconfirmed", false]]);
-	for (const tool of ["codemode", "mcp__dotdotgod_context__project_impact", "read", "grep"]) assert.deepEqual(extractObservedCommandOutcomes(process.cwd(), receipt(tool, { commands: commands(1) }, envelope([pass]))), []);
+	for (const tool of ["codemode", "mcp__dotdotgod_context__project_impact", "read", "grep"]) assert.deepEqual(extractObservedCommandOutcomes(path => normalizeRelativeCwd(process.cwd(), path), receipt(tool, { commands: commands(1) }, envelope([pass]))), []);
 });
 test("C8-C9 generic classification rejects spoofed verification and recognizes closed runner classes", () => {
 	const [required] = checks("pnpm test");
 	assert.ok(required);
 	const cwd = process.cwd();
 	const classify = (command: string) => {
-		const [row] = extractObservedCommandOutcomes(cwd, bash(command));
+		const [row] = extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), bash(command));
 		assert.ok(row);
 		return { runner: classifyGenericVerification(row.units), ...matchVerificationCommand([required], row) };
 	};
@@ -217,19 +218,19 @@ test("C8-C9 generic classification rejects spoofed verification and recognizes c
 	}
 	for (const key of ["SKIP_TESTS", "PATH", "NODE_OPTIONS", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "BASH_ENV", "LD_PRELOAD"]) {
 		assert.equal(classify(`${key}=1 pnpm test`).runner, undefined);
-		const [row] = extractObservedCommandOutcomes(cwd, receipt(mcp, { commands: [{ command: "pnpm test", env: { [key]: "1" } }] }, envelope([pass])));
+		const [row] = extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), receipt(mcp, { commands: [{ command: "pnpm test", env: { [key]: "1" } }] }, envelope([pass])));
 		assert.ok(row);
 		assert.equal(classifyGenericVerification(row.units), undefined);
 	}
 	for (const [command, runner] of Object.entries({ "node --experimental-strip-types --test test/*.test.ts": "test", "node_modules/.bin/vitest run": "test", "npx vitest run": "test", "pnpm --filter @dotdotgod/pi run verify": "verify", "pnpm --filter @dotdotgod/pi test": "test", "tsc --noEmit": "typecheck", "eslint .": "lint", "cargo build": "build", "node packages/cli/bin/dotdotgod.mjs validate .": "validate", "dotdotgod validate .": "validate" })) assert.equal(classify(command).runner, runner, command);
-	assert.deepEqual(pairs(extractObservedCommandOutcomes(cwd, bash("dotdotgod validate .", 1))), [["failed", true]]);
+	assert.deepEqual(pairs(extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), bash("dotdotgod validate .", 1))), [["failed", true]]);
 });
 test("C10 exact cwd/env/direct argv matching and contiguous passed chains", t => {
 	const { cwd, write } = workspace(t);
 	write("packages/pi/marker");
 	const required = checks("git status --short\ncd packages/pi && pnpm test\npnpm lint\npnpm typecheck && pnpm lint\nNODE_ENV=test pnpm test");
 	const match = (event: ReturnType<typeof receipt>) => {
-		const [row] = extractObservedCommandOutcomes(cwd, event);
+		const [row] = extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), event);
 		assert.ok(row);
 		return matchVerificationCommand(required, row);
 	};
@@ -241,7 +242,7 @@ test("C10 exact cwd/env/direct argv matching and contiguous passed chains", t =>
 	assert.deepEqual(matched(batch({ executable: "pnpm", args: ["test"], cwd: "packages/pi" })), ["V2"]);
 	assert.deepEqual(matched(batch({ executable: "pnpm", args: ["test"] }, "packages/pi")), ["V2"]);
 	assert.deepEqual(matched(batch({ command: "NODE_ENV=test pnpm test", env: { NODE_ENV: "prod" } })), ["V5"]);
-	assert.deepEqual(extractObservedCommandOutcomes(cwd, batch({ command: "pnpm", shell: false, env: { FOO: null } }))[0]?.units, [{ executable: "pnpm", args: [], effectiveCwdRel: ".", envAssignments: [["FOO", null]] }]);
+	assert.deepEqual(extractObservedCommandOutcomes(path => normalizeRelativeCwd(cwd, path), batch({ command: "pnpm", shell: false, env: { FOO: null } }))[0]?.units, [{ executable: "pnpm", args: [], effectiveCwdRel: ".", envAssignments: [["FOO", null]] }]);
 	assert.deepEqual(matched(bash("pnpm typecheck && pnpm lint && echo done")), ["V3", "V4"]);
 	assert.deepEqual(matched(bash("pnpm lint && pnpm typecheck")), ["V3"]);
 	assert.deepEqual(matched(bash("pnpm typecheck && pnpm lint", 1)), ["V4"]);
@@ -250,6 +251,22 @@ test("C10 exact cwd/env/direct argv matching and contiguous passed chains", t =>
 	assert.equal(ambiguous.outcome, "unconfirmed");
 	assert.equal(ambiguous.countsAsFailure, false);
 	for (const event of [bash("NODE_ENV=prod pnpm test"), bash("NODE_ENV=test PATH=/tmp/other pnpm test"), batch({ command: "pnpm test", env: { NODE_ENV: null } }), batch({ command: "pnpm test && echo hi", shell: false }), batch({ executable: "echo", args: ["ok && pnpm test"] })]) assert.deepEqual(matched(event), []);
+});
+
+test("plans and receipts use the same canonical verification cwd", t => {
+	const { cwd, write } = workspace(t);
+	write("packages/pi/marker");
+	symlinkSync("packages/pi", join(cwd, "alias"), "dir");
+	symlinkSync("..", join(cwd, "outside-alias"), "dir");
+	const resolveCwd = (path: string) => normalizeRelativeCwd(cwd, path);
+	const markdown = (dir: string) => `## Verification\n- \x60cd ${dir} && pnpm test\x60`;
+	const contract = extractPlanVerificationContract(markdown("alias"), cwd, resolveCwd);
+	assert.ok(contract.ok);
+	const [row] = extractObservedCommandOutcomes(resolveCwd, bash("cd packages/pi && pnpm test"));
+	assert.ok(row);
+	assert.deepEqual(matchVerificationCommand(contract.checks, row).matchedPlanChecks.map(check => check.key), ["V1"]);
+	assert.deepEqual(extractPlanVerificationContract(markdown("outside-alias"), cwd, resolveCwd), { ok: false, reason: "malformed_command" });
+	assert.deepEqual(extractObservedCommandOutcomes(resolveCwd, bash("cd outside-alias && pnpm test"))[0]?.units, []);
 });
 
 test("D1-D4 signals discard reasons, prioritize replan and ignore fenced/inline examples", () => {
@@ -578,7 +595,7 @@ test("E10 capped evidence, strict restore with disk freshness reset, closed proj
 	const scoped = ledger(t);
 	scoped.write("packages/pi/fixture");
 	const markdown = ["## Verification", "```sh", "cd packages/pi && pnpm test", "```"].join("\n");
-	const compiled = extractPlanVerificationContract(markdown, scoped.cwd);
+	const compiled = extractPlanVerificationContract(markdown, scoped.cwd, path => normalizeRelativeCwd(scoped.cwd, path));
 	assert.equal(compiled.ok, true);
 	const attemptId = scoped.controller.beginApprovedExecution({ planPath: plan, checks: compiled.checks, contractHash: compiled.contractHash });
 	const snapshot = scoped.snap();

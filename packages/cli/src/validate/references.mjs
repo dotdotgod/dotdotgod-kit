@@ -61,7 +61,7 @@ export function extractMemoryReferences(content, { includeGeneratedLinks = false
   const code = [];
   const lineAt = (offset) => content.slice(0, offset).split('\n').length;
   // Mask code before link parsing so literal Markdown inside code is not a link.
-  text = text.replace(/(`+)([\s\S]*?)\1(?!`)/g, (match, ticks, value, offset) => {
+  text = text.replace(/(`+)([\s\S]*?)\1(?!`)/g, (match, _ticks, value, offset) => {
     if (escaped(text, offset)) return match;
     code.push({ href: value.trim(), offset, end: offset + match.length, kind: 'inline-code', line: lineAt(offset) });
     return blank(match);

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, realpathSync, watch } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { realpathSync, watch } from 'node:fs';
+import { resolve } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { isInitializedProject } from './hook-state.mjs';
-import { isSecretLikePathPattern, readMemoryConfig } from '../memory/config.mjs';
+import { classifyIndexWatchEvent, indexEntries, indexWatchPath, openIndexWatchers, policyPath, recursiveIndexWatch } from './index-watchers.mjs';
+import { readMemoryConfig } from '../memory/config.mjs';
 import { refreshStructuralIndexIfStale } from '../index/cache.mjs';
-import { isExcludedIndexDir, shouldIndexPath } from '../index/files.mjs';
 import { discoverManagedMarkdown, externalDocAreaSpecs, isSharedMemoryPath, resolveDocumentationDirectory, resolveManagedMarkdown } from '../memory/corpus.mjs';
-import { cachedDocument, containedStat, docChunks, docFastPaths, docsPolicy, documentationPolicy, gitChanges, inspectDocument, inspectFile, isDocumentLink, matchesDocument, pathEligibility, sameDocument, sameStat } from '../storage/change-detector.mjs';
+import { cachedDocument, containedStat, docChunks, docFastPaths, docsPolicy, documentationPolicy, gitChanges, inspectDocument, inspectFile, matchesDocument, pathEligibility, sameDocument, sameStat } from '../storage/change-detector.mjs';
 import { activeWorkerLease, enqueueDirtyPath, openReadOnly, openWriter, workerLease } from '../storage/index-store.mjs';
 import { outlinePolicy } from '../symbols/discovery.mjs';
 import { outlineChunks, outlineRecord } from '../symbols/store.mjs';
@@ -22,10 +22,7 @@ import { HNSW_WAL_MAX_BYTES, HNSW_WAL_MAX_GENERATIONS, checkpointGraph, graphPat
 const REVOKED = Symbol('background index work revoked');
 const REVOKED_FILE = new Error('Source changed while indexing.');
 const GIT_TIMEOUT = 2000;
-const MAX_DIRECTORY_WATCHES = 128;
 const defaultOptions = { leaseTtlMs: 10_000, renewMs: 4000, tier1Ms: 200, tier2Ms: 1500, retryMs: 1500, watch, resolveEmbedder };
-const policyPath = (path) => path === 'dotdotgod.config.json' || path.split('/').at(-1) === '.gitignore';
-const structuralPath = (path) => !isExcludedIndexDir(path) && !isSecretLikePathPattern(path);
 const sqliteBusy = (error) => Number.isInteger(error?.errcode) && (error.errcode & 255) === 5;
 const transient = (error) => error?.status === 429 || error?.status === 408 || error?.status >= 500
   || /rate limit|timed?\s*out|timeout|fetch failed|network error|ECONNRESET|EAI_AGAIN/i.test(error?.message ?? '');
@@ -143,29 +140,10 @@ export class BackgroundIndexWorker {
     for (const watcher of this.watchers.splice(0)) watcher.close();
   }
 
-  *entries(config, directories = false, structural = false) {
-    const allowed = pathEligibility(this.root, config, 'worker');
-    const pending = [''];
-    while (pending.length) {
-      const dir = pending.pop();
-      if (dir && !containedStat(this.root, dir, 'directory')) continue;
-      if (directories) yield dir;
-      let entries;
-      try { entries = readdirSync(join(this.root, dir), { withFileTypes: true }); }
-      catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue; throw error; }
-      for (const entry of entries) {
-        const path = dir ? `${dir}/${entry.name}` : entry.name;
-        if (entry.isDirectory() && (structural ? structuralPath(path) : allowed(path, 'directory'))) pending.push(path);
-        else if (!directories && entry.isFile() && allowed(path, 'code')) yield path;
-      }
-    }
-  }
-
   startWatchers(config) {
     if (this.watcherFailed || this.stopped()) return;
     this.closeWatchers();
     const token = this.token;
-    const recursive = process.platform === 'darwin' || process.platform === 'win32';
     const fallback = () => {
       if (token !== this.token || this.stopped()) return;
       this.watcherFailed = true;
@@ -173,22 +151,11 @@ export class BackgroundIndexWorker {
       this.scan = { force: true };
     };
     try {
-      // Give retrieval its existing watch budget first, then cover structural-only subtrees.
-      const dirs = new Set();
-      const walks = recursive ? [['']] : [this.entries(config, true), this.entries(config, true, true)];
-      for (const walk of walks) for (const dir of walk) {
-        if (dirs.has(dir)) continue;
-        dirs.add(dir);
-        const watcher = this.options.watch(join(this.root, dir), { recursive, persistent: false }, (event, filename) => {
-          if (token !== this.token || this.stopped()) return;
-          try { this.observe(token, event, filename && (dir ? `${dir}/${filename}` : String(filename)).replaceAll('\\', '/')); }
-          catch (error) { if (error !== REVOKED) this.scan = { force: true }; }
-        });
-        watcher.on('error', fallback);
-        this.watchers.push(watcher);
-        // shortcut: cap Linux directory handles, use hooks for unwatched subtrees until scalable watching is available.
-        if (this.watchers.length >= MAX_DIRECTORY_WATCHES) return;
-      }
+      openIndexWatchers(this.root, config, this.watchers, this.options.watch.bind(this.options), (event, filename, dir) => {
+        if (token !== this.token || this.stopped()) return;
+        try { this.observe(token, event, indexWatchPath(filename, dir)); }
+        catch (error) { if (error !== REVOKED) this.scan = { force: true }; }
+      }, fallback);
     } catch { fallback(); }
   }
 
@@ -196,20 +163,11 @@ export class BackgroundIndexWorker {
     const config = this.config();
     if (!config) return;
     const allowed = pathEligibility(this.root, config, 'worker');
-    const policyEdit = path && policyPath(path);
-    const eligiblePolicy = policyEdit && structuralPath(path);
-    const doc = path && !policyEdit && allowed(path, 'docs');
-    const link = doc && isDocumentLink(this.root, path);
-    const aliases = path && /\.md$/i.test(path) && this.store.sql("SELECT 1 FROM files WHERE kind='doc' AND doc_symlink=1 LIMIT 1").get();
-    const directoryChange = event === 'rename' && path && structuralPath(path) && containedStat(this.root, path, 'directory');
-    const retrievalDirectory = event === 'rename' && path && allowed(path, 'directory')
-      && (directoryChange || this.store.sql('SELECT 1 FROM dir_hashes WHERE dir_path=?').get(path));
-    // A missing rename target can be a removed structural-only directory, absent from dir_hashes.
-    const structuralEdit = !path || (structuralPath(path) && (policyEdit || shouldIndexPath(path, config)
-      || (event === 'rename' && (directoryChange || !containedStat(this.root, path)))));
+    const { policyEdit, eligiblePolicy, doc, link, aliases, directoryChange, retrievalDirectory, structuralEdit } =
+      classifyIndexWatchEvent(this.root, config, this.store, allowed, event, path);
     if (structuralEdit) {
       this.structuralDirty = true;
-      if (directoryChange && !retrievalDirectory && process.platform !== 'darwin' && process.platform !== 'win32') this.startWatchers(config);
+      if (directoryChange && !retrievalDirectory && !recursiveIndexWatch) this.startWatchers(config);
     }
     if (!path || eligiblePolicy || retrievalDirectory || link || aliases) {
       if (eligiblePolicy) this.controller?.abort();
@@ -238,7 +196,7 @@ export class BackgroundIndexWorker {
     const docPolicy = documentationPolicy(this.root, config);
     const docs = new Map();
     if (!fast) for (const entry of discoverManagedMarkdown(this.root, config, docPolicy)) docs.set(entry.canonicalId, entry);
-    const paths = fast ? git.paths : new Set([...docs.keys(), ...this.entries(config)]);
+    const paths = fast ? git.paths : new Set([...docs.keys(), ...indexEntries(this.root, config)]);
     const pending = [];
     const flush = () => this.write(token, () => {
       const enqueue = store.sql('INSERT OR IGNORE INTO dirty_queue VALUES (?, ?, ?)');

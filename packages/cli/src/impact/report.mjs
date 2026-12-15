@@ -1,4 +1,4 @@
-import { DEFAULT_IMPACT_RANKING_POLICY, SEMANTIC_RELATIONS, cloneImpactRankingPolicy, defaultMemoryConfig, traceabilityRelationWeights } from '../memory/config.mjs';
+import { DEFAULT_IMPACT_RANKING_POLICY, SEMANTIC_RELATIONS, cloneImpactRankingPolicy, defaultMemoryConfig, resolveMemoryArea, traceabilityRelationWeights } from '../memory/config.mjs';
 import { retrievalMetadataForPath } from '../graph/metadata.mjs';
 import { preparePprGraph, rankPreparedPpr, compareImpactItems, docsArea, hasCuratedImpactReason, isLowActionabilityImpactItem, isSemanticOnlyImpactItem, isTestPath, scoreImpactItem } from './scoring.mjs';
 import { prepareImpactReferences } from './references.mjs';
@@ -67,6 +67,7 @@ function rankImpactItems(prepared, changedPaths, overlayEdges) {
   const { nodeById, policy } = base;
   const seeds = changedPaths.map((path) => `file:${path}`);
   const seedSet = new Set(seeds);
+  const archiveSeeded = changedPaths.some((path) => resolveMemoryArea(path, config)?.role?.startsWith('historical-memory'));
   const relatedIds = new Set(seeds);
   const reasons = new Map(seeds.map((seed) => [seed, new Set(['changed-file'])]));
   const vectorEvidence = new Map();
@@ -105,7 +106,7 @@ function rankImpactItems(prepared, changedPaths, overlayEdges) {
     const retrieval = node.retrieval ?? retrievalMetadataForPath(path);
     const reasonSignals = reasonList.map((reason) => `reason:${reason}`);
     const hasCuratedEvidence = reasonList.some((reason) => curatedRelations.has(reason.replace(/^incoming:/, '')));
-    const scored = scoreImpactItem({ ...node, reasons: reasonList, retrieval }, seedSet, changedPaths, policy, pprScores, config);
+    const scored = scoreImpactItem({ ...node, reasons: reasonList, retrieval }, seedSet, archiveSeeded, policy, pprScores);
     return { ...node, reasons: reasonList, hasCuratedEvidence, ...(vectorEvidence.has(id) ? { vectorEvidence: vectorEvidence.get(id) } : {}), retrieval: { ...retrieval, signals: [...new Set([...(retrieval.signals ?? []), ...reasonSignals])] }, ...scored };
   }).sort(compareImpactItems(seeds));
 }

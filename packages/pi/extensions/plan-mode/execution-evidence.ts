@@ -1,14 +1,10 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, posix, resolve } from "node:path";
 import { mcpTool } from "../shared/mcp.ts";
 import type { PlanModeRuntimeMode } from "./controllers/mode-lifecycle.ts";
 import type { PlanEvidenceSummary } from "./plan-evidence.ts";
 import type { DiscussionQueueSummary } from "./plans.ts";
-import { canonicalPath } from "./policy/markdown.ts";
 import { getTextContent } from "./runtime/messages.ts";
-// @ts-expect-error The CLI memory subpath exports JavaScript without declarations.
-import { joinDocRoot } from "@dotdotgod/cli/memory/paths";
-import { ARCHIVE_DIRECTORY, DOCUMENTATION_ROOT, PLAN_DIRECTORY } from "./runtime/paths.ts";
 import { scanMarkdownLines, type TodoItem } from "./todos.ts";
 import type { ChatProposalFailure, ChatProposalIdentity } from "./chat-proposal.ts";
 
@@ -135,21 +131,7 @@ const controlChars = /[\x00-\x1f\x7f-\x9f]/;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 export const EMPTY_CONTRACT_HASH = sha256("[]");
 
-function containedRelative(root: string, path: string): string | undefined {
-	const rel = relative(root, path);
-	return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/") || ".";
-}
-
-export function normalizeRelativeCwd(cwd: string, rawCwd: string): string | undefined {
-	if (controlChars.test(rawCwd)) return undefined;
-	const path = rawCwd || ".";
-	if (containedRelative(resolve(cwd), resolve(cwd, path)) === undefined) return undefined;
-	try {
-		return containedRelative(canonicalPath(cwd, "."), canonicalPath(cwd, path));
-	} catch {
-		return undefined;
-	}
-}
+type ResolveVerificationCwd = (rawCwd: string) => string | undefined;
 
 export type EditPathClassification =
 	| { tracked: true; invalidatesPlanChecks: true; normalizedPath: string; category: "source_or_config" | "runtime_prompt_or_skill" }
@@ -166,20 +148,14 @@ const buildFile = new Set([
 	".dockerignore", ".prettierignore", ".eslintignore", ".prettierrc", ".eslintrc", ".babelrc", ".swcrc",
 ]);
 
-export function classifyEditTrackingPath(cwd: string, rawPath: string): EditPathClassification {
-	const path = rawPath.replace(/^@/, "").replaceAll("\\", "/");
-	const invalid = { tracked: false, invalidatesPlanChecks: false, reason: "invalid_or_outside_cwd" } as const;
-	if (!path || controlChars.test(path) || /[;&|<>`$!#]/.test(path) || path.split("/").includes("..")) return invalid;
-	const lexicalPath = containedRelative(resolve(cwd), resolve(cwd, path));
-	const normalizedPath = normalizeRelativeCwd(cwd, path);
-	if (!lexicalPath || !normalizedPath || normalizedPath === ".") return invalid;
+export function classifyEditPath(lexicalPath: string, normalizedPath: string, excludedRoots: readonly string[], specPrefix?: string): EditPathClassification {
 	const paths = [lexicalPath, normalizedPath];
-	if (paths.some(p => [PLAN_DIRECTORY, ARCHIVE_DIRECTORY].some(root => p === root || p.startsWith(`${root}/`)))) {
+	if (paths.some(p => excludedRoots.some(root => p === root || p.startsWith(`${root}/`)))) {
 		return { tracked: false, invalidatesPlanChecks: false, reason: "plan_or_archive" };
 	}
 	if (paths.some(p => excludedDirectory.test(p))) return { tracked: false, invalidatesPlanChecks: false, reason: "excluded_directory" };
 	const name = posix.basename(normalizedPath);
-	const isSpec = paths.some(p => (DOCUMENTATION_ROOT && p.startsWith(joinDocRoot(DOCUMENTATION_ROOT, 'spec/'))) || p.startsWith("docs/spec/"));
+	const isSpec = paths.some(p => (specPrefix && p.startsWith(specPrefix)) || p.startsWith("docs/spec/"));
 	if (isSpec) return { tracked: false, invalidatesPlanChecks: true, normalizedPath, reason: "plain_docs_or_spec" };
 	if (/^(?:SKILL|AGENTS|CLAUDE|CODEX)\.md$/i.test(name) || runtimeMarkdown.test(normalizedPath)) {
 		return { tracked: true, invalidatesPlanChecks: true, normalizedPath, category: "runtime_prompt_or_skill" };
@@ -256,7 +232,7 @@ function tokenizeVerificationChain(command: string): ShellWord[][] | undefined {
 	return quote || !words.length ? undefined : segments;
 }
 
-export function parseVerificationShellChain(command: string, effectiveCwdRel = ".", cwd?: string, envOverrides: Readonly<Record<string, string | null>> = {}): CompiledCommandUnit[] | undefined {
+export function parseVerificationShellChain(command: string, effectiveCwdRel = ".", resolveCwd?: ResolveVerificationCwd, envOverrides: Readonly<Record<string, string | null>> = {}): CompiledCommandUnit[] | undefined {
 	const segments = tokenizeVerificationChain(command);
 	if (!segments) return undefined;
 	const units: CompiledCommandUnit[] = [];
@@ -269,7 +245,7 @@ export function parseVerificationShellChain(command: string, effectiveCwdRel = "
 		if (executable === "cd") {
 			const dir = args[0];
 			if (inline.length || index === segments.length - 1 || args.length !== 1 || !dir || /^[-~]/.test(dir) || /[$*?\[\]]/.test(dir) || isAbsolute(dir)) return undefined;
-			const next = cwd ? normalizeRelativeCwd(cwd, posix.join(effectiveCwdRel, dir)) : posix.join(effectiveCwdRel, dir);
+			const next = resolveCwd ? resolveCwd(posix.join(effectiveCwdRel, dir)) : posix.join(effectiveCwdRel, dir);
 			if (!next || next === ".." || next.startsWith("../")) return undefined;
 			effectiveCwdRel = next;
 			continue;
@@ -279,7 +255,7 @@ export function parseVerificationShellChain(command: string, effectiveCwdRel = "
 	return units;
 }
 
-export function extractPlanVerificationContract(markdown: string, cwd?: string): PlanVerificationContract {
+export function extractPlanVerificationContract(markdown: string, cwd?: string, resolveCwd?: ResolveVerificationCwd): PlanVerificationContract {
 	const checks: CompiledVerificationCheck[] = [];
 	const seen = new Set<string>();
 	let level: number | undefined;
@@ -307,7 +283,7 @@ export function extractPlanVerificationContract(markdown: string, cwd?: string):
 			else if (shell && line.trim() && !line.trimStart().startsWith("#")) command = line;
 		}
 		if (command === undefined) continue;
-		const units = parseVerificationShellChain(command, ".", cwd);
+		const units = parseVerificationShellChain(command, ".", resolveCwd);
 		if (!units) return { ok: false, reason: "malformed_command" };
 		const key = JSON.stringify(units);
 		if (seen.has(key)) continue;
@@ -355,10 +331,10 @@ function mcpRowOutcome(row: unknown): VerificationCheckOutcome {
 	return code !== 0 && (typeof code === "number" || typeof signal === "string") ? "failed" : "unconfirmed";
 }
 
-function compileMcpSpec(cwd: string, batchCwd: unknown, spec: unknown): CompiledCommandUnit[] | undefined {
+function compileMcpSpec(resolveCwd: ResolveVerificationCwd, batchCwd: unknown, spec: unknown): CompiledCommandUnit[] | undefined {
 	if (!isRecord(spec)) return undefined;
 	const rawCwd = spec.cwd ?? batchCwd ?? ".";
-	const effectiveCwdRel = typeof rawCwd === "string" ? normalizeRelativeCwd(cwd, rawCwd) : undefined;
+	const effectiveCwdRel = typeof rawCwd === "string" ? resolveCwd(rawCwd) : undefined;
 	if (!effectiveCwdRel) return undefined;
 	const env = spec.env ?? {};
 	if (!isRecord(env) || Object.entries(env).some(([key, value]) => !envName.test(key) || (value !== null && typeof value !== "string"))) return undefined;
@@ -369,10 +345,10 @@ function compileMcpSpec(cwd: string, batchCwd: unknown, spec: unknown): Compiled
 		if (typeof executable !== "string" || !executable || controlChars.test(executable) || !Array.isArray(args) || !args.every(arg => typeof arg === "string" && !arg.includes("\0"))) return undefined;
 		return [{ executable, args, effectiveCwdRel, envAssignments: sortedEnv(envOverrides) }];
 	}
-	return typeof spec.command === "string" && (spec.shell == null || spec.shell === true) ? parseVerificationShellChain(spec.command, effectiveCwdRel, cwd, envOverrides) : undefined;
+	return typeof spec.command === "string" && (spec.shell == null || spec.shell === true) ? parseVerificationShellChain(spec.command, effectiveCwdRel, resolveCwd, envOverrides) : undefined;
 }
 
-export function extractObservedCommandOutcomes(cwd: string, event: ReceiptEvent): ObservedCommandOutcome[] {
+export function extractObservedCommandOutcomes(resolveCwd: ResolveVerificationCwd, event: ReceiptEvent): ObservedCommandOutcome[] {
 	const { toolName, input } = event;
 	if (!isRecord(input)) return [];
 	function observed(units: CompiledCommandUnit[] | undefined, outcome: VerificationCheckOutcome, batchConcurrency: number): ObservedCommandOutcome {
@@ -380,7 +356,7 @@ export function extractObservedCommandOutcomes(cwd: string, event: ReceiptEvent)
 	}
 	if (toolName === "bash") {
 		if (typeof input.command !== "string" || !input.command.trim()) return [];
-		return [observed(parseVerificationShellChain(input.command, ".", cwd), nativeBashOutcome(event), 1)];
+		return [observed(parseVerificationShellChain(input.command, ".", resolveCwd), nativeBashOutcome(event), 1)];
 	}
 	if (toolName !== mcpTool("execute") || !Array.isArray(input.commands) || input.commands.length < 1 || input.commands.length > 100) return [];
 	const envelope = event.structuredContent;
@@ -388,7 +364,7 @@ export function extractObservedCommandOutcomes(cwd: string, event: ReceiptEvent)
 	const results = payload?.results;
 	const concurrency = payload?.concurrency;
 	const valid = !event.isError && Array.isArray(results) && results.length === input.commands.length && typeof concurrency === "number" && Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 8;
-	return input.commands.map((spec, i) => observed(compileMcpSpec(cwd, input.cwd, spec), valid ? mcpRowOutcome(results[i]) : "unconfirmed", valid ? concurrency : 1));
+	return input.commands.map((spec, i) => observed(compileMcpSpec(resolveCwd, input.cwd, spec), valid ? mcpRowOutcome(results[i]) : "unconfirmed", valid ? concurrency : 1));
 }
 
 const unsafeEnv = /^(?:PATH$|NODE_OPTIONS$|PYTHONPATH$|LD_PRELOAD$|LD_LIBRARY_PATH$|DYLD_|BASH_ENV$|ENV$|RUBYOPT$|PERL5OPT$|SKIP)/i;

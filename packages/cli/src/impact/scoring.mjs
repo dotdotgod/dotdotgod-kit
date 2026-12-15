@@ -119,7 +119,7 @@ export function rankPreparedPpr(base, seeds, overlayEdges = []) {
     if (delta < tolerance) break;
   }
   const allIds = extra.size ? [...ids, ...extra.keys()] : ids;
-  return new Map(allIds.map((id, j) => {
+  return new Map(allIds.map((_id, j) => {
     const i = order ? order[j] : j;
     return [allIds[i], ranks[i]];
   }));
@@ -129,10 +129,7 @@ export function buildPersonalizedPageRank(graph, seeds, policy) {
   return rankPreparedPpr(preparePprGraph(graph, policy), seeds);
 }
 
-export function scoreImpactItem(item, seeds, changedPaths, policy, pprScores, config) {
-  const seedSet = seeds instanceof Set ? seeds : new Set(Array.isArray(seeds) ? seeds : [seeds]);
-  const paths = Array.isArray(changedPaths) ? changedPaths : [changedPaths];
-  const archiveSeeded = paths.some((path) => resolveMemoryArea(path, config)?.role?.startsWith('historical-memory'));
+export function scoreImpactItem(item, seedSet, archiveSeeded, policy, pprScores) {
   if (seedSet.has(item.id)) return { impactScore: 100, scoreBreakdown: { seed: 100, connection: { ppr: 80, reference: policy.ppr.reference }, memory: { priority: 20, policyAdjustments: 0 } } };
   const retrieval = item.retrieval ?? {};
   const probability = pprScores.get(item.id) ?? 0;

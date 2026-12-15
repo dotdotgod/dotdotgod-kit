@@ -7,10 +7,10 @@ export type { TodoItem } from "./todos.ts";
 export { extractTodoItems, markCompletedSteps } from "./todos.ts";
 
 export {
-	EMPTY_CONTRACT_HASH, classifyEditTrackingPath, classifyGenericVerification, computeExecutionProgressFingerprint,
+	EMPTY_CONTRACT_HASH, classifyGenericVerification, computeExecutionProgressFingerprint,
 	evaluateExecutionSettleGate, extractExecutionSignals,
 	extractObservedCommandOutcomes, extractPlanVerificationContract, matchVerificationCommand,
-	normalizeRelativeCwd, parseVerificationShellChain,
+	parseVerificationShellChain,
 } from "./execution-evidence.ts";
 export type {
 	AllowlistedRunnerId, CompiledCommandUnit, CompiledVerificationCheck, EditPathClassification,
@@ -19,6 +19,7 @@ export type {
 	PersistedExecutionEvidenceSnapshot, PersistedLastCheckState, PlanReviewFailureReason, PlanVerificationContract,
 	ReviewSnapshotResult, SafeCheckRef, SafeExecutionUxSummary, SettleGateDecision, SettleGateReason, VerificationCheckOutcome,
 } from "./execution-evidence.ts";
+export { classifyEditTrackingPath, normalizeRelativeCwd } from "./runtime/evidence-paths.ts";
 export { validatePlanPath } from "./controllers/plan-artifact.ts";
 
 export {
@@ -43,12 +44,8 @@ export {
 	shouldShapePlanningContextOnAgentStart,
 } from "./prompts.ts";
 
-export type { LatestPlanningRequestSelection, LatestPlanningRequestSelectionInput, PlanModeRequestKind } from "./context.ts";
-export {
-	buildPlanModeRequestFraming,
-	isPlanModeRuntimeRequest,
-	selectLatestPlanningRequest,
-} from "./context.ts";
+export type { PlanModeRequestKind } from "./context.ts";
+export { buildPlanModeRequestFraming } from "./context.ts";
 
 export { parsePlanExecutionIntentResponse, buildPlanExecutionIntentMessages } from "./execution-intent.ts";
 
@@ -73,6 +70,4 @@ export {
 	bindPlanExecutionTarget,
 	extractPathMentions,
 	selectPlanImpactPaths,
-	hasExplicitBracketReferences,
-	hasLikelyFuzzyReferences,
 } from "./plans.ts";

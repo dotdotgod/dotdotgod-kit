@@ -264,16 +264,3 @@ export function selectPlanImpactPaths(
 	}
 	return selected;
 }
-
-export function hasExplicitBracketReferences(text: string | undefined): boolean {
-	return /\[\[[^\]\n]+\]\]/.test(text ?? "");
-}
-
-export function hasLikelyFuzzyReferences(text: string | undefined): boolean {
-	const value = text ?? "";
-	if (hasExplicitBracketReferences(value)) return true;
-	if (/(?:^|\s)(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:#[A-Za-z0-9 _-]+)?|[A-Z0-9]{3,})(?=$|\s|[.,:;!?])/.test(value)) return true;
-	if (/(?:^|\s)(?:\.?\/?(?:docs|packages|src|test|spec|arch|plan|archive)\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:\.md)?(?:#[A-Za-z0-9 _-]+)?(?=$|\s|[.,:;!?])/.test(value)) return true;
-	if (/[`"'][^`"'\n]{4,80}[`"']/.test(value)) return true;
-	return false;
-}

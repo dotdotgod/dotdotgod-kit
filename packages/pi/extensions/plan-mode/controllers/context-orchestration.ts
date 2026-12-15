@@ -5,11 +5,7 @@ import { readContainedFile } from "@dotdotgod/cli/memory/paths";
 import { validatePlanPath } from "./plan-artifact.ts";
 import { recordContextMetric } from "../../context-metrics/utils.ts";
 import { formatReferenceExpansionSummary } from "../impact.ts";
-import {
-	hasExplicitBracketReferences,
-	hasLikelyFuzzyReferences,
-	selectPlanImpactPaths,
-} from "../plans.ts";
+import { selectPlanImpactPaths } from "../plans.ts";
 import {
 	formatPlanCliContextSummary,
 	runDotdotgodCli,
@@ -70,25 +66,19 @@ export class ContextOrchestrationController {
 		const impacts = impactPaths.map((path) => ({
 			path,
 			result: runDotdotgodCli(ctx.cwd, [
-				"graph", "impact", ctx.cwd, "--changed", path, "--json",
+				"graph", "impact", ctx.cwd, "--changed", path.startsWith("-") ? `./${path}` : path, "--json",
 			]),
 		}));
 		const contextParts = [formatPlanCliContextSummary(impacts)];
 		let referenceExpansionSummary = "";
 		let expansionUnavailable = false;
-		const hasExplicitReferences = hasExplicitBracketReferences(
-			this.planArtifact.lastPlanningRequest,
-		);
-		const hasFuzzyReferences = hasLikelyFuzzyReferences(
-			(this.planArtifact.lastPlanningRequest ?? "").replace(/\[\[[^\]\n]+\]\]/g, " "),
-		);
-		if (hasExplicitReferences || hasFuzzyReferences) {
-			const expansionArgs = [
-				"expand", ctx.cwd, this.planArtifact.lastPlanningRequest ?? "",
-				"--json", "--with-impact",
-			];
-			if (hasFuzzyReferences) expansionArgs.push("--fuzzy");
-			const expansion = runDotdotgodCli(ctx.cwd, expansionArgs);
+		const request = this.planArtifact.lastPlanningRequest?.replaceAll("\0", " ").trim();
+		if (request) {
+			const residual = request.replace(/\[\[([^\]]+)\]\]/g, (match, ref: string) => ref.split("|")[0]?.trim() ? " " : match).trim();
+			const expansion = runDotdotgodCli(ctx.cwd, [
+				"expand", ctx.cwd, "--json", "--with-impact",
+				...(residual ? ["--fuzzy"] : []), "--", request,
+			]);
 			if (expansion.ok) {
 				referenceExpansionSummary = formatReferenceExpansionSummary(expansion.data);
 				if (referenceExpansionSummary) contextParts.push(referenceExpansionSummary);

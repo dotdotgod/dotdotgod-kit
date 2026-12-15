@@ -1,60 +1,50 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolveChatProposal } from "./chat-proposal.ts";
+import type { ExecutionEvidenceController } from "./controllers/execution-evidence.ts";
+import type { ModeLifecycleController } from "./controllers/mode-lifecycle.ts";
 import { PLAN_DIRECTORY } from "./runtime/paths.ts";
 
 export type PlanModeRequestKind = "advisory" | "explicit_execution";
 
-export type PlanningInputSource = "interactive" | "rpc" | "extension";
-
-export interface LatestPlanningRequestSelectionInput {
-	source?: PlanningInputSource | undefined;
-	currentRequest?: string | undefined;
-	latestUserText?: string | undefined;
-	pendingInlineRequest?: string | undefined;
-}
-
-export interface LatestPlanningRequestSelection {
-	request?: string | undefined;
-	pendingInlineRequest?: string | undefined;
-	changed: boolean;
-}
-
-export function isPlanModeRuntimeRequest(text: string | undefined, source?: PlanningInputSource): boolean {
-	const normalized = (text ?? "").trim();
-	if (source !== undefined) return !normalized || source === "extension";
-	return (
-		!normalized ||
-		normalized.includes("[PLAN MODE ACTIVE]") ||
-		normalized.startsWith("Continue the latest Plan Mode request after planning-focused compaction.") ||
-		normalized.startsWith("Continue the following Plan Mode request after planning-focused compaction.")
+export async function projectPlanModeContext(messages: AgentMessage[], ctx: ExtensionContext, {
+	mode, evidence, recover, buildChatPrompt,
+}: {
+	mode: ModeLifecycleController;
+	evidence: ExecutionEvidenceController;
+	recover: () => Promise<void>;
+	buildChatPrompt: (markdown: string) => string;
+}): Promise<{ messages: AgentMessage[] }> {
+	const identity = mode.executing ? evidence.chatProposal : undefined;
+	const proposal = identity && resolveChatProposal(ctx.sessionManager.getBranch(), identity);
+	if (identity && !proposal) await recover();
+	const filtered = filterPlanModeContext(
+		messages, mode.planningEnabled, mode.executing ? evidence.attemptId : undefined, evidence.activeRunId,
 	);
+	if (proposal) filtered.push({
+		role: "custom", customType: "plan-execution-context", display: false, timestamp: Date.now(),
+		content: buildChatPrompt(proposal.markdown), details: { attemptId: evidence.attemptId },
+	});
+	return { messages: filtered };
 }
 
-export function selectLatestPlanningRequest(input: LatestPlanningRequestSelectionInput): LatestPlanningRequestSelection {
-	const currentRequest = input.currentRequest;
-	const latestUserText = input.latestUserText?.trim();
-	const pendingInlineRequest = input.pendingInlineRequest?.trim();
-
-	if (pendingInlineRequest) {
-		if (latestUserText === pendingInlineRequest) {
-			if (input.source === "extension") return { request: currentRequest, changed: true };
-			if (isPlanModeRuntimeRequest(latestUserText, input.source)) return { request: currentRequest, pendingInlineRequest, changed: false };
-			return {
-				request: latestUserText,
-				pendingInlineRequest: undefined,
-				changed: currentRequest !== latestUserText || input.pendingInlineRequest !== undefined,
-			};
+function filterPlanModeContext(
+	messages: AgentMessage[], planning: boolean, attemptId: string | undefined, runId: number,
+): AgentMessage[] {
+	return messages.filter(message => {
+		if (message.role !== "custom") return true;
+		switch (message.customType) {
+			case "plan-mode-execution-status": return false;
+			case "plan-mode-context": return planning;
+			case "plan-execution-context":
+			case "plan-execution-continue": {
+				const details = message.details as { attemptId?: unknown; runId?: unknown } | undefined;
+				return attemptId !== undefined && details?.attemptId === attemptId
+					&& (message.customType !== "plan-execution-continue" || (runId > 0 && details?.runId === runId));
+			}
+			default: return true;
 		}
-		return { request: currentRequest, pendingInlineRequest, changed: false };
-	}
-
-	if (!isPlanModeRuntimeRequest(latestUserText, input.source)) {
-		return {
-			request: latestUserText,
-			pendingInlineRequest: undefined,
-			changed: currentRequest !== latestUserText,
-		};
-	}
-
-	return { request: currentRequest, pendingInlineRequest: undefined, changed: false };
+	});
 }
 
 export function buildPlanModeRequestFraming(_latestRequest: string | undefined, kind: PlanModeRequestKind = "advisory", boundPlanPath?: string): string {

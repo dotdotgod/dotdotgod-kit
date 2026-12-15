@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { CACHE_VERSION } from '../src/primitives.mjs';
 import { createFixture } from './fixtures/flexible-paths/workspace.mjs';
 import {
   BUILT_IN_TEMPLATE_NAMES,
-  addDeterministicSemanticEdges,
   buildCommunities,
   buildGraph,
   buildImpactReport,
@@ -165,29 +164,12 @@ function writeImpactRankingFixture(root) {
   writeFixtureFile(root, 'packages/policy-auditor/notes.mjs', '// policy auditor notes only; no declarations needed for semantic path matching\n');
 }
 
-function semanticEdges(graph, source, relation) {
-  return graph.edges.filter((edge) => edge.confidence === 'INFERRED_LEXICAL_SEMANTIC' && (!source || edge.source === source) && (!relation || edge.relation === relation));
-}
-
 function itemById(report, id) {
   return report.related.find((item) => item.id === id);
 }
 
 function rankOf(report, id) {
   return report.related.findIndex((item) => item.id === id);
-}
-
-function cloneConfigWithImpactRanking(impactRanking = {}) {
-  const config = defaultMemoryConfig();
-  config.impactRanking = {
-    ...config.impactRanking,
-    ...impactRanking,
-    weights: { ...config.impactRanking.weights, ...(impactRanking.weights ?? {}) },
-    ppr: { ...config.impactRanking.ppr, ...(impactRanking.ppr ?? {}) },
-    relationWeights: { ...config.impactRanking.relationWeights, ...(impactRanking.relationWeights ?? {}) },
-    semantic: { ...config.impactRanking.semantic, ...(impactRanking.semantic ?? {}) },
-  };
-  return config;
 }
 
 
@@ -798,15 +780,6 @@ describe('CLI docs helpers', () => {
     assert.deepEqual(memoryConfigSummary(config).planMode, config.planMode);
   });
 });
-
-function writePlanStage(root, slug, stage, content, extraFiles = {}) {
-  const stageDir = join(root, 'docs/plan', slug, stage);
-  mkdirSync(stageDir, { recursive: true });
-  writeFileSync(join(stageDir, 'README.md'), content);
-  for (const [name, fileContent] of Object.entries(extraFiles)) {
-    writeFileSync(join(stageDir, name), fileContent);
-  }
-}
 
 describe('impact ranking unit coverage', () => {
   it('validates both impact ranking object levels even without memory areas', () => {

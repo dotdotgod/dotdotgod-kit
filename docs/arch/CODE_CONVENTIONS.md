@@ -6,6 +6,9 @@ For the broader development philosophy behind these conventions, see `DEVELOPMEN
 
 ## Abstraction Boundaries
 
+- Use message metadata, not prompt wording, to identify the sender. Parse explicit syntax, but do not infer user intent from keywords.
+- Keep candidate retrieval separate from classification and execution. Wire events at entrypoints; keep behavior in the owning domain.
+
 - Do not introduce unnecessary abstractions.
 - Do not abstract code that is not reused.
 - Do not abstract reused code when the reused behavior is likely to split into separate features or flows later.

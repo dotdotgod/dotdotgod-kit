@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveChatProposal, type ChatProposalIdentity } from "../chat-proposal.ts";
 import { extractPlanVerificationContract, type ReviewSnapshotResult } from "../execution-evidence.ts";
 import { extractPlanEvidence, summarizeDiscussionQueue } from "../plans.ts";
+import { normalizeRelativeCwd } from "../runtime/evidence-paths.ts";
 import { extractTodoItems } from "../todos.ts";
 import { resolveValidatedPlanPath } from "./plan-artifact.ts";
 
@@ -50,7 +51,7 @@ function compileReview(cwd: string, markdown: string, source: { planPath: string
 	try {
 		const discussionQueue = summarizeDiscussionQueue(markdown);
 		if ("chatProposal" in source && discussionQueue.blocksExecutionReview) return { ok: false, reason: "chat_requires_saved_plan" };
-		const verificationContract = extractPlanVerificationContract(markdown, cwd);
+		const verificationContract = extractPlanVerificationContract(markdown, cwd, path => normalizeRelativeCwd(cwd, path));
 		if (!verificationContract.ok) return { ok: false, reason: "malformed_verification" };
 		return {
 			...source, ok: true, markdown, discussionQueue, todos: extractTodoItems(markdown),

@@ -1,6 +1,7 @@
 import { basename, dirname, extname } from 'node:path';
 import { matchPathPattern, joinDocRoot } from '../memory/paths.mjs';
-import { cloneReferenceExpansionPolicy, defaultMemoryConfig, normalizeLowSignalTerm, resolveArchiveDirectory } from '../memory/config.mjs';
+import { defaultMemoryConfig, resolveArchiveDirectory } from '../memory/config.mjs';
+import { cloneReferenceExpansionPolicy, normalizeLowSignalTerm } from './expansion-policy.mjs';
 
 export const DEFAULT_REFERENCE_LIMIT = 5;
 

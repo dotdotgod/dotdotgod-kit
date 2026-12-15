@@ -6,8 +6,11 @@ function relativePath(value) {
 function isDocumentationRoot(value) {
   return value === '.' || relativePath(value);
 }
+function isGraphPath(value) {
+  return relativePath(value) && value.endsWith('.json');
+}
 function graphPath(value) {
-  if (!relativePath(value) || !value.endsWith('.json')) throw new Error('Graph path must be a vault-relative JSON path.');
+  if (!isGraphPath(value)) throw new Error('Graph path must be a vault-relative JSON path.');
   return value;
 }
 function validateGraph(graph) {
@@ -29,9 +32,7 @@ function validateGraph(graph) {
 }
 function normalizeOptions(value) {
   const options = value && typeof value === 'object' ? value : {};
-  let path = '.dotdotgod/traceability.json';
-  try { path = graphPath(options.graphPath); } catch { /* Use the first-run path. */ }
-  return { graphPath: path,
+  return { graphPath: isGraphPath(options.graphPath) ? options.graphPath : '.dotdotgod/traceability.json',
     disabledRelations: Array.isArray(options.disabledRelations) ? options.disabledRelations.filter(v => typeof v === 'string') : [],
     documentsOnly: options.documentsOnly === true,
     showLegend: typeof options.showLegend === 'boolean' ? options.showLegend : true,

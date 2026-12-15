@@ -6,7 +6,7 @@ import { outlinePolicy as policy } from "./discovery.mjs";
 import { parserIdentity } from "./runtime.mjs";
 export { sourceFiles } from "./discovery.mjs";
 import { textFingerprint } from "../query/chunks.mjs";
-import { EXTRACTOR_ID, languageForPath } from "./languages.mjs";
+import { EXTRACTOR_ID } from "./languages.mjs";
 
 export const OUTLINE_SCHEMA = 1;
 export const outlinePath = (root) => join(root, ".dotdotgod", "outlines.json");

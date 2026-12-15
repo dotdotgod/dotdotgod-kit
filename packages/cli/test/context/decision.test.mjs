@@ -295,7 +295,7 @@ test('S-03: no redirects/retries and chunked >64 KiB stream is cancelled', async
   let calls = 0;
   let mode = 'redirect';
   let closed;
-  const baseUrl = await listen(t, (req, res) => {
+  const baseUrl = await listen(t, (_req, res) => {
     calls++;
     if (mode === 'redirect') {
       res.writeHead(307, { location: '/other' });

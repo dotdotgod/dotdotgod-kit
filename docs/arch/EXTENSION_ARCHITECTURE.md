@@ -52,6 +52,8 @@ Prompt content should:
 
 ## State and Persistence
 
+Plan Mode registers handlers once per extension instance. Input, tool and lifecycle handlers share the same session state. Execution evidence rules interpret observations; the controller owns attempt state and decides when evidence applies.
+
 `plan-mode` persists custom session entries for its authoritative lifecycle state, todos, review-prompt eligibility, prompt tier, active plan path, touched plan/archive paths, latest planning request, pending inline planning request delivery, one-time advisory-context state, pending impact-check files, and recent completed impact-check records. Restored lifecycle snapshots are normalized before Plan Mode-owned tools and status are synchronized; `off` and `executing` never restore planning-only active tools. The global project-memory extension separately persists automatic assessment, hidden-instruction delivery, and pending-load state and restores only the latest state reachable from `ctx.sessionManager.getBranch()`. Discussion-queue state is read from the active plan artifact instead of a sidecar or opaque session object. `decision-wizard.ts` owns ephemeral draft state and batch answer data; `components/decision-wizard.ts` owns keyboard navigation and wrapping/scrolling; `controllers/decision-wizard.ts` owns native editor dialogs, equivalent sequential fallback, and saved-plan snapshot checks. Only final confirmation returns a batch to the agent follow-up, which updates durable markdown. Cancel discards drafts; lifecycle generations, shutdown/branch invalidation, active-plan checks, and exact markdown snapshots reject stale results. The independent execution review also rejects changed plan snapshots.
 
 

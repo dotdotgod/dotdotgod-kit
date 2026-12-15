@@ -257,7 +257,6 @@ test('IS-01..IS-05: v3 schema, WAL, read-only path, becameNonEmpty, clearPaths, 
   const { existsSync } = await import('node:fs');
   const { DatabaseSync } = await import('node:sqlite');
   const { spawn } = await import('node:child_process');
-  const { fileURLToPath } = await import('node:url');
   const root = mkdtempSync(join(tmpdir(), 'impact-v3-'));
   try {
     // Missing DB read-only status creates nothing
