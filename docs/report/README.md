@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_16_0.md`: pooled MCP inference, hybrid ranking, and compact impact results.
+
 - `ARCHITECTURE_BASELINE.md`: dependency, execution, retrieval, context and policy measurements.
 
 - `RELEASE_0_15_1.md`: backup-first advisory database migration on first access.
