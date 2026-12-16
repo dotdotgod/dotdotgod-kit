@@ -5,7 +5,7 @@ import { builtInTemplateData, builtInTemplateScaffold, resolveInitializationTemp
 import { readMemoryConfig, resolveArchiveDirectory, resolvePlanDirectory } from './memory/config.mjs';
 import { isValidDocumentationRoot, joinDocRoot, normalizeDocumentationRoot, prepareContainedWrite, recheckContainedWrite, resolveContainedPath } from './memory/paths.mjs';
 import { prepareClaudePlans, applyClaudePlans } from './claude-plans.mjs';
-import { DotdotgodServiceError } from './commands/map.mjs';
+import { DotdotgodServiceError } from './memory/service-error.mjs';
 
 function action(status, path, extra = {}) {
   return { status, path, ...extra };

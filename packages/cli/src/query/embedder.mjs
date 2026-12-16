@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_EMBEDDING_PROFILE, embeddingInputFormat, embeddingProfileIdentity, resolveEmbeddingProfile } from './embedding-config.mjs';
 import { importTransformers, resolveTransformersModule } from './embedding-runtime.mjs';
@@ -79,7 +80,8 @@ class LocalInferencePool {
 
   acquire(profile, options, runtime) {
     const { signal, localIdleMs = 180_000 } = options;
-    const key = `${runtime}\0${profile.model}`;
+    // Relative model assets resolve in the helper working directory.
+    const key = JSON.stringify([runtime, profile.model, resolve(options.cwd ?? process.cwd())]);
     let entry = this.#workers.get(key);
     if (!entry) {
       const worker = startLocalInference(profile, options, runtime, (error) => entry.stop(error));

@@ -25,7 +25,7 @@ export function contextDbPath(root) {
   return join(safeRoot(root), '.dotdotgod', 'context', 'context.sqlite');
 }
 
-const MAX_PENDING_JOBS = 100;
+export const INGESTION_JOB_LIMITS = Object.freeze({ maxPendingJobs: 100, concurrency: 1 });
 
 function rejectOrphanSidecars(path) {
   if (['-wal', '-shm', '-journal'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false })) && !existsSync(path)) {
@@ -278,7 +278,7 @@ export class ContextStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const pending = Number(this.db.prepare("SELECT count(*) AS count FROM ingestion_jobs WHERE state IN ('queued','running')").get().count);
-      if (pending >= MAX_PENDING_JOBS) throw new Error('Background ingestion queue is full.');
+      if (pending >= INGESTION_JOB_LIMITS.maxPendingJobs) throw new Error('Background ingestion queue is full.');
       this.db.prepare('INSERT INTO ingestion_jobs(id, state, kind, input, session_id, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(id, 'queued', kind, serializedInput, sessionId, now, now, now + RETENTION_MS);
       this.db.exec('COMMIT');

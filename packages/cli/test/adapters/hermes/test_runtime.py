@@ -62,6 +62,11 @@ class Context:
 
 
 class RuntimeTest(unittest.TestCase):
+    def test_shared_impact_display_policy(self):
+        fixture = Path(__file__).resolve().parents[2] / "fixtures" / "impact-display.json"
+        for case in json.loads(fixture.read_text(encoding="utf-8")):
+            self.assertEqual(hermes_impact.sanitize_display_path(case["input"]), case["expected"])
+
     def setUp(self):
         # Runtime subprocesses, not just direct fixture Git calls, must inherit
         # the fixture's repository discovery instead of a parent push hook.

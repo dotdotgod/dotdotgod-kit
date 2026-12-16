@@ -28,16 +28,21 @@ export function fuseCandidates(keyword, vector, limit) {
     rows.forEach((chunk) => {
       if (seenIds.has(chunk.id)) return;
       seenIds.add(chunk.id); rank += 1;
-      const existing = candidates.get(chunk.id) ?? { ...chunk, score: 0, retrieval: [] };
-      existing.score += 1 / (60 + rank);
-      existing.retrieval.push(channel);
-      if (chunk.vectorScore !== undefined) existing.vectorScore = chunk.vectorScore;
-      if (chunk.keywordScore !== undefined) existing.keywordScore = chunk.keywordScore;
+      const existing = candidates.get(chunk.id) ?? { result: { ...chunk, score: 0, retrieval: [] }, support: 0 };
+      const { result } = existing;
+      const score = 1 / (60 + rank);
+      // Agreement breaks ties without letting two weak ranks outrank a strong match.
+      existing.support += score;
+      result.score = Math.max(result.score, score);
+      result.retrieval.push(channel);
+      if (chunk.vectorScore !== undefined) result.vectorScore = chunk.vectorScore;
+      if (chunk.keywordScore !== undefined) result.keywordScore = chunk.keywordScore;
       candidates.set(chunk.id, existing);
     });
   }
   const seen = new Set();
-  return [...candidates.values()].sort((a, b) => Number(b.exactNameMatch ?? false) - Number(a.exactNameMatch ?? false) || b.score - a.score || a.id.localeCompare(b.id)).filter((chunk) => {
+  return [...candidates.values()].sort((a, b) => Number(b.result.exactNameMatch ?? false) - Number(a.result.exactNameMatch ?? false)
+    || b.result.score - a.result.score || b.support - a.support || a.result.id.localeCompare(b.result.id)).map(({ result }) => result).filter((chunk) => {
     const key = resultKey(chunk);
     if (seen.has(key)) return false;
     seen.add(key); return true;

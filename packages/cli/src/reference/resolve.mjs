@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { usage } from '../cli/usage.mjs';
-import { DotdotgodServiceError } from '../commands/map.mjs';
+import { DotdotgodServiceError } from '../memory/service-error.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
 import { isSharedMemoryPath } from '../memory/documentation-map.mjs';
 import { readFreshIndex, readIndex } from '../index/cache.mjs';

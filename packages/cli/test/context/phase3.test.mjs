@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { composeEnvironment, ContextStore, fetchAndIndex, healContextDatabase, IngestionJobRunner, validateSessionId, runDoctor } from '../../src/context/index.mjs';
+import { composeEnvironment, ContextStore, fetchAndIndex, healContextDatabase, INGESTION_JOB_LIMITS, IngestionJobRunner, validateSessionId, runDoctor } from '../../src/context/index.mjs';
 
 import { contextDbPath } from '../../src/context/store.mjs';
 import { ImpactState } from '../../src/context/impact-state.mjs';
@@ -158,7 +158,7 @@ test('durable worker closes before its store and rejects later enqueue', async (
 test('queue capacity check and insertion are one transaction', () => {
   const root = fixture(); const store = new ContextStore(root);
   try {
-    for (let index = 0; index < 100; index += 1) store.createJob({ id: crypto.randomUUID(), kind: 'index', input: { path: `${index}` } });
+    for (let index = 0; index < INGESTION_JOB_LIMITS.maxPendingJobs; index += 1) store.createJob({ id: crypto.randomUUID(), kind: 'index', input: { path: `${index}` } });
     assert.throws(() => store.createJob({ kind: 'index', input: { path: 'overflow' } }), /queue is full/);
     assert.equal(store.listPendingJobs(100).length, 100);
   } finally { store.destroy(); }

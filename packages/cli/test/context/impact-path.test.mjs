@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,11 @@ import {
   resolveDocumentationRoot,
   sanitizeDisplayPath,
 } from '../../src/context/impact-path.mjs';
+
+test('impact display policy matches the shared Hermes cases', () => {
+  const cases = JSON.parse(readFileSync(new URL('../fixtures/impact-display.json', import.meta.url)));
+  for (const { input, expected } of cases) assert.equal(sanitizeDisplayPath(input), expected);
+});
 
 test('IP-01/IP-02: resolveDocumentationRoot validates size, file type, segments, chars, and symlinks', () => {
   const root = mkdtempSync(join(tmpdir(), 'ddg-ip-root-'));

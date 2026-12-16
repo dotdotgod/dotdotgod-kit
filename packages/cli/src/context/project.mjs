@@ -1,14 +1,14 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
-import { buildDocumentationMap, DotdotgodServiceError } from '../commands/map.mjs';
+import { DotdotgodServiceError } from '../memory/service-error.mjs';
 import { readMemoryConfig } from '../memory/config.mjs';
 import { isSecretLikePathPattern, resolveContainedPath } from '../memory/paths.mjs';
-import { buildDecisionDocsMap } from '../memory/documentation-map.mjs';
-import { queryProject } from '../commands/query.mjs';
+import { buildDecisionDocsMap, buildDocumentationMap } from '../memory/documentation-map.mjs';
+import { queryProject } from '../query/project.mjs';
 import { expandReferences } from '../reference/resolve.mjs';
-import { getEmbeddingStatus, installProjectEmbedding } from '../commands/embedding.mjs';
-import { computeGraphImpact } from '../commands/graph.mjs';
+import { getEmbeddingStatus, installProjectEmbedding } from '../query/embedding-service.mjs';
+import { computeGraphImpact } from '../graph/compute-impact.mjs';
 import { formatCompactImpactOutput } from '../impact/format.mjs';
 import { initializeProject } from '../init.mjs';
 
@@ -54,7 +54,8 @@ export async function loadProject(input, validDepth = true) {
         // Let embedder startup reach fetch or IPC before traversing the map.
         await yieldTurn();
       }
-      documentationMap = buildDocumentationMap(root, { depth: input.maxDepth ?? (focus ? 3 : 5), signal, config });
+      signal?.throwIfAborted();
+      documentationMap = buildDocumentationMap(root, { depth: input.maxDepth ?? (focus ? 3 : 5), config });
     }
     if (!documentationMap.ok) throw new Error('MAP_UNAVAILABLE');
   } catch {
@@ -101,7 +102,7 @@ export async function projectEmbeddingInstall(input = {}) {
   return installProjectEmbedding(root, { confirm: input.confirm, signal: input.signal });
 }
 
-export async function reviewProjectImpact(root, paths, signal, runtimeCache) {
+export async function reviewProjectImpact(root, paths, { signal, runtimeCache, poolLocal } = {}) {
   signal?.throwIfAborted();
   if (paths.length === 0) throw new DotdotgodServiceError('MISSING_CHANGED', 'paths must contain at least one changed path');
   if (paths.length > 20) throw new DotdotgodServiceError('TOO_MANY_CHANGED', 'paths is limited to 20 entries per call');
@@ -114,13 +115,13 @@ export async function reviewProjectImpact(root, paths, signal, runtimeCache) {
     } catch { /* Report a generic error without echoing an unsafe path. */ }
     throw new DotdotgodServiceError('INVALID_CHANGED_PATH', 'Changed paths must be safe targets inside the project.');
   }))];
-  const result = await computeGraphImpact(root, checked, { compact: true, signal, cwd: root, runtimeCache });
+  const result = await computeGraphImpact(root, checked, { compact: true, signal, cwd: root, runtimeCache, poolLocal });
   signal?.throwIfAborted();
   return { ok: true, checked, summary: formatCompactImpactOutput(result, result.impact).trim() };
 }
 
 export async function projectImpact(input) {
-  const { ok, summary } = await reviewProjectImpact(resolve(input.root || process.cwd()), input.paths ?? [], input.signal);
+  const { ok, summary } = await reviewProjectImpact(resolve(input.root || process.cwd()), input.paths ?? [], { signal: input.signal });
   return { ok, summary };
 }
 

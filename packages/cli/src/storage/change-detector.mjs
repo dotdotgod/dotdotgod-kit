@@ -6,7 +6,7 @@ import { collectIndexFiles, isExcludedIndexDir, shouldIndexPath } from '../index
 import { isSecretLikePathPattern, matchPathPattern, readMemoryConfig } from '../memory/config.mjs';
 import { discoverManagedMarkdown, externalDocAreaSpecs, isManagedDocPath, resolveManagedMarkdown } from '../memory/corpus.mjs';
 import { resolveContainedPath } from '../memory/paths.mjs';
-import { chunkMarkdown, textFingerprint } from '../query/chunks.mjs';
+import { chunkMarkdown, textFingerprint } from '../query/markdown-chunks.mjs';
 import { languageForPath, SOURCE_EXTENSIONS } from '../symbols/languages.mjs';
 
 export function containedStat(root, path, kind = 'file') {

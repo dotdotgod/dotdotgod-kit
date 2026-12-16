@@ -1,7 +1,5 @@
 import { fetchAndIndex, indexFile } from './content.mjs';
 
-const MAX_PENDING_JOBS = 100;
-
 export class IngestionJobRunner {
   constructor(store, { sessionId, renderer, root } = {}) {
     this.store = store;
@@ -81,4 +79,4 @@ export class IngestionJobRunner {
   }
 }
 
-export const INGESTION_JOB_LIMITS = Object.freeze({ maxPendingJobs: MAX_PENDING_JOBS, concurrency: 1 });
+export { INGESTION_JOB_LIMITS } from './store.mjs';

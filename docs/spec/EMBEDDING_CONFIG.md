@@ -86,6 +86,17 @@ Local embeddings first use an ordinarily installed `@huggingface/transformers` p
 
 `dotdotgod embedding status [<root>] [--json]` is read-only and offline. `dotdotgod embedding install [<root>] --confirm [--json]` installs the fixed compatible runtime with npm using a fixed prefix and package version. Installation uses network access and dependency install scripts. The configured model may still download on the first subsequent local query. Remote embedding profiles do not require or offer local runtime installation.
 
+## Local Inference Reuse
+
+Within a stdio MCP server, focused Load and `project_impact` share local inference
+helpers when they need fresh embeddings and the runtime, model, and working
+directory match. Each helper serves one operation at a time. Cancelling a
+queued operation does not interrupt the active one; cancelling the active
+operation stops that helper and rejects its queued operations without stopping
+other helpers. Helpers expire after three idle minutes and are closed on MCP
+shutdown. Background indexing does not share the foreground pool. Standalone
+CLI commands do not retain a helper after the operation.
+
 ## Scope-Safe Persistence
 
 SQLite stores completed vector batches as packed Float32 BLOBs. Search reads only

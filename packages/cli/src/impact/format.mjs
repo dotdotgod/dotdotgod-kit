@@ -21,12 +21,23 @@ function formatCompactImpactGroup(name, group) {
   ];
 }
 
+// The per-seed and grouped views can omit high-ranked combined results.
+function additionalIds(impact) {
+  const shown = new Set();
+  for (const seed of impact.perSeed ?? []) for (const item of seed.related) shown.add(item.id);
+  for (const group of Object.values(impact.groups)) for (const item of group.items) shown.add(item.id);
+  return impact.related.filter(item => !shown.has(item.id)).map(item => item.id);
+}
+
 export function formatCompactImpactOutput(payload, impact) {
   const refreshNote = payload.metadata.cacheRefreshed ? ', refreshed' : '';
   const lines = [`graph impact compact: ${impact.related.length} related node(s), ${impact.omittedRelated ?? 0} omitted (${payload.status.status}${refreshNote} index)`, `changed files: ${(impact.changedFiles ?? [impact.changed]).join(', ')}`];
   lines.push(...formatImpactWarnings(impact.warnings));
   for (const entry of impact.perSeed ?? []) lines.push(...formatCompactImpactGroup(`top for ${entry.changed}`, { items: entry.related }));
   for (const name of ['docs', 'contracts', 'tests', 'files', 'commands', 'events', 'packageResources', 'symbols']) lines.push(...formatCompactImpactGroup(name, impact.groups[name]));
+  const extra = additionalIds(impact);
+  if (extra.length) lines.push('Additional ranked IDs: ' + JSON.stringify(extra));
+  if (extra.length || impact.omittedRelated) lines.push('For scores and more results, use graph impact --json with the same changed paths.');
   return lines.join('\n');
 }
 
@@ -100,7 +111,10 @@ export function formatYmlImpactOutput(payload, impact) {
     lines.push(`      - source: ${ymlScalar(item.source)}`, `        target: ${ymlScalar(item.target)}`, `        target_path: ${ymlScalar(item.targetPath)}`, `        relation: ${ymlScalar(item.relation)}`, `        reason: ${ymlScalar(item.reason)}`);
     if (item.line) lines.push(`        line: ${item.line}`);
   }
+  const extra = additionalIds(impact);
+  if (extra.length) lines.push('  additional_ranked_ids: ' + ymlList(extra));
   lines.push('  recommended_actions:');
+  if (extra.length || impact.omittedRelated) lines.push('    - "graph impact --json with the same changed paths for scores and more results"');
   lines.push('    - "review_related_docs"');
   lines.push('    - "run_related_tests"');
   lines.push('    - "run_dotdotgod_validate"');

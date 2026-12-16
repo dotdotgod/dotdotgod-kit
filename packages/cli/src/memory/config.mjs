@@ -4,7 +4,8 @@ import { DEFAULT_TRACEABILITY_POLICY, cloneTraceabilityPolicy, matchesTraceabili
 import { cloneImpactRankingPolicy, summarizeImpactRankingPolicy, validateImpactRankingPolicy } from '../impact/ranking-policy.mjs';
 import { DEFAULT_VALIDATION_POLICY, cloneValidationPolicy, matchesMarkdownSizeExclusion, normalizeValidationPolicy, validateValidationPolicy } from '../validate/markdown-policy.mjs';
 import { validateEmbeddingProfile } from '../query/embedding-config.mjs';
-import { readConfigJson, validateDecisionProfile } from '../decision/config.mjs';
+import { validateDecisionProfile } from '../decision/profile.mjs';
+import { readConfigJson } from './config-json.mjs';
 import { cloneReferenceExpansionPolicy, normalizeReferenceExpansionPolicy, validateReferenceExpansionPolicy } from '../reference/expansion-policy.mjs';
 import { DEFAULT_DOCUMENTATION_ROOT } from './area-routes.mjs';
 import { defaultMemoryAreas, findMemoryArea, normalizeMemoryArea, serializableMemoryArea, validateMemoryAreas } from './areas.mjs';

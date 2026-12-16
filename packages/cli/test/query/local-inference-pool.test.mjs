@@ -88,6 +88,9 @@ test('abort of an active inference evicts only its helper and rejects its queued
   const cancelled = assert.rejects(infer('right', { signal: queued.signal }), { name: 'AbortError' });
   const queuedRejected = assert.rejects(infer('right'), (error) => error === reason);
   await blocked.promise;
+  const otherCwd = mkdtempSync(join(tmpdir(), 'ddg-pool-other-cwd-'));
+  t.after(() => rmSync(otherCwd, { recursive: true, force: true }));
+  assert.deepEqual(await infer('right', { cwd: otherCwd }), [0, 1]);
   queued.abort();
   await cancelled;
   assert.equal(child.killed, false, 'cancelling a queued call must not stop the active worker');
@@ -95,9 +98,10 @@ test('abort of an active inference evicts only its helper and rejects its queued
   await Promise.all([activeRejected, queuedRejected, closed]);
   assert.equal(child.signalCode, 'SIGKILL');
   assert.deepEqual(await infer('right', { model: 'other' }), [0, 1]);
-  assert.equal(children.length, 2);
+  assert.deepEqual(await infer('right', { cwd: otherCwd }), [0, 1]);
+  assert.equal(children.length, 3, 'aborting a lease leaves other models and working directories warm');
   assert.deepEqual(await infer('left'), [1, 0]);
-  assert.equal(children.length, 3);
+  assert.equal(children.length, 4);
 });
 
 test('unexpected process exit rejects active and waiting calls, then next use spawns a replacement', { timeout: 5000 }, async (t) => {

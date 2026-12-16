@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `ARCHITECTURE_BASELINE.md`: dependency, execution, retrieval, context and policy measurements.
+
 - `RELEASE_0_15_1.md`: backup-first advisory database migration on first access.
 
 - `RELEASE_0_15_0.md`: breaking upgrade, flexible documentation roots, and faster graph impact and project loading.

@@ -558,6 +558,70 @@ const batch = (id: string, commands: unknown[], results: unknown[], isError = fa
 	structuredContent: { isError: false, structuredContent: { concurrency: 2, results } },
 });
 
+scenario("saved plan request completes only after failed verification is retried successfully", async h => {
+	const request = "Plan the update to src/unit.ts";
+	await h.command(request);
+	assert.deepEqual(h.read("follow-up"), [{ content: request, options: { deliverAs: "followUp" } }]);
+	assert.equal(h.phase().mode.mode, "planning");
+	await h.emit("input", input(request, "extension"));
+	await h.beginPresentation(request);
+	assert.equal(h.read("prompt").at(-1).customType, "plan-mode-context");
+	h.write(markdown + "## Verification\n- `pnpm test`\n");
+	await h.signalPresentation("saved", plan);
+	await h.finalPresentation();
+	await h.before();
+	assert.equal(h.read("select").length, 0);
+	h.hooks.select = async (title, choices) => {
+		assert.ok(title.includes(plan));
+		assert.match(title, /2 steps.*1 check/);
+		assert.deepEqual(choices, ["Execute", "Keep chatting"]);
+		assert.equal(h.read("entry").some(e => e.customType === "plan-mode-execute"), false);
+		return "Execute";
+	};
+	await h.settled();
+	assert.equal(h.read("select").length, 1);
+	assert.equal(h.phase().mode.mode, "executing");
+	const { attemptId } = h.phase().executionEvidence;
+	const approvals = h.read("entry").filter(e => e.customType === "plan-mode-execute");
+	assert.equal(approvals.length, 1);
+	assert.equal(approvals[0].data.attemptId, attemptId);
+	assert.equal(approvals[0].data.planPath, plan);
+	await tick(0);
+	assert.equal(h.read("follow-up").length, 2);
+	const handoff = h.read("follow-up").at(-1);
+	assert.equal(handoff.content, approvals[0].data.content);
+	assert.deepEqual(handoff.options, { deliverAs: "followUp" });
+	await h.emit("input", input(handoff.content, "extension"));
+	const execution = await h.start({ prompt: handoff.content });
+	assert.equal(execution.customType, "plan-execution-context");
+	assert.equal(execution.details.attemptId, attemptId);
+
+	await h.emit("turn_start");
+	await h.edit();
+	await h.tool(bash("check-failed", "pnpm test", 1));
+	await h.turn("[DONE:1] [DONE:2]");
+	assert.deepEqual(h.phase().execution.todos.map((todo: { completed: boolean }) => todo.completed), [true, true]);
+	assert.match(h.status(), /2\/2 · V0\/1 · verify/);
+	const continuation = await h.before();
+	assert.equal(continuation.continue, true);
+	assert.match(continuation.entries[0].content, /Verification #1.*outcome: failed/);
+	assert.equal(h.phase().mode.mode, "executing");
+
+	await h.emit("turn_start");
+	await h.tool(bash("check-passed"));
+	await h.turn("Updated src/unit.ts; pnpm test passed.");
+	assert.deepEqual(h.phase().executionEvidence.passedRequiredRevisions, { V1: 1 });
+	assert.match(h.status(), /2\/2 · V1\/1/);
+	assert.doesNotMatch(h.status(), /verify/);
+	assert.equal(await h.before(), undefined);
+	assert.equal(h.phase().mode.mode, "executing");
+	await h.settled();
+	assert.equal(h.phase().mode.mode, "off");
+	assert.deepEqual(h.phase().execution.todos, []);
+	assert.equal(h.phase().executionEvidence, undefined);
+	assert.equal(h.status(), undefined);
+});
+
 for (const body of ["# Zero steps\n", markdown]) {
 	scenario(`H1 approval turn does not settle ${body.startsWith("# Zero") ? "zero" : "two"} todos`, async h => {
 		h.write(body);

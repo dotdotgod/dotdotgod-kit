@@ -1,18 +1,8 @@
 import { resolve } from 'node:path';
 import { buildDocumentationMap as readDocumentationMap } from '../memory/documentation-map.mjs';
+import { DotdotgodServiceError } from '../memory/service-error.mjs';
 
-export class DotdotgodServiceError extends Error {
-  constructor(code, message, options) {
-    super(message, options);
-    this.name = 'DotdotgodServiceError';
-    this.code = code;
-  }
-
-  static from(error, code) {
-    if (error instanceof DotdotgodServiceError) return error;
-    return new DotdotgodServiceError(error?.code ?? code, error instanceof Error ? error.message : String(error), { cause: error });
-  }
-}
+export { DotdotgodServiceError } from '../memory/service-error.mjs';
 
 export function buildDocumentationMap(root, { depth, signal, config } = {}) {
   signal?.throwIfAborted();

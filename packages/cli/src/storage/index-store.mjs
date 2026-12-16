@@ -1,7 +1,7 @@
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { posix, join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { textFingerprint } from '../query/chunks.mjs';
+import { textFingerprint } from '../query/markdown-chunks.mjs';
 import { indexTerms } from './fts-search.mjs';
 import { assertCurrentSchema, initializeIndexSchema } from './index-schema.mjs';
 

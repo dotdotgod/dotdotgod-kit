@@ -10,8 +10,8 @@ import { executeBatch, executeFile } from './execute.mjs';
 import { fetchAndIndex, indexFile } from './content.mjs';
 import { runDoctor } from './doctor.mjs';
 import { loadProject, projectEmbeddingStatus, projectInitialize, reviewProjectImpact } from './project.mjs';
-import { installProjectEmbedding } from '../commands/embedding.mjs';
-import { QueryVectorCache } from '../commands/query.mjs';
+import { installProjectEmbedding } from '../query/embedding-service.mjs';
+import { QueryVectorCache } from '../query/vector-cache.mjs';
 import { closeLocalInferencePool } from '../query/embedder.mjs';
 import { resolveSessionId, resolveWithinRoot, validateSessionId } from '../primitives.mjs';
 import { IngestionJobRunner } from './jobs.mjs';
@@ -210,7 +210,7 @@ register('project_impact', 'Run bounded graph impact for up to 20 changed paths.
   root: z.string().optional(), paths: z.array(z.string()).min(1).max(20),
 }, async (input, extra) => {
   const args = projectInput(input);
-  const review = () => reviewProjectImpact(args.root, args.paths, extra.signal, impactCache);
+  const review = () => reviewProjectImpact(args.root, args.paths, { signal: extra.signal, runtimeCache: impactCache, poolLocal: true });
   if (!currentBound()) {
     return { ...await review(), impactStatus: unboundImpactStatus() };
   }

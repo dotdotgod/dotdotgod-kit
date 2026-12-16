@@ -104,7 +104,9 @@ function escapeUnsafeUnicode(text) {
 
 export function sanitizeDisplayPath(path) {
   const text = String(path ?? '');
-  const capped = text.length > 200 ? `${text.slice(0, 197)}...` : text;
+  // Count Unicode code points like Hermes, including at the truncation boundary.
+  const points = Array.from(text.slice(0, 2 * (200 + 1)));
+  const capped = points.length > 200 ? points.slice(0, 197).join('') + '...' : text;
   return escapeUnsafeUnicode(JSON.stringify(capped)).slice(1, -1);
 }
 

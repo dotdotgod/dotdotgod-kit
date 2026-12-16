@@ -5,11 +5,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { computeGraphImpact } from '../src/commands/graph.mjs';
-import { formatCompactImpactOutput } from '../src/impact/format.mjs';
+import { formatCompactImpactOutput, formatYmlImpactOutput } from '../src/impact/format.mjs';
 import { prepareImpactReferences } from '../src/impact/references.mjs';
 import { ImpactRuntimeCache, lookupImpactReport, retainImpactReport } from '../src/impact/runtime-cache.mjs';
 import { buildIndex } from '../src/index/cache.mjs';
 import { buildVectorIndex } from '../src/commands/query.mjs';
+
+test('compact impact surfaces only missing ranked IDs and suggests a deeper read when needed', () => {
+  const payload = { ok: true, status: {}, metadata: {}, changed: 'src/a' };
+  const [a, b, c] = ['a', 'b', 'c'].map(id => ({ id, path: id }));
+  const impact = { changed: 'src/a', related: [a, b], perSeed: [{ changed: 'src/a', related: [a] }], groups: { docs: { items: [b] } } };
+  for (const format of [formatYmlImpactOutput, formatCompactImpactOutput]) {
+    assert.doesNotMatch(format(payload, impact), /--json/);
+    const output = format(payload, { ...impact, related: [a, b, c] });
+    assert.match(output, /\["c"\]/);
+    assert.match(output, /--json/);
+    assert.match(format(payload, { ...impact, omittedRelated: 1 }), /--json/);
+  }
+});
 import { embeddingProfileIdentity } from '../src/query/embedding-config.mjs';
 import { profileFingerprint } from '../src/query/store.mjs';
 import { chunkMarkdown } from '../src/query/chunks.mjs';

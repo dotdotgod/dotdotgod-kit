@@ -186,12 +186,64 @@ test('stdio MCP reuses reports without replaying advisory state; CAS, cancellati
   }
 });
 
+test('stdio MCP impact reuses the Load helper on semantic misses and reaps it at shutdown', { timeout: 10000 }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ddg-impact-local-pool-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const profile = { provider: 'local', model: 'fixture' };
+  const root = fixture(base, 'project', profile);
+  await buildVectorIndex(root, { profile, embed: async (texts) => texts.map(() => [1, 0]) });
+  const runtime = join(base, 'fake-transformers.mjs');
+  const log = join(base, 'inference.log');
+  writeFileSync(runtime, `
+    import { appendFileSync } from 'node:fs';
+    const log = ${JSON.stringify(log)};
+    export const env = {};
+    export async function pipeline() {
+      appendFileSync(log, 'start ' + process.pid + '\\n');
+      return async (texts) => {
+        if (!texts.every(text => text.startsWith('query: '))) throw new Error('expected query input');
+        appendFileSync(log, 'embed ' + process.pid + '\\n');
+        return { tolist: () => texts.map(() => [1, 0]) };
+      };
+    }
+  `);
+  const preload = `import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      return specifier === '@huggingface/transformers'
+        ? { url: ${JSON.stringify(pathToFileURL(runtime).href)}, shortCircuit: true }
+        : next(specifier, context);
+    } });`;
+  const env = { ...process.env, HOME: base, DOTDOTGOD_PROJECT_ROOT: root };
+  delete env.DOTDOTGOD_SESSION_ID;
+  const transport = new StdioClientTransport({ command: process.execPath,
+    args: ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, bin, 'mcp'], cwd: root, env, stderr: 'pipe' });
+  const client = new Client({ name: 'impact-local-pool-test', version: '1' });
+  const stderr = [];
+  transport.stderr?.on('data', (bytes) => stderr.push(bytes));
+  let pid;
+  try {
+    await client.connect(transport).catch((error) => { throw new Error(Buffer.concat(stderr).toString(), { cause: error }); });
+    const load = await client.callTool({ name: 'project_load', arguments: { focus: 'project' } });
+    assert.deepEqual(load.structuredContent.query.results[0].retrieval, ['keyword', 'vector']);
+    pid = Number(readFileSync(log, 'utf8').match(/^start (\d+)/)[1]);
+    const impact = () => client.callTool({ name: 'project_impact', arguments: { paths: [seed] } });
+    assert.equal((await impact()).isError, undefined);
+    writeFileSync(join(root, seed), '// changed seed forces new inference\n');
+    assert.equal((await impact()).isError, undefined);
+    assert.equal(readFileSync(log, 'utf8'), `start ${pid}\nembed ${pid}\nembed ${pid}\nembed ${pid}\n`);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  } finally {
+    await client.close();
+  }
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
 test('aborting during hit validation prevents the bound MCP review from clearing pending', async (t) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'ddg-impact-hit-abort-')));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = fixture(base, 'A');
   const cache = new ImpactRuntimeCache();
-  await reviewProjectImpact(root, [seed], undefined, cache);
+  await reviewProjectImpact(root, [seed], { runtimeCache: cache });
   assert.equal(cache.root(root).reports.size, 1);
   new ImpactState(root, 'A').mark([seed]);
   const before = pending(root);
@@ -203,7 +255,7 @@ test('aborting during hit validation prevents the bound MCP review from clearing
   });
   syncBuiltinESMExports();
   try {
-    const review = () => reviewProjectImpact(root, [seed], controller.signal, cache);
+    const review = () => reviewProjectImpact(root, [seed], { signal: controller.signal, runtimeCache: cache });
     await assert.rejects(withImpactReview(root, 'A', [seed], review, controller.signal), { name: 'AbortError' });
     assert.deepEqual(pending(root), before);
   } finally { mock.mock.restore(); syncBuiltinESMExports(); }

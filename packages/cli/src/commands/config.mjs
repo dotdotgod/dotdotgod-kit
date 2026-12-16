@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import { usage } from '../cli/usage.mjs';
 import { memoryConfigSummary, readMemoryConfig, readProjectConfig } from '../memory/config.mjs';
 import { resolveInitializationTemplate } from '../config/templates.mjs';
-import { readConfigJson, resolveDecisionProfile, sanitizeDecisionProfile } from '../decision/config.mjs';
+import { resolveDecisionProfile, sanitizeDecisionProfile } from '../decision/config.mjs';
+import { readConfigJson } from '../memory/config-json.mjs';
 import { sanitizeEmbeddingProfile, validateEmbeddingProfile } from '../query/embedding-config.mjs';
 
 function parseConfigOptions(argv, usageKey = 'config') {

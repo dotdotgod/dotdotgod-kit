@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isValidNormalizedVectorValues, profileFingerprint } from './store.mjs';
 import { decodeVector, inspectIndexPath, openReadOnly, openWriter } from '../storage/index-store.mjs';
-import { textFingerprint } from './chunks.mjs';
+import { textFingerprint } from './markdown-chunks.mjs';
 import { HNSW_THRESHOLD, HnswIndex, appendGraphDelta, checkpointGraph, discardUncommittedDelta, exactSearch,
   graphPath, loadGraph, readGraphGeneration, shouldCheckpointWal, vectorTier, warmGraph } from './hnsw-index.mjs';
 

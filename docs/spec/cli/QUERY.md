@@ -39,7 +39,7 @@ reading a prepared index does not rebuild missing or incompatible artifacts.
 
 `--prepared-only` is the Load policy. It rejects invalid project configuration and symlinked documentation roots. If the configured docs root is missing, it returns empty results with a repository-selection hint, before traversal, cache reads or provider activity.
 
-It searches prepared SQLite lexical rows, excluding missing, changed, or out-of-policy paths. Cold documentation falls back to filesystem keywords. With an embedding profile, it reads only committed vectors matching current indexed passages. It never acquires or waits for a build lock, migrates legacy caches, or repairs graph files. If a compatible snapshot is unavailable, hybrid returns keywords and a warning without opening the embedder; explicit vector search fails. A ready snapshot needs one query-role embedding.
+It searches prepared SQLite lexical rows, excluding missing, changed, or out-of-policy paths. Cold documentation falls back to filesystem keywords. With an embedding profile, it reads only committed vectors matching current indexed passages. It never acquires or waits for a build lock, migrates legacy caches, or repairs graph files. If a compatible snapshot is unavailable, hybrid returns keywords and a warning without opening the embedder; explicit vector search fails. A ready snapshot needs one query-role embedding when no cached query vector is available. For local profiles, focused stdio MCP Load can reuse a helper with `project_impact`; standalone CLI queries do not keep a helper running. See [Local Inference Reuse](../EMBEDDING_CONFIG.md#local-inference-reuse).
 
 `--no-write` remains strictly offline and keyword-only, even with `--search vector`; it is the policy for decision prefetch.
 
@@ -65,8 +65,7 @@ pruning, batch recovery, corrupt state and multiprocess serialization.
 - Vector mode uses exact cosine similarity below 2,000 committed vectors and HNSW
   at larger sizes when the graph generation matches SQLite. A missing graph or a
   selective filter can require a committed-vector exact scan.
-- Hybrid combines independently ranked candidates by reciprocal-rank fusion
-  (constant 60), with stable ID ties, then deduplicates docs by path and code by ID.
+- Hybrid prioritizes exact names, then the strongest channel rank (score = 1 / (60 + rank)). Ties use summed reciprocal ranks, then stable ID. Deduplicate docs by path and code by ID.
 - Hybrid embedding failure returns keyword results with an explicit warning.
   Vector-only failure remains fatal.
 
