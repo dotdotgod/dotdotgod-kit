@@ -2,6 +2,8 @@
 
 ## Direction
 
+Each Pi token pins a root and request-scoped credentials. Sessions share the runtime and reference-counted project indexers, not MCP state.
+
 Use one shared runtime package, thin transport/adapter wrappers, and platform-native lifecycle integration with unified non-blocking advisory impact.
 
 ```text
@@ -11,7 +13,8 @@ Use one shared runtime package, thin transport/adapter wrappers, and platform-na
 ├── read-only runtime diagnostics and project workflow services
 ├── impact-path.mjs + impact-state.mjs (v3 WAL SQLite advisory store)
 ├── hook-state.mjs + hooks.mjs + hooks-antigravity.mjs (fail-open hooks)
-└── stdio MCP server (roots/list workspace resolution + sessionBound)
+├── stdio MCP server (roots/list workspace resolution + sessionBound)
+└── Pi daemon (Unix socket or Windows PSK TLS control; authenticated loopback Streamable HTTP)
 
 Pi          ── host-managed MCP + native plan/load + impact.sqlite
 OpenCode    ── plugin-registered MCP + native plan + impact.sqlite

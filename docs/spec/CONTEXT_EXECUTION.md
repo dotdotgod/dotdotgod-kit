@@ -6,7 +6,7 @@ Dotdotgod keeps large command, file, and fetched text outside model context unti
 
 ## Tool Contract
 
-Pi, OpenCode, Claude Code, Codex, and Antigravity use nineteen shared stdio MCP tools:
+Pi, OpenCode, Claude Code, Codex, and Antigravity use nineteen shared MCP tools (stdio by default):
 
 - `execute`, `execute_file`;
 - `index`, `search`, `fetch_and_index`;
@@ -55,6 +55,14 @@ See [context adapter runtime](CONTEXT_ADAPTER_RUNTIME.md) for host routing, advi
 
 No remote dotdotgod service is required. Runtime state and caches are local; `fetch_and_index` accesses the requested URL.
 
+### Pi shared MCP
+
+On macOS, Linux and Windows, `pi` automatically shares a runtime per user and CLI version. Set `DOTDOTGOD_SHARED_MCP=0` only to force dedicated stdio. No management commands are required. Human `dotdotgod status .` reports user-wide connections, projects and RSS when running. JSON and index exit status are unchanged. The runtime exits after 60 seconds without clients or draining work.
+
+Windows uses PowerShell to verify a private user directory and mutually authenticated loopback TLS for control requests. If the runtime cannot establish a secure control channel, use dedicated stdio.
+
+Share only between trusted sessions of one user. Each attachment supplies its command environment and request-scoped embedding credentials. Incompatible background embedding credentials require dedicated stdio. Pi checks attachment health and replaces stale endpoints. A call interrupted after dispatch may already have taken effect. Check the result before retrying.
+
 ## Traceability
 
 
@@ -65,6 +73,10 @@ No remote dotdotgod service is required. Runtime state and caches are local; `fe
 ### Traceability Links
 
 - Implemented by:
+  - [packages/cli/src/context/daemon.mjs](../../packages/cli/src/context/daemon.mjs)
+  - [packages/cli/src/context/daemon-client.mjs](../../packages/cli/src/context/daemon-client.mjs)
+  - [packages/cli/src/context/daemon-windows.mjs](../../packages/cli/src/context/daemon-windows.mjs)
+  - [packages/pi/extensions/context-tools/index.ts](../../packages/pi/extensions/context-tools/index.ts)
   - [packages/cli/src/context/server.mjs](../../packages/cli/src/context/server.mjs)
   - [packages/cli/src/context/execute.mjs](../../packages/cli/src/context/execute.mjs)
   - [packages/cli/src/context/environment-policy.mjs](../../packages/cli/src/context/environment-policy.mjs)
@@ -72,6 +84,8 @@ No remote dotdotgod service is required. Runtime state and caches are local; `fe
   - [packages/cli/src/context/project.mjs](../../packages/cli/src/context/project.mjs)
   - [packages/cli/src/context/jobs.mjs](../../packages/cli/src/context/jobs.mjs)
 - Verified by:
+  - [packages/cli/test/context/daemon.test.mjs](../../packages/cli/test/context/daemon.test.mjs)
+  - [packages/cli/test/context/daemon-windows.test.mjs](../../packages/cli/test/context/daemon-windows.test.mjs)
   - [packages/pi/test/context-codemode.test.ts](../../packages/pi/test/context-codemode.test.ts)
   - [packages/cli/test/context/context.test.mjs](../../packages/cli/test/context/context.test.mjs)
   - [packages/cli/test/context/environment-policy.test.mjs](../../packages/cli/test/context/environment-policy.test.mjs)
@@ -91,5 +105,5 @@ No remote dotdotgod service is required. Runtime state and caches are local; `fe
 <!-- dotdotgod:traceability-links:end -->
 
 ```json dotdotgod
-{"kind":"spec","implementedBy":["packages/cli/src/context/server.mjs","packages/cli/src/context/execute.mjs","packages/cli/src/context/environment-policy.mjs","packages/cli/src/context/doctor.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/jobs.mjs"],"verifiedBy":["packages/pi/test/context-codemode.test.ts","packages/cli/test/context/context.test.mjs","packages/cli/test/context/environment-policy.test.mjs","packages/cli/test/context/mcp.test.mjs","docs/test/CONTEXT_EXECUTION.md","docs/test/manual-smoke/CROSS_AGENT_ADAPTERS.md","packages/cli/test/context/phase3.test.mjs"],"relatedDocs":["docs/spec/CONTEXT_ADAPTER_RUNTIME.md","docs/spec/CONTEXT_RETENTION.md","docs/spec/CONTEXT_STORAGE.md"],"designDecisions":["docs/arch/CONTEXT_EXECUTION_ARCHITECTURE.md"],"contracts":[{"id":"CONTEXT-EXECUTION-TOOLS-001","title":"Local context tools keep large raw bytes outside model context","sections":["Tool Contract","Output Handling"],"implementedBy":["packages/cli/src/context/server.mjs","packages/cli/src/context/execute.mjs","packages/cli/src/context/store.mjs"],"verifiedBy":["packages/cli/test/context/context.test.mjs","packages/cli/test/context/mcp.test.mjs"],"relatedDocs":["docs/arch/CONTEXT_EXECUTION_ARCHITECTURE.md"]}]}
+{"kind":"spec","implementedBy":["packages/cli/src/context/daemon.mjs","packages/cli/src/context/daemon-client.mjs","packages/cli/src/context/daemon-windows.mjs","packages/pi/extensions/context-tools/index.ts","packages/cli/src/context/server.mjs","packages/cli/src/context/execute.mjs","packages/cli/src/context/environment-policy.mjs","packages/cli/src/context/doctor.mjs","packages/cli/src/context/project.mjs","packages/cli/src/context/jobs.mjs"],"verifiedBy":["packages/cli/test/context/daemon.test.mjs","packages/cli/test/context/daemon-windows.test.mjs","packages/pi/test/context-codemode.test.ts","packages/cli/test/context/context.test.mjs","packages/cli/test/context/environment-policy.test.mjs","packages/cli/test/context/mcp.test.mjs","docs/test/CONTEXT_EXECUTION.md","docs/test/manual-smoke/CROSS_AGENT_ADAPTERS.md","packages/cli/test/context/phase3.test.mjs"],"relatedDocs":["docs/spec/CONTEXT_ADAPTER_RUNTIME.md","docs/spec/CONTEXT_RETENTION.md","docs/spec/CONTEXT_STORAGE.md"],"designDecisions":["docs/arch/CONTEXT_EXECUTION_ARCHITECTURE.md"],"contracts":[{"id":"CONTEXT-EXECUTION-TOOLS-001","title":"Local context tools keep large raw bytes outside model context","sections":["Tool Contract","Output Handling"],"implementedBy":["packages/cli/src/context/server.mjs","packages/cli/src/context/execute.mjs","packages/cli/src/context/store.mjs"],"verifiedBy":["packages/cli/test/context/context.test.mjs","packages/cli/test/context/mcp.test.mjs"],"relatedDocs":["docs/arch/CONTEXT_EXECUTION_ARCHITECTURE.md"]}]}
 ```

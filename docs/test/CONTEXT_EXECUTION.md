@@ -1,5 +1,11 @@
 # Context Execution Verification
 
+## Shared Pi runtime
+
+Run `node packages/cli/scripts/shared-mcp-stress.mjs` on macOS/Linux for churn and crash recovery; `--soak` adds eight hours of repeated waves. The shared MCP workflow also runs Windows-native ACL, impersonation and restart checks.
+
+Use an isolated home with no sharing flag. Check passive status before connecting, compare JSON before and after, then verify two roots and distinct session credentials. Interrupt only a fixture server during a marker write; check for at most one write and issue a new read without reloading Pi. Verify idle exit after final release. Compare server RSS at equal loads, not historical footprint.
+
 ## Automated Coverage
 
 `packages/cli/test/context/context.test.mjs` covers end-to-end execution and retrieval contracts: bounded overlapping generic chunks, FTS5 indexing/ranked search/scope filters/purge, small direct vs large indexed output, ordered single/multi `execute` batches under concurrency, file ingestion without raw source bytes, and destructive purge selector validation.

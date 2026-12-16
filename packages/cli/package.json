@@ -16,6 +16,7 @@
   "exports": {
     ".": "./src/core.mjs",
     "./bin/dotdotgod.mjs": "./bin/dotdotgod.mjs",
+    "./daemon": "./src/context/daemon-client.mjs",
     "./server": "./src/context/server.mjs",
     "./hooks": "./src/context/hooks.mjs",
     "./hooks/antigravity": "./src/context/hooks-antigravity.mjs",

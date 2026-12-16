@@ -291,7 +291,7 @@ export async function runIndex(argv) {
   else console.log(`✅ index written (${result.indexedFiles} files, ${result.nodes} nodes, ${result.edges} edges, ${(result.indexSizeBytes / 1024).toFixed(1)} KiB, cache: ${result.cachePath})`);
 }
 
-export function runStatus(argv) {
+export async function runStatus(argv) {
   const options = parseCommon(argv);
   const status = getStatus(options.root);
   if (options.json) console.log(JSON.stringify(status, null, 2));
@@ -299,6 +299,11 @@ export function runStatus(argv) {
     console.log(`dotdotgod index status: ${status.status} (${status.indexedFiles}/${status.currentFiles} files, cache: ${status.cachePath})`);
     const index = status.incrementalIndex;
     if (index.present) console.log(`SQLite WAL: ${index.docsChunks} docs chunks, ${index.codeChunks} code chunks, ${index.vectorsCount} vectors, ${index.dirtyQueueCount} queued, HNSW ${index.hnswActiveNodes} active/${index.hnswTombstones} tombstoned${index.workerLease?.active ? `, worker PID ${index.workerLease.pid}` : ''}`);
+    try {
+      const { daemonStatus } = await import('../context/daemon-client.mjs');
+      const runtime = await daemonStatus();
+      if (runtime.running) console.log(`Shared MCP (user): ${runtime.clients} clients, ${runtime.projects} projects, ${Math.round(runtime.rss / 1048576)} MiB RSS`);
+    } catch { /* Runtime diagnostics must not change the index status. */ }
   }
   process.exit(status.ok ? 0 : 1);
 }
