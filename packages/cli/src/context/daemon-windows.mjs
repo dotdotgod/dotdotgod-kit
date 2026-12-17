@@ -15,16 +15,17 @@ export const unavailable = () => Object.assign(new Error('Shared MCP unavailable
 
 const checkAcl = String.raw`
 $ErrorActionPreference = 'Stop'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-# SYSTEM, Administrators and TrustedInstaller can already override local ACLs.
-$trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-$dir = $env:DDG_RUNTIME_DIR
-$file = $env:DDG_RUNTIME_FILE
-if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dir)).DriveType -ne 'Fixed') { throw 'Non-local runtime volume' }
+function Fail-Acl($reason, $mask) {
+  $detail = "DDG_ACL $stage $reason"
+  if ($stage -eq 'ancestor') { $detail += " level=$level" }
+  if ($null -ne $mask) { $detail += ' mask=0x{0:x8}' -f $mask }
+  [Console]::Out.WriteLine($detail)
+  exit 1
+}
 function Get-Descriptor($path, $directory) {
   $attributes = [IO.File]::GetAttributes($path)
   if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or
-      ([bool]($attributes -band [IO.FileAttributes]::Directory) -ne $directory)) { throw 'Unexpected runtime path type' }
+      ([bool]($attributes -band [IO.FileAttributes]::Directory) -ne $directory)) { Fail-Acl path-type }
   $acl = if ($directory) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
   [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
 }
@@ -32,43 +33,75 @@ function Assert-Private($descriptor, $directory) {
   $rules = $descriptor.DiscretionaryAcl
   # The default owner of a file created by an elevated process can be Administrators.
   $owner = $descriptor.Owner.Value
-  if (($owner -ne $sid.Value -and ($directory -or $owner -ne 'S-1-5-32-544')) -or
-      $null -eq $rules -or $rules.Count -ne 1) { throw 'Unexpected runtime ACL' }
+  if ($owner -ne $sid.Value -and ($directory -or $owner -ne 'S-1-5-32-544')) { Fail-Acl owner }
+  if ($null -eq $rules) { Fail-Acl missing-dacl }
+  if ($rules.Count -ne 1) { Fail-Acl ace-count }
   $rule = $rules[0]
-  if ($rule.AceType -ne 'AccessAllowed' -or $rule.SecurityIdentifier.Value -ne $sid.Value -or
-      $rule.AccessMask -ne 0x1f01ff -or ($directory -and
-        (($rule.AceFlags -ne 'ObjectInherit, ContainerInherit') -or
-         -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected))) -or
-      (-not $directory -and ($rule.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly))) { throw 'Unexpected runtime ACL' }
+  if ($rule.AceType -ne 'AccessAllowed') { Fail-Acl ace-type $rule.AccessMask }
+  if ($rule.SecurityIdentifier.Value -ne $sid.Value) { Fail-Acl ace-trustee $rule.AccessMask }
+  if ($rule.AccessMask -ne 0x1f01ff) { Fail-Acl ace-mask $rule.AccessMask }
+  if ($directory) {
+    if ($rule.AceFlags -ne 'ObjectInherit, ContainerInherit') { Fail-Acl ace-flags $rule.AccessMask }
+    if (-not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)) { Fail-Acl dacl-unprotected }
+  } elseif (Test-InheritOnly $rule) { Fail-Acl ace-flags $rule.AccessMask }
 }
-# Disallow untrusted owners and rights that can replace, redirect or take over an existing path.
-$mutationRights = 0x500d0152
-$ancestors = [Collections.Generic.Stack[string]]::new()
-for ($parent = [IO.Directory]::GetParent($dir); $null -ne $parent; $parent = $parent.Parent) { $ancestors.Push($parent.FullName) }
-foreach ($path in $ancestors) {
-  $descriptor = Get-Descriptor $path $true
-  if ($descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl) { throw 'Untrusted runtime ancestor' }
-  foreach ($ace in $descriptor.DiscretionaryAcl) {
-    if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
-    if ($ace.AceType -eq 'AccessDenied') { continue }
-    if ($ace.AceType -ne 'AccessAllowed' -or
-        ($ace.SecurityIdentifier.Value -notin $trusted -and ($ace.AccessMask -band $mutationRights))) { throw 'Writable runtime ancestor' }
+function Test-InheritOnly($ace) {
+  # Windows PowerShell 5.1 cannot reliably apply bitwise operators to byte-backed enums.
+  ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -ne 0
+}
+try {
+  $stage = 'identity'
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  # SYSTEM, Administrators and TrustedInstaller can already override local ACLs.
+  $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  $dir = $env:DDG_RUNTIME_DIR
+  $file = $env:DDG_RUNTIME_FILE
+  $stage = 'volume'
+  if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dir)).DriveType -ne 'Fixed') { Fail-Acl non-fixed-drive }
+  # Disallow untrusted owners and rights that can replace, redirect or take over an existing path.
+  $stage = 'ancestor-list'
+  $mutationRights = 0x500d0152
+  $ancestors = [Collections.Generic.Stack[string]]::new()
+  for ($parent = [IO.Directory]::GetParent($dir); $null -ne $parent; $parent = $parent.Parent) { $ancestors.Push($parent.FullName) }
+  $level = $ancestors.Count # Root first; level 1 means the immediate parent.
+  $stage = 'ancestor'
+  foreach ($path in $ancestors) {
+    $descriptor = Get-Descriptor $path $true
+    if ($descriptor.Owner.Value -notin $trusted) { Fail-Acl owner }
+    if ($null -eq $descriptor.DiscretionaryAcl) { Fail-Acl missing-dacl }
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+      if (Test-InheritOnly $ace) { continue }
+      if ($ace.AceType -eq 'AccessDenied') { continue }
+      if ($ace.AceType -ne 'AccessAllowed') { Fail-Acl ace-type $ace.AccessMask }
+      if ($ace.SecurityIdentifier.Value -notin $trusted -and ($ace.AccessMask -band $mutationRights)) {
+        Fail-Acl writable $ace.AccessMask
+      }
+    }
+    $level--
   }
-}
-if ($env:DDG_RUNTIME_CREATE -eq '1' -and -not [IO.Directory]::Exists($dir)) {
-  $security = [Security.AccessControl.DirectorySecurity]::new()
-  $security.SetOwner($sid)
-  $security.SetAccessRuleProtection($true, $false)
-  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ObjectInherit, ContainerInherit', 'None', 'Allow'))
-  [void][IO.Directory]::CreateDirectory($dir, $security)
-}
-Assert-Private (Get-Descriptor $dir $true) $true
-if ($file) {
-  try { Assert-Private (Get-Descriptor $file $false) $false }
-  catch [IO.FileNotFoundException] { exit 2 }
+  $stage = 'create-directory'
+  if ($env:DDG_RUNTIME_CREATE -eq '1' -and -not [IO.Directory]::Exists($dir)) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetOwner($sid)
+    $security.SetAccessRuleProtection($true, $false)
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ObjectInherit, ContainerInherit', 'None', 'Allow'))
+    [void][IO.Directory]::CreateDirectory($dir, $security)
+  }
+  $stage = 'directory'
+  Assert-Private (Get-Descriptor $dir $true) $true
+  if ($file) {
+    $stage = 'file'
+    try { Assert-Private (Get-Descriptor $file $false) $false }
+    catch [IO.FileNotFoundException] { exit 2 }
+  }
+} catch {
+  Fail-Acl operation-failed
 }
 `;
 const encodedCheck = Buffer.from(checkAcl, 'utf16le').toString('base64');
+const aclStages = 'identity|volume|ancestor-list|ancestor|create-directory|directory|file';
+const aclReasons = 'operation-failed|non-fixed-drive|path-type|owner|missing-dacl|ace-count|ace-type|ace-trustee|ace-mask|ace-flags|dacl-unprotected|writable';
+const aclDiagnostic = new RegExp(`^DDG_ACL ((?:${aclStages}) (?:${aclReasons})(?: level=[1-9][0-9]{0,4})?(?: mask=0x[0-9a-f]{8})?)$`);
 
 export function windowsDirectory() {
   const profile = process.env.USERPROFILE;
@@ -78,18 +111,26 @@ export function windowsDirectory() {
 
 export async function verifyWindowsAcl(dir, { create = false, file } = {}) {
   const SystemRoot = process.env.SystemRoot;
-  if (!SystemRoot || !/^[a-z]:\\/i.test(SystemRoot)) throw unavailable();
+  if (!SystemRoot || !/^[a-z]:\\/i.test(SystemRoot)) throw aclUnavailable('launcher invalid-system-root');
   try {
     await exec(join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodedCheck], {
-        cwd: join(SystemRoot, 'System32'), windowsHide: true, timeout: 5000,
+        cwd: join(SystemRoot, 'System32'), windowsHide: true, timeout: 5000, maxBuffer: 4096,
         env: { SystemRoot, DDG_RUNTIME_DIR: dir, DDG_RUNTIME_CREATE: create ? '1' : '0', DDG_RUNTIME_FILE: file ?? '' },
       });
     return true;
   } catch (error) {
     if (file && error.code === 2) return false;
-    throw unavailable();
+    // Never forward PowerShell stderr or raw process errors (which can contain paths).
+    const detail = error.code === 1 && aclDiagnostic.exec(error.stdout?.trimEnd());
+    throw aclUnavailable(detail?.[1] ?? (error.killed ? 'launcher interrupted' : 'launcher no-diagnostic'));
   }
+}
+
+function aclUnavailable(detail) {
+  const error = unavailable();
+  error.message += ` (Windows ACL: ${detail})`;
+  return error;
 }
 
 export async function windowsEndpoint(dir, path) {
@@ -103,7 +144,7 @@ export async function windowsEndpoint(dir, path) {
     if (!Number.isInteger(port) || port < 1 || port > 65535 || !validKey(key)) throw unavailable();
     return { port, key };
   } catch (error) {
-    if (error.code === 'ENOENT') throw error;
+    if (error.code === 'ENOENT' || error.code === 'DDG_UNAVAILABLE') throw error;
     throw unavailable();
   }
 }

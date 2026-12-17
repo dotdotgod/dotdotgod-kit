@@ -144,6 +144,15 @@ test('Windows rejects a fake server without sending HTTP or the attachment env',
   }
 });
 
+test('Windows ACL diagnostics report the ancestor level and offending mask', native, async t => {
+  const { profile, dir } = fixture(t);
+  await verifyWindowsAcl(dir, { create: true });
+  execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [profile, '/grant', '*S-1-5-7:(WD)'], { windowsHide: true });
+  await assert.rejects(verifyWindowsAcl(dir), {
+    ...unavailable, message: /^Shared MCP unavailable \(Windows ACL: ancestor writable level=1 mask=0x00[01]00002\)$/,
+  });
+});
+
 test('Windows refuses to read a rendezvous file with a non-user ACL grant', native, async t => {
   const { profile, dir, endpoint } = fixture(t);
   await verifyWindowsAcl(dir, { create: true });
@@ -151,9 +160,15 @@ test('Windows refuses to read a rendezvous file with a non-user ACL grant', nati
   const listener = createHttpServer((_req, res) => res.end());
   listener.on('connection', () => { contacted = true; });
   try {
+    assert.equal(await verifyWindowsAcl(dir, { file: endpoint }), false);
+    await assert.rejects(verifyWindowsAcl(dir, { file: dir }), {
+      ...unavailable, message: 'Shared MCP unavailable (Windows ACL: file path-type)',
+    });
     await publishWindowsEndpoint(dir, endpoint, await listen(listener), Buffer.alloc(32, 42));
     execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [endpoint, '/grant', '*S-1-1-0:(R)'], { windowsHide: true });
-    await assert.rejects(daemonConnection(profile), unavailable);
+    await assert.rejects(daemonConnection(profile), {
+      ...unavailable, message: 'Shared MCP unavailable (Windows ACL: file ace-count)',
+    });
     assert.deepEqual(await daemonStatus(), { running: false });
     assert.equal(contacted, false);
   } finally { await new Promise(resolve => listener.close(resolve)); }
