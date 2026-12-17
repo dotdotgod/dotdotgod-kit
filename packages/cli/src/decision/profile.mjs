@@ -1,3 +1,5 @@
+import { validateProviderProxy } from '../provider-proxy.mjs';
+
 export const DEFAULT_PROFILE = Object.freeze({ mode: 'manual', delivery: 'advice', fallback: 'advisory', timeoutMs: 2000 });
 const FALLBACK_MODES = ['manual', 'advisory'];
 const MODES = [...FALLBACK_MODES, 'model'];
@@ -5,9 +7,10 @@ const CLASSIFIER_PROVIDERS = ['system-one', 'openai-decisions', 'host-classifier
 const PROVIDERS = ['ollama', 'openai-compatible', 'host', ...CLASSIFIER_PROVIDERS];
 export const isClassifierProvider = provider => CLASSIFIER_PROVIDERS.includes(provider);
 const CONNECTION_FIELDS = ['baseUrl', 'apiKey', 'apiKeyEnv'];
-const FIELDS = new Set([...Object.keys(DEFAULT_PROFILE), 'provider', 'model', ...CONNECTION_FIELDS]);
+const FIELDS = new Set([...Object.keys(DEFAULT_PROFILE), 'provider', 'model', 'proxy', ...CONNECTION_FIELDS]);
 export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const SYSTEM_ONE_BASE_URL = 'https://openrouter.ai/api/v1';
+export const OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
 
 function loopback(hostname) {
   return hostname === 'localhost' || hostname === 'localhost.' || hostname === '[::1]'
@@ -45,8 +48,9 @@ export function validateDecisionProfile(data) {
     if (typeof profile.model !== 'string' || !profile.model.trim()) throw new Error('decision.model must be a non-empty string.');
     profile.model = profile.model.trim();
   }
-  if ((profile.provider === 'host' || profile.provider === 'host-classifier') && CONNECTION_FIELDS.some((key) => profile[key] !== undefined)) {
-    throw new Error(`decision provider ${profile.provider} does not accept baseUrl, apiKey, or apiKeyEnv.`);
+  if ((profile.provider === 'host' || profile.provider === 'host-classifier')
+    && (profile.proxy !== undefined || CONNECTION_FIELDS.some((key) => profile[key] !== undefined))) {
+    throw new Error(`decision provider ${profile.provider} does not accept baseUrl, apiKey, apiKeyEnv, or proxy.`);
   }
   for (const key of CONNECTION_FIELDS) {
     if (profile[key] !== undefined && (typeof profile[key] !== 'string' || !profile[key].trim())) throw new Error(`decision.${key} must be a non-empty string.`);
@@ -54,6 +58,12 @@ export function validateDecisionProfile(data) {
   if (profile.apiKey !== undefined && profile.apiKeyEnv !== undefined) throw new Error('decision.apiKey and decision.apiKeyEnv are mutually exclusive.');
   if (profile.apiKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(profile.apiKeyEnv)) throw new Error('decision.apiKeyEnv must be an environment variable name.');
   if (profile.baseUrl !== undefined) profile.baseUrl = decisionBaseUrl(profile.baseUrl, Boolean(profile.apiKey || profile.apiKeyEnv));
+  if (profile.proxy !== undefined) {
+    if (!profile.provider) throw new Error('decision.proxy requires a direct provider.');
+    const defaultBaseUrl = profile.provider === 'ollama' ? OLLAMA_BASE_URL
+      : profile.provider === 'system-one' ? SYSTEM_ONE_BASE_URL : OPENAI_BASE_URL;
+    profile.proxy = validateProviderProxy(profile.proxy, profile.baseUrl ?? defaultBaseUrl, 'decision.proxy');
+  }
   return profile;
 }
 

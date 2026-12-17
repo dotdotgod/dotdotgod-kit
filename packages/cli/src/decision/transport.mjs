@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
-import { OPENAI_BASE_URL, SYSTEM_ONE_BASE_URL } from './profile.mjs';
+import { withProviderResponse } from '../provider-proxy.mjs';
+import { OLLAMA_BASE_URL, OPENAI_BASE_URL, SYSTEM_ONE_BASE_URL } from './profile.mjs';
 
 export { isClassifierProvider } from './profile.mjs';
 
@@ -63,17 +64,16 @@ async function postDecision(profile, url, payload, signal) {
   const { apiKeyEnv } = profile;
   const apiKey = apiKeyEnv ? process.env[apiKeyEnv] : profile.apiKey;
   if (apiKeyEnv && !apiKey) throw new DecisionError('missing_api_key');
-  const response = await fetch(url, {
+  return withProviderResponse(url, {
     method: 'POST', redirect: 'error', signal,
     headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
     body: JSON.stringify({ model: profile.model, ...payload }),
-  });
-  return readProviderResponse(response);
+  }, profile.proxy, readProviderResponse);
 }
 
 async function completeHttp(profile, messages, responseSchema, signal, maxTokens) {
   const ollama = profile.provider === 'ollama';
-  const baseUrl = profile.baseUrl ?? (ollama ? 'http://127.0.0.1:11434' : OPENAI_BASE_URL);
+  const baseUrl = profile.baseUrl ?? (ollama ? OLLAMA_BASE_URL : OPENAI_BASE_URL);
   const body = ollama ? { stream: false, format: responseSchema, options: { temperature: 0, num_predict: maxTokens } }
     : { response_format: { type: 'json_object' }, temperature: 0, max_tokens: maxTokens };
   const json = await postDecision(profile, `${baseUrl}${ollama ? '/api/chat' : '/chat/completions'}`, { messages, ...body }, signal);

@@ -28,6 +28,8 @@ installation requires an explicit local profile; installation alone is not opt-i
 
 Supported providers are `local`, `openai-compatible`, and `ollama`. Every profile requires `provider` and `model`.
 
+For HTTPS providers, `proxy` accepts a credentials-free loopback SOCKS5 URL with an explicit port, e.g. `socks5h://127.0.0.1:40000`. The proxy resolves the host. Requests never follow redirects or retry directly when proxied.
+
 Remote profiles may set `baseUrl` and one of mutually exclusive `apiKey` or `apiKeyEnv`. Local profiles reject remote connection fields. Arbitrary Hugging Face model IDs are allowed for `local`.
 
 ```json

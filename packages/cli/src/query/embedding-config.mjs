@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { validateProviderProxy } from '../provider-proxy.mjs';
 
 export const DEFAULT_EMBEDDING_PROFILE = Object.freeze({ provider: 'local', model: 'Xenova/multilingual-e5-small' });
 export const EMBEDDING_PROVIDERS = Object.freeze(['local', 'openai-compatible', 'ollama']);
+export const EMBEDDING_BASE_URLS = Object.freeze({ ollama: 'http://localhost:11434', 'openai-compatible': 'https://api.openai.com/v1' });
 const DEFAULT_INPUT_FORMAT = Object.freeze({ queryPrefix: 'query: ', documentPrefix: 'passage: ' });
 
 export function embeddingInputFormat(profile, label = 'embedding') {
@@ -25,14 +27,15 @@ function readJson(path, label) {
 
 export function validateEmbeddingProfile(profile, label = 'embedding') {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error(`${label} must be an object.`);
-  const allowed = new Set(['provider', 'model', 'baseUrl', 'apiKey', 'apiKeyEnv', 'inputFormat']);
+  const connectionFields = ['baseUrl', 'apiKey', 'apiKeyEnv', 'proxy'];
+  const allowed = new Set(['provider', 'model', 'inputFormat', ...connectionFields]);
   const unknown = Object.keys(profile).find((key) => !allowed.has(key));
   if (unknown) throw new Error(`${label}.${unknown} is not supported.`);
   if (!EMBEDDING_PROVIDERS.includes(profile.provider)) throw new Error(`${label}.provider must be local, openai-compatible, or ollama.`);
   if (typeof profile.model !== 'string' || !profile.model.trim()) throw new Error(`${label}.model must be a non-empty string.`);
   for (const key of ['baseUrl', 'apiKey', 'apiKeyEnv']) if (profile[key] !== undefined && (typeof profile[key] !== 'string' || !profile[key].trim())) throw new Error(`${label}.${key} must be a non-empty string.`);
   if (profile.apiKey !== undefined && profile.apiKeyEnv !== undefined) throw new Error(`${label}.apiKey and ${label}.apiKeyEnv are mutually exclusive.`);
-  if (profile.provider === 'local' && ['baseUrl', 'apiKey', 'apiKeyEnv'].some((key) => profile[key] !== undefined)) throw new Error(`${label} local provider does not accept remote connection fields.`);
+  if (profile.provider === 'local' && connectionFields.some((key) => profile[key] !== undefined)) throw new Error(`${label} local provider does not accept remote connection fields.`);
   if (profile.baseUrl !== undefined) {
     let url;
     try { url = new URL(profile.baseUrl); } catch { throw new Error(`${label}.baseUrl must be an absolute HTTP(S) URL.`); }
@@ -40,7 +43,10 @@ export function validateEmbeddingProfile(profile, label = 'embedding') {
     if (url.username || url.password) throw new Error(`${label}.baseUrl must not contain credentials.`);
   }
   embeddingInputFormat(profile, label);
-  return { ...profile, model: profile.model.trim(), ...(profile.baseUrl ? { baseUrl: profile.baseUrl.replace(/\/$/, '') } : {}) };
+  const proxy = profile.proxy === undefined ? undefined : validateProviderProxy(
+    profile.proxy, profile.baseUrl ?? EMBEDDING_BASE_URLS[profile.provider], `${label}.proxy`,
+  );
+  return { ...profile, model: profile.model.trim(), ...(profile.baseUrl ? { baseUrl: profile.baseUrl.replace(/\/$/, '') } : {}), ...(proxy && { proxy }) };
 }
 
 export function sanitizeEmbeddingProfile(profile) {
