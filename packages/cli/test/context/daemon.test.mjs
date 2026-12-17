@@ -151,19 +151,23 @@ test('verified control socket transport failures allow fallback without removing
   const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url)));
   const socketPath = join(dir, version + '.sock');
   const originalPadding = process.env.DDG_TEST_DAEMON_PADDING;
-  let failPath, failure;
+  let failPath, failure, receivedPadding;
   const control = createServer(async (req, res) => {
     if (req.url === failPath && failure === 'reset') return req.socket.destroy();
     // Like the real daemon, drain attachment JSON before replying and closing the socket.
     // Otherwise a large environment body can hit EPIPE while the client is still writing it.
-    try { for await (const _ of req) { /* drain */ } }
+    const chunks = [];
+    try { for await (const chunk of req) chunks.push(chunk); }
     catch { return; }
     if (req.url === failPath) {
       if (failure === 'denied') res.writeHead(403).flushHeaders();
       return;
     }
     if (req.url === '/status') return res.end(JSON.stringify({ running: true, pid: process.pid, clients: 0, projects: 0, rss: 1 }));
-    if (req.url === '/connect') return res.end(JSON.stringify({ port: 1, token: 'a'.repeat(64) }));
+    if (req.url === '/connect') {
+      receivedPadding = JSON.parse(Buffer.concat(chunks)).env.DDG_TEST_DAEMON_PADDING;
+      return res.end(JSON.stringify({ port: 1, token: 'a'.repeat(64) }));
+    }
     res.end(JSON.stringify({ alive: true }));
   });
   try {
@@ -173,8 +177,9 @@ test('verified control socket transport failures allow fallback without removing
     await once(control, 'listening');
     chmodSync(socketPath, 0o600);
     const inode = lstatSync(socketPath).ino;
-    process.env.DDG_TEST_DAEMON_PADDING = 'x'.repeat(Math.max(120_000, maxHeaderSize + 1));
+    process.env.DDG_TEST_DAEMON_PADDING = 'x'.repeat(Math.max(160_000, maxHeaderSize + 1));
     const lease = await daemonConnection(home);
+    assert.ok(receivedPadding === process.env.DDG_TEST_DAEMON_PADDING);
     failPath = '/status';
     failure = 'reset';
     await assert.rejects(daemonConnection(home), { code: 'DDG_UNAVAILABLE' });

@@ -64,7 +64,20 @@ async function control(action, body) {
       });
     });
     req.on('error', transportError);
-    req.end(body === undefined ? undefined : JSON.stringify(body));
+    const data = Buffer.from(body === undefined ? '' : JSON.stringify(body));
+    req.setHeader('Content-Length', data.length);
+    // Large single writes can fail with EPIPE on macOS Unix sockets.
+    const chunkSize = 32 * 1024;
+    let offset = 0;
+    function send() {
+      while (data.length - offset > chunkSize) {
+        const chunk = data.subarray(offset, offset + chunkSize);
+        offset += chunkSize;
+        if (!req.write(chunk)) return req.once('drain', send);
+      }
+      req.end(data.subarray(offset));
+    }
+    send();
   });
 }
 
