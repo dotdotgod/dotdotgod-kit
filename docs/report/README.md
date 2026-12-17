@@ -6,6 +6,8 @@ Use reports for evidence snapshots, measurements, and interpretations. Route dur
 
 ## Index
 
+- `RELEASE_0_17_0.md`: shared Pi MCP, OpenAI Decisions and provider proxy support.
+
 - `RELEASE_0_16_0.md`: pooled MCP inference, hybrid ranking, and compact impact results.
 
 - `ARCHITECTURE_BASELINE.md`: dependency, execution, retrieval, context and policy measurements.
