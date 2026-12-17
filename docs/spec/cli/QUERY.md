@@ -3,8 +3,7 @@
 ## Purpose And Interface
 
 Query searches full project documentation and code outlines/documentation comments.
-Code implementation bodies are not search passages. Default retrieval is hybrid
-keyword/vector over both corpora.
+Query excludes implementation bodies. The default `hybrid` mode uses keywords alone unless a project or global embedding profile is configured. Without a profile, Query neither loads nor downloads a model.
 
 ```text
 dotdotgod query <root> <query> [--limit <1..100>] [--scope docs|code|all|shared]
@@ -12,7 +11,7 @@ dotdotgod query <root> <query> [--limit <1..100>] [--scope docs|code|all|shared]
 ```
 
 - Root is the repository root; remaining free-form arguments form the query.
-- Default scope is all, search is hybrid, limit is 30.
+- The default scope is `all` (docs and code outlines), and the default limit is 30.
 - Limit counts documentation files and individual code symbols; multiple methods
   from one file can appear. Missing query/invalid flags exit with usage status 2.
 - Explicit docs scope retains documentation-only retrieval. Keyword mode does not

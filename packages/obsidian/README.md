@@ -10,10 +10,12 @@ and compact hover paths. English and Korean controls follow the app language.
 - Enable the core Graph view plugin.
 - Use the project folder as the vault, or copy the exported graph **and its
   referenced files**, preserving relative paths, into a vault.
-- Export requires Node.js 22+ and the dotdotgod CLI. The installed plugin itself
+- Export requires Node.js 22.5.0 or later and the dotdotgod CLI. The installed plugin itself
   needs neither a Node.js installation nor a running CLI/server.
 
 ## Install
+
+[Graph styling concept](../../design/obsidian-graph/GRAPH_STYLE.png) (design preview, not a screenshot).
 
 This plugin is built from the private `@dotdotgod/obsidian` workspace package.
 It is not an npm install target or a `dotdotgod adapter` host.
@@ -34,10 +36,12 @@ Only the three Obsidian-supported files are attached to new GitHub Releases.
 
 ## Use
 
+The plugin and CLI have separate versions. The 0.7.3 plugin validator accepted a 285-relation export from CLI 0.16.0. This checks the data format, not rendering in Obsidian.
+
 In the project/vault directory, run:
 
 ```bash
-npx @dotdotgod/cli@0.7.3 graph export .
+npx @dotdotgod/cli@0.16.0 graph export .
 ```
 
 This resolves default/project configuration, refreshes the index, and writes

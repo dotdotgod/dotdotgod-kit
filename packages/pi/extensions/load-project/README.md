@@ -2,7 +2,7 @@
 
 Pi extension that starts a project-memory loading turn for the current working directory.
 
-See the [Load spec](../../../../docs/spec/LOAD_PROJECT.md) and [extension architecture](../../../../docs/arch/EXTENSION_ARCHITECTURE.md).
+See the [Load spec](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/spec/LOAD_PROJECT.md) and [extension architecture](https://github.com/dotdotgod/dotdotgod-kit/blob/main/docs/arch/EXTENSION_ARCHITECTURE.md).
 
 ## Commands
 

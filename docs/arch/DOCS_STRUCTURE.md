@@ -68,6 +68,12 @@ docs/arch/conventions/COMPONENT_STRUCTURE.md
 docs/arch/conventions/DATA_LOADING.md
 ```
 
+## Review Documentation When Behavior Changes
+
+Keep defaults, opt-ins, failure cases and data transfers in the spec. Link to that contract from architecture notes (how it works) and tests (how to reproduce it). Check CLI examples against the current checkout, including an unconfigured project. Review related posts when flags, storage or provider behavior changes.
+
+Reports describe the measured revision. Record the version or commit, environment, inputs and reproduction steps when available. Preserve historical measurements and release instructions; link to the current spec rather than rewriting old results.
+
 ## Spec Writing Contract
 
 Behavior specs describe the current product contract: supported commands, API shapes, user-visible behavior, defaults, constraints, and validation outcomes.

@@ -2,6 +2,8 @@
 
 ## Boundary
 
+See the [embedding contract](../spec/EMBEDDING_CONFIG.md) for profile selection and [Query](../spec/cli/QUERY.md) for fallback behavior.
+
 Embedding configuration resolution, provider execution, index orchestration, and cache persistence are separate concerns.
 
 - `query/embedding-config.mjs` resolves and validates the whole effective profile.

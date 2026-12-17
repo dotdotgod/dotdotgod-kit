@@ -58,17 +58,17 @@ Free-form Load arguments become one natural-language query.
 /load command routing
 ```
 
-When local query is available, Load runs the equivalent of:
+To try the same prepared-only search policy from the CLI, run:
 
 ```bash
-dotdotgod query . "command routing" --limit 30 --json
+dotdotgod query . "command routing" --prepared-only --limit 30 --json
 ```
 
-Focused Load reduces the documentation map to depth 3 and presents at most 30 semantically related Markdown files. When several passages from one file match, the highest-ranked passage represents that file.
+Results can include documentation and code symbols. Use the paths and headings to choose what to read next.
 
 ```text
 natural-language question
-  → semantically related document paths
+  → matching documents and code symbols
   → path role and README context
   → relevant sections from maintained sources
 ```
@@ -96,7 +96,7 @@ Help: dotdotgod --help
 
 The hint is available independently of CLI execution status. In environments without the CLI or shell access, the agent can continue navigating through README indexes and the documentation map.
 
-If model download, inference, or cache access fails during a focused query, Load returns to the base documentation table of contents. Source files, maintained documents, and project configuration remain intact. Query may refresh the ignored `.dotdotgod/vectors/` cache and download the local embedding model into the user-level cache on first use.
+[Load](../../spec/LOAD_PROJECT.md) does not rebuild indexes. If compatible vectors are unavailable, hybrid search falls back to keywords. With prepared vectors, an uncached question may still go to the configured embedding provider. If search fails, the documentation map remains available.
 
 ## Good Context Comes from a Short Reading Route
 
@@ -104,7 +104,7 @@ Load narrows the reading scope in five steps.
 
 1. Check the maintained project and documentation entry points.
 2. Show the retrieval scope through a depth-bounded documentation map.
-3. Use semantic retrieval to narrow candidate documents when a question is present.
+3. Use focused search to narrow candidate documents when a question is present.
 4. Select only the plans and history relevant to the current task.
 5. Read the necessary sections from the maintained sources.
 
@@ -117,5 +117,5 @@ The same source documents can produce a different reading route for each session
 - [AI Agent Memory Starts with a Documentation Table of Contents](../document-directory-as-table-of-contents/ENGLISH.md)
 - [How dotdotgod Keeps a Documentation Table of Contents Current](../how-dotdotgod-maintains-document-toc/ENGLISH.md)
 - [The Role of Vector Search in Docs-First Project Memory](../docs-first-project-memory/ENGLISH.md)
-- [How dotdotgod Query Finds Relevant Documents from a Natural-Language Question (Korean draft)](../how-query-finds-related-docs/README.md)
+- [How dotdotgod Query Finds Relevant Documents from a Natural-Language Question](../how-query-finds-related-docs/ENGLISH.md)
 - [Load Project specification](../../spec/LOAD_PROJECT.md)

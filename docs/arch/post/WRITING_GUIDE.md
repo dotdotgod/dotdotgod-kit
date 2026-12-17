@@ -122,6 +122,8 @@ Use `thumbnail.png` for the primary edition and `thumbnail-en.png` for the Engli
 
 ## Review Before Publishing
 
+For version-sensitive examples, identify the tested release or revision and link to the current spec. Check both language editions against the same defaults. Distinguish local storage from local inference: name the inputs that can leave the machine when a remote provider is enabled.
+
 ### Argument
 
 - Can the central claim be stated in one sentence?

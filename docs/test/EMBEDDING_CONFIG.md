@@ -2,6 +2,8 @@
 
 ## Automated Coverage
 
+Run `node --test packages/cli/test/embedding-opt-in.test.mjs` to check the [unconfigured search behavior](../spec/cli/QUERY.md) without relying on a developer’s provider settings.
+
 `packages/cli/test/embedding-config.test.mjs` verifies:
 
 - default, global, and whole-project profile precedence

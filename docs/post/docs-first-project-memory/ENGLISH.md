@@ -16,12 +16,12 @@ Project memory contains several layers with different lifetimes.
 |---|---|---|
 | Shared sources | `AGENTS.md`, `docs/spec/`, `docs/arch/`, `docs/test/` | Rules, product behavior, design rationale, and verification knowledge |
 | Local working memory | `docs/plan/`, `docs/archive/` | Current intent and relevant historical records |
-| Derived retrieval data | Graph index, vector cache, manifest | An acceleration layer for finding related source documents |
+| Derived retrieval data | Graph index, optional vectors | An acceleration layer for finding related source documents |
 | Session context | Load output and selected document bodies | A temporary reading scope for the current request |
 
 Maintained documents can be read, changed, and reviewed by people. When those documents are committed to Git, a project can trace when their contents changed and review the relationships between specs and tests in the same change.
 
-The vector cache under `.dotdotgod/` is calculated from selected Markdown passages. The graph cache indexes documentation relationships as well as package, source, test, and configuration metadata. Both improve retrieval speed and quality, while authority over product behavior and design decisions remains in maintained documents and code.
+The graph records relationships among docs, code, tests and configuration. Search works with keywords alone. With an [embedding profile](../../spec/EMBEDDING_CONFIG.md), dotdotgod can also index vectors for document passages and code outlines. A local SQLite cache does not imply local inference: a remote provider can receive the question, documentation and code metadata.
 
 ```text
 Maintained documents

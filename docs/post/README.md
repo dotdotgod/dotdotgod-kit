@@ -1,6 +1,8 @@
 # Project Posts
 
-Use this local-memory area for posts about questions, trade-offs, decisions, experiments, and implementation work related to dotdotgod.
+This directory is public and tracked in Git, including drafts and images. Keep private notes outside it. Posts describe behavior at the time of writing; check the [current specs](../spec/README.md) before using older examples.
+
+Use this area for posts about questions, trade-offs, decisions, experiments, and implementation work related to dotdotgod.
 
 ## Structure
 

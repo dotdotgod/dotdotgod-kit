@@ -96,16 +96,9 @@ The default output or `--compact` works well for quick human reading. Agent work
 
 ## Graph Impact and Vector Search Have Different Roles
 
-`dotdotgod query` finds documents semantically close to a natural-language question. Graph impact finds review items connected to changed files through maintained relationships.
+Start with a question? Use [Query](../../spec/cli/QUERY.md) to find docs and code symbols by keyword, optionally combined with vector search. Start with a changed path? Use [Graph Impact](../../spec/cli/GRAPH_IMPACT.md) to follow relationships to the specs and tests worth checking.
 
-| Feature | Seed | Primary signals | Meaning of the result |
-|---|---|---|---|
-| `query` | Natural-language question | Multilingual embeddings | Documents semantically close to the question |
-| `graph impact` | Changed files | Traceability, links, PPR, and policy | Items to review first after a change |
-
-The default graph impact ranking does not use embedding similarity. Lexical routing through paths, headings, README files, memory areas, and package metadata is calculated deterministically. Embedding search and the graph index have separate caches and failure boundaries.
-
-This separation keeps results explainable. Each result can be identified as coming from semantic similarity or from implementation and test relationships, README routes, and other maintained evidence.
+Impact can add semantic links for a request when the configured profile has usable documentation vectors. Without them, the structural ranking still works. Inspect the reasons for each result before deciding what to review.
 
 ## A High Score Is a Review-Priority Signal
 

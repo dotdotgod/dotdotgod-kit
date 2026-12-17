@@ -12,14 +12,11 @@ Confirm each initializer path reports `docs/plan`, `docs/archive`, and `.dotdotg
 
 ## Published Pi Adapter Install
 
-```bash
-pi install npm:@dotdotgod/pi
-pi uninstall npm:@dotdotgod/pi
-```
+Use a disposable Pi profile. Install the published default tag with `pi install npm:@dotdotgod/pi`. For a release candidate, use matching CLI and Pi tarballs instead.
 
-The first public `0.1.0` publish confirmed install and uninstall worked. For
-`0.12.0` verification before or after release, test with a private Pi profile
-against published `0.12.0` packages or matching CLI/Pi tarballs.
+Confirm the resolved versions, restart Pi and verify that `/dd:load` appears. For the published package, run `pi uninstall npm:@dotdotgod/pi`, restart Pi and confirm the command disappears. Discard the test profile.
+
+Only after release approval, use `pnpm run publish:all` to publish the CLI before Pi. The root and Obsidian packages are private.
 
 ## README Landing Review
 
