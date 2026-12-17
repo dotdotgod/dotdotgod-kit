@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,10 +167,14 @@ export async function withEmbeddingOperation(options, run) {
   } finally { await local?.close(); }
 }
 
+const embeddingEnv = new AsyncLocalStorage();
+export const withEmbeddingEnv = (env, run) => embeddingEnv.run(env, run);
+
 function credential(profile) {
   if (profile.apiKey) return profile.apiKey;
   if (!profile.apiKeyEnv) return null;
-  const value = process.env[profile.apiKeyEnv];
+  const env = embeddingEnv.getStore() ?? process.env;
+  const value = Object.hasOwn(env, profile.apiKeyEnv) && env[profile.apiKeyEnv];
   if (!value) throw new Error(`Embedding credential environment variable is not set: ${profile.apiKeyEnv}`);
   return value;
 }

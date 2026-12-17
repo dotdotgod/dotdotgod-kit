@@ -57,7 +57,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   else if (command === 'init') runInit(args, usage);
   else if (command === 'index') await runIndex(args);
   else if (command === 'config') runConfig(args);
-  else if (command === 'status') runStatus(args);
+  else if (command === 'status') await runStatus(args);
   else if (command === 'query') await runQuery(args);
   else if (command === 'embedding') runEmbedding(args);
   else if (command === 'map') runMap(args);

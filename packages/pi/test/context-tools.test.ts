@@ -2,18 +2,28 @@ import assert from "node:assert/strict";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import contextTools from "../extensions/context-tools/index.ts";
 import { workflowSession, textContent } from "./support/context-workflow.ts";
 import { mcpTool } from "../extensions/shared/mcp.ts";
 
-test("Pi registers one host-managed MCP server without native aliases or schemas", () => {
-  const tools = new Map<string, any>(), servers: any[] = [];
-  contextTools({ registerTool: (tool: any) => tools.set(tool.name, tool), registerMcpServer: (...args: any[]) => servers.push(args), on() {} } as any);
-  assert.equal(servers.length, 1);
-  assert.equal(servers[0][0], "dotdotgod_context");
-  assert.equal(servers[0][1].exposure, "codemode");
-  assert.equal(tools.size, 0);
-  assert.deepEqual(servers[0][1].toolExposure, { project_impact: "direct", impact_status: "direct" });
+test("Pi registers one host-managed MCP server without native aliases or schemas", async () => {
+  const servers: Parameters<ExtensionAPI["registerMcpServer"]>[] = [];
+  let start!: (event: unknown, ctx: { cwd: string }) => Promise<void>;
+  contextTools({
+    registerTool: () => assert.fail("unexpected native tool"),
+    registerMcpServer: (...args: Parameters<ExtensionAPI["registerMcpServer"]>) => servers.push(args),
+    on(event: string, handler: typeof start) { if (event === "session_start") start = handler; },
+  } as unknown as ExtensionAPI, async () => ({
+    url: "http://127.0.0.1:1000/mcp", headers: { Authorization: "Bearer fixture" },
+    alive: async () => true, release: async () => {},
+  }));
+  await start({}, { cwd: "/fixture" });
+  const latest = new Map(servers);
+  assert.equal(latest.size, 1);
+  const config = latest.get("dotdotgod_context");
+  assert.equal(config?.exposure, "codemode");
+  assert.deepEqual(config.toolExposure, { project_impact: "direct", impact_status: "direct" });
 });
 
 test("automatic Load retains compact Pi guidance and retries a blocked MCP request", async () => {

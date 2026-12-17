@@ -10,8 +10,8 @@ import { textContent, workflowSession } from "./support/context-workflow.ts";
 import { ImpactState } from "@dotdotgod/cli/impact";
 import { mcpTool } from "../extensions/shared/mcp.ts";
 
-async function planWorkflowSession(extra?: ExtensionFactory, withImages = false) {
-  const fixture = await workflowSession(extra, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname], withImages);
+async function planWorkflowSession(extra?: ExtensionFactory, withImages = false, uiContext?: ExtensionUIContext) {
+  const fixture = await workflowSession(extra, [new URL("../extensions/plan-mode/index.ts", import.meta.url).pathname], withImages, uiContext);
   // Queued faux completions belong to tool runs, not intent classification.
   writeFileSync(join(fixture.root, "dotdotgod.config.json"), JSON.stringify({ decision: { mode: "manual" } }));
   return fixture;
@@ -19,14 +19,13 @@ async function planWorkflowSession(extra?: ExtensionFactory, withImages = false)
 
 for (const toolName of ["bash", mcpTool("execute")]) {
   test(`${toolName} never blocks broad verification for pending impact`, async () => {
-    const f = await planWorkflowSession();
+    const confirmations: string[] = [];
+    const f = await planWorkflowSession(undefined, false, {
+      theme: { fg: (_color: string, text: string) => text },
+      notify() {}, setStatus() {}, setWidget() {},
+      confirm: async (title: string) => { confirmations.push(title); return false; },
+    } as unknown as ExtensionUIContext);
     try {
-      const confirmations: string[] = [];
-      await f.session.bindExtensions({ uiContext: {
-        theme: { fg: (_color: string, text: string) => text },
-        notify() {}, setStatus() {}, setWidget() {},
-        confirm: async (title: string) => { confirmations.push(title); return false; },
-      } as unknown as ExtensionUIContext });
       f.session.setActiveToolsByName(["write", toolName]);
       await f.call("write", { path: "source.ts", content: "export const value = 1;" });
       const result = await f.call(toolName, toolName === "bash"
@@ -65,7 +64,13 @@ test("Plan Mode checks every execute entry, including nested codemode calls", as
 });
 
 test("verified command reads run without prompts; unknown commands are never offered a grant", async () => {
-  const f = await planWorkflowSession();
+  let prompts = 0;
+  const f = await planWorkflowSession(undefined, false, {
+    theme: { fg: (_color: string, text: string) => text },
+    notify() {}, setStatus() {}, setWidget() {},
+    select: async () => { prompts++; return undefined; },
+    confirm: async () => { prompts++; return false; },
+  } as unknown as ExtensionUIContext);
   try {
     const bin = join(f.root, "bin");
     mkdirSync(bin);
@@ -73,14 +78,6 @@ test("verified command reads run without prompts; unknown commands are never off
     writeFileSync(unknown, "#!/bin/sh\ntouch unauthorized\n", { mode: 0o755 });
     await f.session.prompt("/dd:plan");
     f.session.setActiveToolsByName(["bash", "write"]);
-    let prompts = 0;
-    await f.session.prompt("/fixture-close-mcp");
-    await f.session.bindExtensions({ uiContext: {
-      theme: { fg: (_color: string, text: string) => text },
-      notify() {}, setStatus() {}, setWidget() {},
-      select: async () => { prompts++; return undefined; },
-      confirm: async () => { prompts++; return false; },
-    } as unknown as ExtensionUIContext });
     const result = await f.call("bash", { command: "pwd" });
     assert.equal(result.isError, false, textContent(result));
     for (const command of [unknown, "touch unauthorized"]) {
@@ -201,20 +198,16 @@ test("Plan Mode does not override an independent host read/write denial", async 
 
 for (const hasUI of [true, false]) test(`external screenshot reads and plan-only writes (UI=${hasUI})`, async () => {
   const external = mkdtempSync(join(tmpdir(), "dotdotgod-external-plan-"));
-  const f = await planWorkflowSession(undefined, true);
+  let prompts = 0;
+  const f = await planWorkflowSession(undefined, true, hasUI ? {
+    theme: { fg: (_color: string, text: string) => text },
+    notify() {}, setStatus() {}, setWidget() {},
+    select: async () => { prompts++; return undefined; },
+    confirm: async () => { prompts++; return false; },
+  } as unknown as ExtensionUIContext : undefined);
   try {
     const screenshot = join(external, "screenshot.png");
     writeFileSync(screenshot, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64"));
-    let prompts = 0;
-    if (hasUI) {
-      await f.session.prompt("/fixture-close-mcp");
-      await f.session.bindExtensions({ uiContext: {
-        theme: { fg: (_color: string, text: string) => text },
-        notify() {}, setStatus() {}, setWidget() {},
-        select: async () => { prompts++; return undefined; },
-        confirm: async () => { prompts++; return false; },
-      } as unknown as ExtensionUIContext });
-    }
     await f.session.prompt("/dd:plan");
     f.session.setActiveToolsByName(["read", "write", "edit"]);
     const read = await f.call("read", { path: screenshot });

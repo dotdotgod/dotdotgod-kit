@@ -25,7 +25,7 @@ test('CLI package manifest exports resolvable declared files and license', () =>
   assert.deepEqual(manifest.files, ['bin', 'src', 'assets', '!**/__pycache__/**', '!**/*.py[cod]', 'README.md', 'LICENSE']);
   assert.equal(manifest.engines.node, '>=22.5.0');
   assert.deepEqual(Object.keys(manifest.exports).sort(), [
-    '.', './bin/dotdotgod.mjs', './context', './decision', './hooks', './hooks/antigravity', './impact', './memory/config',
+    '.', './bin/dotdotgod.mjs', './context', './daemon', './decision', './hooks', './hooks/antigravity', './impact', './memory/config',
     './memory/corpus', './memory/paths', './server',
   ]);
   for (const path of ['./context', './impact']) assert.equal(manifest.exports[path].types, './src/context/index.d.ts');

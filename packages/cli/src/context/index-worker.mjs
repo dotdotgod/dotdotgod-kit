@@ -12,7 +12,7 @@ import { cachedDocument, containedStat, docChunks, docFastPaths, docsPolicy, doc
 import { activeWorkerLease, enqueueDirtyPath, openReadOnly, openWriter, workerLease } from '../storage/index-store.mjs';
 import { outlinePolicy } from '../symbols/discovery.mjs';
 import { outlineChunks, outlineRecord } from '../symbols/store.mjs';
-import { resolveEmbedder, withEmbeddingOperation } from '../query/embedder.mjs';
+import { resolveEmbedder, withEmbeddingEnv, withEmbeddingOperation } from '../query/embedder.mjs';
 import { embeddingProfileIdentity, resolveEmbeddingProfile } from '../query/embedding-config.mjs';
 import { isValidNormalizedVectorValues, profileFingerprint } from '../query/store.mjs';
 import { updateVectorGraph } from '../query/cache-session.mjs';
@@ -36,9 +36,14 @@ function eligibleConfig(root) {
 }
 
 // A production MCP runs maintenance off its JSON-RPC event loop, including the first WAL open and HNSW rebuilds.
-export function startBackgroundIndexer(root) {
+export function startBackgroundIndexer(root, embeddingEnv) {
   const stopped = new Int32Array(new SharedArrayBuffer(4));
-  const worker = new Worker(new URL(import.meta.url), { workerData: { backgroundIndexRoot: root, stopped } });
+  const name = embeddingEnv?.name;
+  const original = name === undefined ? undefined : process.env[name];
+  const env = embeddingEnv === undefined ? undefined : { ...process.env, ...(name !== undefined && { [name]: embeddingEnv.value ?? '' }) };
+  const worker = new Worker(new URL(import.meta.url), {
+    env, workerData: { backgroundIndexRoot: root, stopped, shared: embeddingEnv !== undefined, name, original },
+  });
   worker.on('error', () => {});
   const exited = new Promise((resolve) => worker.once('exit', resolve));
   worker.unref();
@@ -546,10 +551,19 @@ export class BackgroundIndexWorker {
 }
 
 if (parentPort && workerData?.backgroundIndexRoot) {
-  const worker = new BackgroundIndexWorker(workerData.backgroundIndexRoot, { stopped: workerData.stopped });
+  const { backgroundIndexRoot, stopped, shared, name, original } = workerData;
+  const worker = new BackgroundIndexWorker(backgroundIndexRoot, { stopped });
   parentPort.once('message', async () => {
     try { await worker.close(); } finally { parentPort.close(); }
   });
-  worker.start();
+  if (shared) {
+    const env = name === undefined ? {} : { [name]: process.env[name] };
+    // Restore the worker-local environment before git or runtime helpers can inherit the credential.
+    if (name !== undefined) {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    }
+    withEmbeddingEnv(env, () => worker.start());
+  } else worker.start();
   if (!worker.leaseTimer) parentPort.close();
 }
