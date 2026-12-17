@@ -56,6 +56,30 @@ test("System One intent uses the chat path's bounded state and abstains by proba
 	assert.equal(fetch.mock.callCount(), 5);
 });
 
+type DecisionsChoice = { name: string; choices: { value: string }[] };
+
+test("OpenAI Decisions routes review through typed HTTP without consulting the Pi registry", async t => {
+	const profile = { mode: "model", provider: "openai-decisions", model: "fixture", baseUrl: "https://example.test/v1", timeoutMs: 1000 } as const;
+	const context = { ...ctx, get modelRegistry() { return assert.fail("unexpected registry access"); } } as ExtensionContext;
+	let refuse = false;
+	const fetch = t.mock.method(globalThis, "fetch", async (url: string, { body }: { body: string }) => {
+		assert.equal(url, profile.baseUrl + "/decisions");
+		const payload = JSON.parse(body);
+		assert.equal(payload.input, buildPlanExecutionIntentMessages(request)[1].content);
+		const winners: Record<string, string> = { intent: "request_review", target: "named", plan_slug: "s0" };
+		assert.deepEqual(payload.questions.map((q: DecisionsChoice) => q.name), Object.keys(winners));
+		return Response.json({ answers: payload.questions.map(({ name, choices }: DecisionsChoice) => ({
+			name, type: refuse && name === "intent" ? "refusal" : "choice", choice: winners[name], confidence: 0,
+			probabilities: choices.map(({ value }) => ({ value, probability: Number(value === winners[name]) })),
+		})) });
+	});
+	const classify = () => classifyPlanExecutionIntent(context, request, { resolveProfile: () => ({ profile }) });
+	assert.deepEqual(await classify(), { intent: "request_review", target: "named", planSlug: "task", source: "decision_model" });
+	refuse = true;
+	assert.deepEqual(await classify(), { intent: "advisory", target: "unspecified", source: "decision_model", errorCode: "response_invalid" });
+	assert.equal(fetch.mock.callCount(), 2);
+});
+
 test("host intent decodes only the offered slug and handles unclear, missing, and unsafe targets", async () => {
 	const model = { provider: "openrouter", id: "microsoft/microsoft-decision-1.1" };
 	let target = "named", slug = "s0";
@@ -239,13 +263,13 @@ test("raw input and assistant limits do not send cut credentials or text beyond 
 	assert.doesNotMatch(userCut.content, /CUT_SECRET_FRAGMENT|eyJpart|pppp/);
 });
 
-test("missing apiKeyEnv is an advisory intent diagnostic on both direct providers", async t => {
+test("missing apiKeyEnv is an advisory intent diagnostic on direct providers", async t => {
 	const apiKeyEnv = "DDG_TEST_MISSING_DECISION_API_KEY";
 	const previous = process.env[apiKeyEnv];
 	delete process.env[apiKeyEnv];
 	if (previous !== undefined) t.after(() => { process.env[apiKeyEnv] = previous; });
 	const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected request"));
-	for (const provider of ["system-one", "openai-compatible"] as const) {
+	for (const provider of ["system-one", "openai-compatible", "openai-decisions"] as const) {
 		const verdict = await classifyPlanExecutionIntent(ctx, request, {
 			resolveProfile: () => ({ profile: { mode: "model", provider, model: "fixture", timeoutMs: 1000, apiKeyEnv } }),
 		});

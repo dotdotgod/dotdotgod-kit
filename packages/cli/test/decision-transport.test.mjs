@@ -45,15 +45,17 @@ test('System One HTTP sends only the golden typed payload, refuses redirects, an
   assert.equal(fetch.mock.callCount(), 5);
 });
 
-test('missing apiKeyEnv fails both direct transports before fetch', async t => {
+test('missing apiKeyEnv fails direct transports before fetch', async t => {
   const apiKeyEnv = 'DDG_TEST_MISSING_DECISION_API_KEY';
   const previous = process.env[apiKeyEnv];
   delete process.env[apiKeyEnv];
   if (previous !== undefined) t.after(() => { process.env[apiKeyEnv] = previous; });
   const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'));
-  await assert.rejects(classifyDecisionState({
-    profile: { ...classifier, provider: 'system-one', apiKeyEnv }, state, questions,
-  }), /^Error: missing_api_key$/);
+  for (const provider of ['system-one', 'openai-decisions']) {
+    await assert.rejects(classifyDecisionState({
+      profile: { ...classifier, provider, apiKeyEnv }, state, questions,
+    }), /^Error: missing_api_key$/);
+  }
   await assert.rejects(complete({
     profile: { ...classifier, provider: 'openai-compatible', apiKeyEnv },
   }), /^Error: missing_api_key$/);

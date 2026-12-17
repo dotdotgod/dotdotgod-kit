@@ -17,9 +17,9 @@ Resolution is project `dotdotgod.config.json` > `~/.dotdotgod/config.json` > bui
 | Field | Contract |
 | --- | --- |
 | `mode` | `manual` (default) gives no automatic load guidance; `advisory` opts into non-forcing, local guidance; `model` enables triage. |
-| `provider` | Required in `model` mode: chat providers `ollama`, `openai-compatible`, `host`; classifier providers `system-one`, `host-classifier`. The two host providers require Pi; other adapters use `fallback` with `provider_unsupported_on_host`. |
+| `provider` | Required in `model` mode: chat providers `ollama`, `openai-compatible`, `host`; classifier providers `system-one`, `openai-decisions`, `host-classifier`. The two host providers require Pi; other adapters use `fallback` with `provider_unsupported_on_host`. |
 | `model` | Non-empty string; required for classifier profiles and for Ollama and OpenAI-compatible in `model` mode. Optional for Pi chat `host`, which can use the active model. |
-| `baseUrl` | Optional absolute HTTP(S) URL without userinfo, query, or fragment. Trailing slashes are removed. Defaults: `http://127.0.0.1:11434` for Ollama (`/api/chat`); `https://api.openai.com/v1` for OpenAI-compatible (`/chat/completions`); `https://openrouter.ai/api/v1` for System One (`/systemone`). |
+| `baseUrl` | Optional absolute HTTP(S) URL without userinfo, query, or fragment. Trailing slashes are removed. Defaults: `http://127.0.0.1:11434` for Ollama (`/api/chat`); `https://api.openai.com/v1` for OpenAI-compatible (`/chat/completions`); `https://openrouter.ai/api/v1` for System One (`/systemone`). OpenAI Decisions appends `/decisions` to the OpenAI base URL or the configured `baseUrl`. |
 | `apiKey` | Optional non-empty literal bearer credential. Prefer `apiKeyEnv` for a trusted profile rather than storing the key in project config. |
 | `apiKeyEnv` | Optional environment variable name (`[A-Za-z_][A-Za-z0-9_]*`); mutually exclusive with `apiKey`. If set but unavailable at request time, the request fails open. |
 | `delivery` | `advice` (default) recommends a tool call; `prefetch` attaches bounded, read-only load context. Applies to model decisions to load. |

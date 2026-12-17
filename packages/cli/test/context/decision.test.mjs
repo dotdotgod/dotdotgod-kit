@@ -70,6 +70,24 @@ test('classifier memory advice ranks exact refs with stable ties and derives foc
   assert.equal(state.getLoadState().loaded, false);
 });
 
+test('OpenAI Decisions drives project memory triage without a host callback', async t => {
+  const { evaluate } = fixture(t, { mode: 'model', provider: 'openai-decisions', model: 'fixture' });
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    assert.equal(url, 'https://api.openai.com/v1/decisions');
+    const { input, questions } = JSON.parse(body);
+    assert.deepEqual(JSON.parse(input), { excerpt: 'AUTH token=[redacted]', paths: ['docs/spec/AUTH.md'] });
+    assert.deepEqual(questions.map(({ name }) => name), ['action', 'primary_ref']);
+    return Response.json({ answers: questions.map(({ name, choices }) => {
+      const choice = name === 'action' ? 'focused' : 'p0';
+      return { name, type: 'choice', choice, confidence: 0, probabilities: choices.map(({ value }) => ({ value, probability: Number(value === choice) })) };
+    }) });
+  });
+  assert.deepEqual(await evaluate({ rawPrompt: 'AUTH token=ghp_fixture' }), {
+    kind: 'advice', action: 'focused', focus: 'spec auth', refs: ['docs/spec/AUTH.md'],
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('classifier memory abstention notifies once without recording skip or forcing prefetch', async t => {
   const { evaluate, state } = fixture(t, { ...classifierProfile, delivery: 'prefetch', fallback: 'advisory' });
   for (const [sessionId, weights] of [['test-session', { skip: 0.49 }], ['tied', { focused: 0.6, full: 0.6 }], ['below-margin', { focused: 0.563, full: 0.463001 }]]) {

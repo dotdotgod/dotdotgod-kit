@@ -54,6 +54,19 @@ test('classifier opt-ins require a model and retain the A2 credential and warnin
   assert.equal(sanitizeDecisionProfile(validateDecisionProfile(mediated), 'project').warning, undefined);
 });
 
+test('OpenAI Decisions needs an explicit model and warns about default and configured remote endpoints', () => {
+  const profile = { mode: 'model', provider: 'openai-decisions', model: ' fixture ', apiKeyEnv: 'DECISION_TEST_KEY' };
+  assert.throws(() => validateDecisionProfile({ ...profile, model: undefined }), /decision.model/);
+  assert.throws(() => validateDecisionProfile({ ...profile, baseUrl: 'http://example.test' }), /HTTPS/);
+  const validated = validateDecisionProfile(profile);
+  assert.equal(validated.model, 'fixture');
+  assert.match(sanitizeDecisionProfile(validated, 'project').warning, /https:\/\/api\.openai\.com\/v1/);
+  const explicit = validateDecisionProfile({ ...profile, baseUrl: 'https://example.test/custom/v1///' });
+  assert.equal(explicit.baseUrl, 'https://example.test/custom/v1');
+  assert.match(sanitizeDecisionProfile(explicit, 'project').warning, /example\.test.*DECISION_TEST_KEY|DECISION_TEST_KEY.*example\.test/);
+  assert.equal(sanitizeDecisionProfile(explicit, 'global').warning, undefined);
+});
+
 test('decision profiles are defaulted and replaced whole at each precedence level', (t) => {
   const { resolve, project, global, write } = fixture(t);
   assert.deepEqual(resolve(), { source: 'default', path: null, profile: defaults });
